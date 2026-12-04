@@ -16,10 +16,10 @@ const (
 	etherTypeVLAN = 0x8100
 	etherTypeLLDP = 0x88cc
 
-	protoICMP   = 1
-	protoTCP    = 6
-	protoUDP    = 17
-	protoICMPv6 = 58
+	protoICMP    = 1
+	protoTCP     = 6
+	protoUDP     = 17
+	protoICMPv6  = 58
 	protoHop     = 0
 	protoDstOpt  = 60
 	protoFrag    = 44
