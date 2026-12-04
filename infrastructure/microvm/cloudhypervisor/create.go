@@ -414,7 +414,7 @@ func (p *provider) ensureState(vmState State) error {
 	return nil
 }
 
-var errRoutedNamespace = errors.New("routed interfaces must share the network namespace of the microvm")
+var errRoutedNamespace = errors.New("a microvm on a routed network needs one routed interface and no other")
 
 func isRouted(iface *models.NetworkInterface) bool {
 	_, routed := iface.RoutedNetwork()
@@ -422,9 +422,10 @@ func isRouted(iface *models.NetworkInterface) bool {
 	return routed
 }
 
-// routedNamespace returns the network namespace that a microvm on routed interfaces boots
-// in, or "" for a microvm on none. The taps of other interfaces are in the namespace of the
-// host, so a microvm cannot have both.
+// routedNamespace returns the network namespace that a microvm on a routed interface boots
+// in, or "" for a microvm on none. The namespace holds the link of one interface, and the
+// taps of other interfaces are in the namespace of the host, so a microvm on a routed
+// interface has no other.
 func routedNamespace(vm *models.MicroVM) (string, error) {
 	namespace, routed, other := "", 0, 0
 
@@ -443,15 +444,13 @@ func routedNamespace(vm *models.MicroVM) (string, error) {
 			return "", fmt.Errorf("%w: interface %s has no network namespace", errRoutedNamespace, iface.GuestDeviceName)
 		}
 
-		if namespace != "" && status.Namespace != namespace {
-			return "", fmt.Errorf("%w: interface %s is in %s, not %s",
-				errRoutedNamespace, iface.GuestDeviceName, status.Namespace, namespace)
-		}
-
 		namespace = status.Namespace
 	}
 
-	if routed > 0 && other > 0 {
+	switch {
+	case routed > 1:
+		return "", fmt.Errorf("%w: it has %d routed interfaces", errRoutedNamespace, routed)
+	case routed > 0 && other > 0:
 		return "", fmt.Errorf("%w: it also has interfaces that are not routed", errRoutedNamespace)
 	}
 

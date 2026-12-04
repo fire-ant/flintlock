@@ -284,12 +284,20 @@ func (p *microvmCreateOrUpdatePlan) ensureStatus() {
 }
 
 // checkRouted fails a microvm with routed interfaces before anything is attached, unless
-// flintlockd has routed networks and the provider can boot on them.
+// flintlockd has routed networks and the provider can boot on them. A microvm has one
+// routed interface at most: the namespace of the microvm holds the link of one.
 func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
+	routedCount := 0
+
 	for i := range vm.Spec.NetworkInterfaces {
 		network, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork()
 		if !routed {
 			continue
+		}
+
+		routedCount++
+		if routedCount > 1 {
+			return errRoutedTwice
 		}
 
 		if svcs.RoutedNetworkService == nil {

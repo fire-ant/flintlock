@@ -70,16 +70,10 @@ func TestRoutedNamespace(t *testing.T) {
 			namespace: "/run/netns/a",
 		},
 		{
-			name:      "routed interfaces in one namespace",
-			ifaces:    []models.NetworkInterface{routedIface("eth0"), routedIface("eth1")},
-			statuses:  models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a"), "eth1": routedStatus("/run/netns/a")},
-			namespace: "/run/netns/a",
-		},
-		{
-			name:     "routed interfaces in two namespaces",
+			name:     "two routed interfaces",
 			ifaces:   []models.NetworkInterface{routedIface("eth0"), routedIface("eth1")},
-			statuses: models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a"), "eth1": routedStatus("/run/netns/b")},
-			err:      "is in /run/netns/b, not /run/netns/a",
+			statuses: models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a"), "eth1": routedStatus("/run/netns/a")},
+			err:      "it has 2 routed interfaces",
 		},
 		{
 			name:     "routed and bridged interfaces",

@@ -68,8 +68,20 @@ func inOwnNetns(t *testing.T) bool {
 func newService(t *testing.T) (ports.RoutedNetworkService, string) {
 	t.Helper()
 
+	probe := &netlink.Netkit{LinkAttrs: netlink.LinkAttrs{Name: "nkprobe"}, Mode: netlink.NETKIT_MODE_L3}
+	probe.SetPeerAttrs(&netlink.LinkAttrs{Name: "nkprobep"})
+
+	if err := netlink.LinkAdd(probe); err != nil {
+		t.Skipf("creating a netkit pair: %v", err)
+	}
+
+	_ = netlink.LinkDel(probe)
+
 	vrf := &netlink.Vrf{LinkAttrs: netlink.LinkAttrs{Name: vrfName}, Table: vrfTable}
-	g.Expect(netlink.LinkAdd(vrf)).To(g.Succeed())
+	if err := netlink.LinkAdd(vrf); err != nil {
+		t.Skipf("creating a VRF: %v", err)
+	}
+
 	g.Expect(netlink.LinkSetUp(vrf)).To(g.Succeed())
 
 	dir := t.TempDir()

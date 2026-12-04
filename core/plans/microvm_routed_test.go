@@ -57,11 +57,16 @@ func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
 	cases := map[string]struct {
 		caps    models.Capabilities
 		service bool
+		twice   bool
 		err     string
 	}{
 		"provider without the capability": {service: true, err: "does not support routed networks"},
 		"host without routed networks": {
 			caps: models.Capabilities{models.RoutedNetworkCapability}, err: "no routed networks are configured",
+		},
+		"two routed interfaces": {
+			caps: models.Capabilities{models.RoutedNetworkCapability}, service: true, twice: true,
+			err: "one routed interface",
 		},
 	}
 
@@ -84,8 +89,15 @@ func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
 			mList.ImageService.EXPECT().PullAndMount(gomock.Any(), gomock.Any()).
 				Return([]models.Mount{{Type: models.MountTypeHostPath}}, nil).AnyTimes()
 
+			vm := routedTestSpec()
+			if tc.twice {
+				second := vm.Spec.NetworkInterfaces[0]
+				second.GuestDeviceName = "eth1"
+				vm.Spec.NetworkInterfaces = append(vm.Spec.NetworkInterfaces, second)
+			}
+
 			plan := plans.MicroVMCreateOrUpdatePlan(&plans.CreateOrUpdatePlanInput{
-				VM: routedTestSpec(), StateDirectory: "/tmp/path/to/vm", SocketDirectory: "/tmp/run",
+				VM: vm, StateDirectory: "/tmp/path/to/vm", SocketDirectory: "/tmp/run",
 			})
 
 			_, err := plan.Create(ctx)
