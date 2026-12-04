@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Regenerate the Go bindings and objects of the eBPF programs of
+# infrastructure/network/microvmlink, for little- and big-endian targets.
+#
+# Needs clang, llvm and the libbpf and Linux UAPI headers (Debian packages
+# clang, llvm, libbpf-dev and linux-libc-dev).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# The UAPI headers include <asm/types.h>, which Debian-based systems keep in
+# a directory for the architecture.
+BPF_INCLUDE="/usr/include"
+if command -v gcc >/dev/null 2>&1 && [ -d "/usr/include/$(gcc -dumpmachine)" ]; then
+	BPF_INCLUDE="/usr/include/$(gcc -dumpmachine)"
+fi
+
+# bpf2go runs at the version of github.com/cilium/ebpf in go.mod, so the
+# bindings match the library that loads them.
+cd "${REPO_ROOT}/infrastructure/network/microvmlink"
+go run github.com/cilium/ebpf/cmd/bpf2go \
+	-go-package microvmlink \
+	-target bpfel,bpfeb \
+	-type lpm_key -type rule -type flow_key -type counter_values \
+	-cc clang \
+	-cflags "-O2 -g -Wall -Werror -I${BPF_INCLUDE}" \
+	linkbpf bpf/link.c

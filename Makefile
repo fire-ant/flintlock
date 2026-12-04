@@ -99,6 +99,7 @@ generate: ## Generate code
 	$(MAKE) generate-go
 	$(MAKE) generate-proto
 	$(MAKE) generate-di
+	$(MAKE) generate-bpf
 
 .PHONY: generate-go
 generate-go: ## Generate Go Code
@@ -112,6 +113,19 @@ generate-proto:
 .PHONY: generate-di ## Generate the dependency injection code
 generate-di:
 	wire gen github.com/liquidmetal-dev/flintlock/internal/inject
+
+BPF_BUILDER_IMAGE ?= flintlock-bpf-builder
+# The module cache of the host, so that generating works offline once the
+# modules are downloaded.
+BPF_GOMODCACHE ?= $(shell go env GOMODCACHE 2>/dev/null || echo $(HOME)/go/pkg/mod)
+
+.PHONY: generate-bpf
+generate-bpf: ## Generate the eBPF objects and their Go bindings in a pinned container
+	docker build -q -t $(BPF_BUILDER_IMAGE) hack/bpf-builder >/dev/null
+	mkdir -p "$(BPF_GOMODCACHE)"
+	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/go-mod \
+		-e GOFLAGS=-buildvcs=false -v "$(BPF_GOMODCACHE):/go-mod" -v "$(CURDIR):/src" -w /src \
+		$(BPF_BUILDER_IMAGE) hack/scripts/generate-bpf.sh
 
 ##@ Linting
 
@@ -143,7 +157,7 @@ lint-actions: ## Lint and security-check the GitHub Actions workflows
 ##@ Verification
 
 GO_MODULES := . api client
-GENERATED_PATHS := api infrastructure/mock internal/inject userdocs/content/docs/grpc
+GENERATED_PATHS := api infrastructure/mock internal/inject userdocs/content/docs/grpc infrastructure/network/microvmlink
 
 .PHONY: check-generated
 check-generated: ## Check that the generated code is up to date
@@ -151,6 +165,7 @@ check-generated: ## Check that the generated code is up to date
 # Not generate-proto: buf dep update needs the network and can change buf.lock.
 	buf generate
 	$(MAKE) generate-di
+	$(MAKE) generate-bpf
 	@if [ -n "$$(git status --porcelain -- $(GENERATED_PATHS))" ]; then \
 		git status --porcelain -- $(GENERATED_PATHS); \
 		git --no-pager diff -- $(GENERATED_PATHS); \

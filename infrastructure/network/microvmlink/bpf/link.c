@@ -1,0 +1,920 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MPL-2.0)
+//
+// The link of a microVM in a routed segment (ADRs 1433, 1434, 1437, 1439).
+//
+// The guest has a virtio-net interface behind a tap in the network namespace
+// of the microVM. The tap is joined to the peer of an L3 netkit pair, whose
+// primary is on the host in the VRF of the segment. Three programs make the
+// link:
+//
+//   - tap_in, on the tcx ingress hook of the tap, is the adapter: it answers
+//     ARP and neighbour solicitation for the link-local gateway, sends IP
+//     frames of the guest to the netkit peer, and drops everything else;
+//   - guest_out, a netkit peer program, is the policy for what the guest
+//     sends: allowed sources, the egress rules, replies to connections that a
+//     peer opened, and the tenant mark;
+//   - guest_in, a netkit primary program, sends what the host routes to the
+//     guest to the tap, and records the connections that peers open.
+//
+// guest_out and guest_in end every packet with pass, drop or redirect, never
+// with next: the default policy of a netkit pair applies only while no
+// program is attached, so a chain could fail open.
+
+#include <linux/bpf.h>
+#include <linux/if_ether.h>
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/pkt_cls.h>
+
+#include <bpf/bpf_endian.h>
+#include <bpf/bpf_helpers.h>
+
+#define NETKIT_PASS_ 0
+#define NETKIT_DROP_ 2
+
+#define MAX_SOURCES 256
+#define MAX_RULES 4096
+#define MAX_FLOWS 4096
+#define MAX_PORT_RANGES 8
+#define IPV6_MAX_EXT_HEADERS 4
+
+#define ETH_ALEN_ 6
+#define ARPHRD_ETHER_ 1
+#define ARPOP_REQUEST_ 1
+#define ARPOP_REPLY_ 2
+
+#define ICMP_ECHO_REPLY_ 0
+#define ICMP_DEST_UNREACH_ 3
+#define ICMP_ECHO_REQUEST_ 8
+#define ICMP_TIME_EXCEEDED_ 11
+#define ICMP_PARAMETERPROB_ 12
+#define ICMPV6_DEST_UNREACH_ 1
+#define ICMPV6_PARAMPROB_ 4
+#define ICMPV6_ECHO_REQUEST_ 128
+#define ICMPV6_ECHO_REPLY_ 129
+#define ICMPV6_NEIGH_SOLICIT_ 135
+#define ICMPV6_NEIGH_ADVERT_ 136
+#define ND_OPT_SOURCE_LL_ADDR_ 1
+#define ND_OPT_TARGET_LL_ADDR_ 2
+#define ND_HOP_LIMIT 255
+// The header of an ICMP error, in front of the packet that it quotes.
+#define ICMP_ERROR_HEADER 8
+
+#define IP_OFFSET_MASK 0x1fff
+#define IPV6_FRAG_OFFSET_MASK 0xfff8
+
+#define TCP_FLAG_SYN 0x02
+#define TCP_FLAG_ACK 0x10
+
+// Bits of a key in front of the address: the family.
+#define KEY_FIXED_BITS 32
+
+#define NS_PER_SEC 1000000000ULL
+#define FLOW_TIMEOUT_TCP (3600 * NS_PER_SEC)
+#define FLOW_TIMEOUT_UDP (120 * NS_PER_SEC)
+#define FLOW_TIMEOUT_ICMP (30 * NS_PER_SEC)
+
+enum family {
+	FAMILY_IPV4 = 4,
+	FAMILY_IPV6 = 6,
+};
+
+enum action {
+	ACTION_DENY = 0,  // drop, unless the packet is a reply to a connection a peer opened
+	ACTION_ALLOW = 1, // pass, for the port ranges of the rule if it has any
+	ACTION_BLOCK = 2, // drop, always
+};
+
+enum counter {
+	// tap_in
+	COUNTER_TAP_FORWARD = 0,
+	COUNTER_ARP_REPLY,
+	COUNTER_ND_REPLY,
+	COUNTER_TAP_DROP_MAC,
+	COUNTER_TAP_DROP_VLAN,
+	COUNTER_TAP_DROP_L2,
+	// guest_out
+	COUNTER_OUT_PASS,
+	COUNTER_OUT_PASS_REPLY,
+	COUNTER_OUT_DROP_SOURCE,
+	COUNTER_OUT_DROP_DENIED,
+	COUNTER_OUT_DROP_BLOCKED,
+	COUNTER_OUT_DROP_PORT,
+	COUNTER_OUT_DROP_FRAGMENT,
+	COUNTER_OUT_DROP_PROTOCOL,
+	COUNTER_OUT_DROP_MALFORMED,
+	// guest_in
+	COUNTER_IN_FORWARD,
+	COUNTER_IN_FLOW,
+	COUNTER_IN_DROP_PROTOCOL,
+	COUNTER_IN_DROP_MALFORMED,
+	COUNTER_MAX,
+};
+
+// The configuration of the link, read-only data of the instance that is
+// frozen when the instance is loaded (ADR 1439).
+struct link_config {
+	__u32 tap_ifindex;  // the tap, in the namespace of the microVM
+	__u32 peer_ifindex; // the netkit peer, in the namespace of the microVM
+	__u32 mark;         // the tenant mark, inside mark_mask
+	__u32 mark_mask;    // the bits of skb->mark that flintlock owns
+	__u32 gateway_ipv4; // network byte order
+	__u8 gateway_ipv6[16];
+	__u8 guest_mac[ETH_ALEN_];
+	__u8 gateway_mac[ETH_ALEN_];
+};
+
+volatile const struct link_config cfg = {};
+
+struct lpm_key {
+	__u32 prefixlen;
+	__u32 family;
+	__u8 addr[16];
+};
+
+struct port_range {
+	__u8 protocol;
+	__u8 pad;
+	__u16 first; // host byte order
+	__u16 last;
+};
+
+// A rule with no port ranges applies to all traffic to its prefix.
+struct rule {
+	__u8 action;
+	__u8 nports;
+	__u8 pad[2];
+	struct port_range ports[MAX_PORT_RANGES];
+};
+
+// A connection that a peer opened to the guest, from the side of the guest.
+struct flow_key {
+	__u8 family;
+	__u8 protocol;
+	__u16 guest_port; // host byte order; the echo id for ICMP
+	__u16 peer_port;
+	__u16 pad;
+	__u8 guest[16];
+	__u8 peer[16];
+};
+
+struct counter_values {
+	__u64 values[COUNTER_MAX];
+};
+
+// Sources that the guest can send from: its addresses, its shared addresses
+// and its routed prefixes.
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__uint(max_entries, MAX_SOURCES);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct lpm_key);
+	__type(value, __u8);
+} sources SEC(".maps");
+
+// Egress rules by destination prefix. The most specific prefix decides.
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__uint(max_entries, MAX_RULES);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct lpm_key);
+	__type(value, struct rule);
+} rules SEC(".maps");
+
+// Connections that peers opened to the guest, with the time of their last
+// packet.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, MAX_FLOWS);
+	__type(key, struct flow_key);
+	__type(value, __u64);
+} flows SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct counter_values);
+} counters SEC(".maps");
+
+static __always_inline void count(enum counter counter)
+{
+	__u32 key = 0;
+	struct counter_values *values = bpf_map_lookup_elem(&counters, &key);
+
+	if (values && counter < COUNTER_MAX)
+		values->values[counter]++;
+}
+
+// Configuration bytes are read one by one through the volatile object, so
+// that the compiler cannot fold them to the zero initialiser.
+static __always_inline void copy_config(__u8 *dst, const volatile __u8 *src, int len)
+{
+#pragma unroll
+	for (int i = 0; i < 16; i++)
+		if (i < len)
+			dst[i] = src[i];
+}
+
+static __always_inline int equal_config(const __u8 *a, const volatile __u8 *b, int len)
+{
+#pragma unroll
+	for (int i = 0; i < 16; i++)
+		if (i < len && a[i] != b[i])
+			return 0;
+
+	return 1;
+}
+
+// ---------------------------------------------------------------------------
+// tap_in: the adapter on the tap.
+
+struct arp_ipv4 {
+	__be16 htype;
+	__be16 ptype;
+	__u8 hlen;
+	__u8 plen;
+	__be16 oper;
+	__u8 sha[ETH_ALEN_];
+	__be32 spa;
+	__u8 tha[ETH_ALEN_];
+	__be32 tpa;
+} __attribute__((packed));
+
+static __always_inline int bounce(enum counter counter)
+{
+	count(counter);
+
+	return bpf_redirect(cfg.tap_ifindex, 0);
+}
+
+static __always_inline int tap_drop(enum counter counter)
+{
+	count(counter);
+
+	return TC_ACT_SHOT;
+}
+
+// Answer an ARP request of the guest for the gateway.
+static __always_inline int answer_arp(struct __sk_buff *skb)
+{
+	struct ethhdr eth;
+	struct arp_ipv4 arp;
+	__be32 spa;
+
+	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0 ||
+	    bpf_skb_load_bytes(skb, sizeof(eth), &arp, sizeof(arp)) < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	if (arp.htype != bpf_htons(ARPHRD_ETHER_) || arp.ptype != bpf_htons(ETH_P_IP) ||
+	    arp.hlen != ETH_ALEN_ || arp.plen != 4 || arp.oper != bpf_htons(ARPOP_REQUEST_) ||
+	    arp.tpa != cfg.gateway_ipv4 || !equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	spa = arp.spa;
+	__builtin_memcpy(eth.h_dest, arp.sha, ETH_ALEN_);
+	copy_config(eth.h_source, cfg.gateway_mac, ETH_ALEN_);
+	arp.oper = bpf_htons(ARPOP_REPLY_);
+	__builtin_memcpy(arp.tha, arp.sha, ETH_ALEN_);
+	arp.tpa = spa;
+	copy_config(arp.sha, cfg.gateway_mac, ETH_ALEN_);
+	arp.spa = cfg.gateway_ipv4;
+
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, sizeof(eth), &arp, sizeof(arp), 0) < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	return bounce(COUNTER_ARP_REPLY);
+}
+
+// A neighbour solicitation as the guest sends it for the gateway, and the
+// advertisement that answers it. A link-layer address option follows when
+// the payload is 32 bytes.
+struct nd_message {
+	struct ipv6hdr ip6;
+	__u8 type;
+	__u8 code;
+	__sum16 checksum;
+	__be32 flags;
+	__u8 target[16];
+} __attribute__((packed));
+
+struct nd_option {
+	__u8 type;
+	__u8 len;
+	__u8 mac[ETH_ALEN_];
+} __attribute__((packed));
+
+struct pseudo_header {
+	__u8 saddr[16];
+	__u8 daddr[16];
+	__be32 len;
+	__u8 zero[3];
+	__u8 next;
+} __attribute__((packed));
+
+static __always_inline __sum16 fold(__s64 sum)
+{
+	__u64 value = (__u64)sum;
+
+	value = (value & 0xffff) + (value >> 16);
+	value = (value & 0xffff) + (value >> 16);
+	value = (value & 0xffff) + (value >> 16);
+
+	return (__sum16)~value;
+}
+
+static __always_inline int is_unspecified(const __u8 *addr)
+{
+	__u8 any = 0;
+
+#pragma unroll
+	for (int i = 0; i < 16; i++)
+		any |= addr[i];
+
+	return !any;
+}
+
+// Answer a neighbour solicitation of the guest for the gateway.
+static __always_inline int answer_nd(struct __sk_buff *skb, struct ethhdr *eth)
+{
+	struct pseudo_header pseudo = {};
+	struct nd_option opt = {};
+	struct nd_message nd;
+	int has_opt = 0;
+	__s64 sum;
+
+	if (bpf_skb_load_bytes(skb, sizeof(*eth), &nd, sizeof(nd)) < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	// A solicitation from an address of the guest for the gateway.
+	// Solicitations for other targets, and duplicate address detection
+	// from the unspecified address, get no answer.
+	if (nd.ip6.nexthdr != IPPROTO_ICMPV6 || nd.ip6.hop_limit != ND_HOP_LIMIT || nd.code != 0 ||
+	    is_unspecified(nd.ip6.saddr.in6_u.u6_addr8) || !equal_config(nd.target, cfg.gateway_ipv6, 16))
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	if (nd.ip6.payload_len == bpf_htons(sizeof(nd) - sizeof(nd.ip6) + sizeof(opt))) {
+		// The option must carry the MAC of the guest.
+		if (bpf_skb_load_bytes(skb, sizeof(*eth) + sizeof(nd), &opt, sizeof(opt)) < 0 ||
+		    opt.type != ND_OPT_SOURCE_LL_ADDR_ || opt.len != 1 ||
+		    !equal_config(opt.mac, cfg.guest_mac, ETH_ALEN_))
+			return tap_drop(COUNTER_TAP_DROP_L2);
+		has_opt = 1;
+	} else if (nd.ip6.payload_len == bpf_htons(sizeof(nd) - sizeof(nd.ip6))) {
+		// A solicitation without the option must be unicast to the
+		// gateway (RFC 4861, 4.3). The answer can then leave out the
+		// target link-layer address option (4.4).
+		if (!equal_config(nd.ip6.daddr.in6_u.u6_addr8, cfg.gateway_ipv6, 16))
+			return tap_drop(COUNTER_TAP_DROP_L2);
+	} else {
+		return tap_drop(COUNTER_TAP_DROP_L2);
+	}
+
+	__builtin_memcpy(nd.ip6.daddr.in6_u.u6_addr8, nd.ip6.saddr.in6_u.u6_addr8, 16);
+	copy_config(nd.ip6.saddr.in6_u.u6_addr8, cfg.gateway_ipv6, 16);
+	nd.type = ICMPV6_NEIGH_ADVERT_;
+	nd.checksum = 0;
+	nd.flags = bpf_htonl(0xe0000000); // router, solicited, override
+	opt.type = ND_OPT_TARGET_LL_ADDR_;
+	copy_config(opt.mac, cfg.gateway_mac, ETH_ALEN_);
+
+	__builtin_memcpy(pseudo.saddr, nd.ip6.saddr.in6_u.u6_addr8, 16);
+	__builtin_memcpy(pseudo.daddr, nd.ip6.daddr.in6_u.u6_addr8, 16);
+	pseudo.len = bpf_htonl(bpf_ntohs(nd.ip6.payload_len));
+	pseudo.next = IPPROTO_ICMPV6;
+
+	sum = bpf_csum_diff(0, 0, (__be32 *)&pseudo, sizeof(pseudo), 0);
+	if (sum >= 0)
+		sum = bpf_csum_diff(0, 0, (__be32 *)&nd.type, sizeof(nd) - sizeof(nd.ip6), (__wsum)sum);
+	if (sum >= 0 && has_opt)
+		sum = bpf_csum_diff(0, 0, (__be32 *)&opt, sizeof(opt), (__wsum)sum);
+	if (sum < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+	nd.checksum = fold(sum);
+
+	__builtin_memcpy(eth->h_dest, eth->h_source, ETH_ALEN_);
+	copy_config(eth->h_source, cfg.gateway_mac, ETH_ALEN_);
+
+	if (bpf_skb_store_bytes(skb, 0, eth, sizeof(*eth), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, sizeof(*eth), &nd, sizeof(nd), 0) < 0 ||
+	    (has_opt && bpf_skb_store_bytes(skb, sizeof(*eth) + sizeof(nd), &opt, sizeof(opt), 0) < 0))
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	return bounce(COUNTER_ND_REPLY);
+}
+
+static __always_inline int is_neighbour_solicitation(struct __sk_buff *skb)
+{
+	struct ipv6hdr ip6;
+	__u8 type;
+
+	if (bpf_skb_load_bytes(skb, sizeof(struct ethhdr), &ip6, sizeof(ip6)) < 0 ||
+	    ip6.nexthdr != IPPROTO_ICMPV6 ||
+	    bpf_skb_load_bytes(skb, sizeof(struct ethhdr) + sizeof(ip6), &type, 1) < 0)
+		return 0;
+
+	return type == ICMPV6_NEIGH_SOLICIT_;
+}
+
+SEC("tcx/ingress")
+int tap_in(struct __sk_buff *skb)
+{
+	__u8 zero[ETH_ALEN_] = {};
+	struct ethhdr eth;
+
+	if (skb->vlan_present)
+		return tap_drop(COUNTER_TAP_DROP_VLAN);
+
+	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	if (!equal_config(eth.h_source, cfg.guest_mac, ETH_ALEN_))
+		return tap_drop(COUNTER_TAP_DROP_MAC);
+
+	switch (bpf_ntohs(eth.h_proto)) {
+	case ETH_P_ARP:
+		return answer_arp(skb);
+	case ETH_P_IPV6:
+		if (is_neighbour_solicitation(skb))
+			return answer_nd(skb, &eth);
+		// Other neighbour discovery, MLD and multicast stay on the link.
+		if (eth.h_dest[0] & 1)
+			return tap_drop(COUNTER_TAP_DROP_L2);
+		break;
+	case ETH_P_IP:
+		if (eth.h_dest[0] & 1)
+			return tap_drop(COUNTER_TAP_DROP_L2);
+		break;
+	case ETH_P_8021Q:
+	case ETH_P_8021AD:
+		return tap_drop(COUNTER_TAP_DROP_VLAN);
+	default:
+		return tap_drop(COUNTER_TAP_DROP_L2);
+	}
+
+	// The primary of an L3 netkit pair has an all-zero MAC. A frame for
+	// another MAC would reach the host as a frame for another host.
+	if (bpf_skb_store_bytes(skb, 0, zero, ETH_ALEN_, 0) < 0)
+		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	count(COUNTER_TAP_FORWARD);
+
+	return bpf_redirect(cfg.peer_ifindex, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Packet parsing for guest_out and guest_in.
+
+struct packet {
+	__u8 family;
+	__u8 protocol;
+	__u8 has_ports; // TCP or UDP ports, or an ICMP echo id in both ports
+	__u8 fragment;  // a later fragment, without the upper-layer header
+	__u8 syn_only;  // a TCP SYN without ACK
+	__u8 icmp_type;
+	__u8 is_icmp;
+	// IPv4 options or an IPv6 routing header with segments left, which can
+	// send the packet on past the destination that the policy checks.
+	__u8 source_route;
+	__u16 sport; // host byte order
+	__u16 dport;
+	__u32 l4_offset; // of the upper-layer header
+	__u8 saddr[16];
+	__u8 daddr[16];
+};
+
+struct l4_ports {
+	__be16 source;
+	__be16 dest;
+};
+
+static __always_inline int parse_l4(struct __sk_buff *skb, __u32 offset, struct packet *pkt)
+{
+	struct l4_ports ports;
+	__u8 icmp[6];
+	__u8 flags;
+
+	pkt->l4_offset = offset;
+
+	switch (pkt->protocol) {
+	case IPPROTO_TCP:
+		if (bpf_skb_load_bytes(skb, offset, &ports, sizeof(ports)) < 0 ||
+		    bpf_skb_load_bytes(skb, offset + 13, &flags, 1) < 0)
+			return -1;
+		pkt->syn_only = (flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == TCP_FLAG_SYN;
+		break;
+	case IPPROTO_UDP:
+		if (bpf_skb_load_bytes(skb, offset, &ports, sizeof(ports)) < 0)
+			return -1;
+		break;
+	case IPPROTO_ICMP:
+	case IPPROTO_ICMPV6:
+		// type, code, checksum, identifier
+		if (bpf_skb_load_bytes(skb, offset, icmp, sizeof(icmp)) < 0)
+			return -1;
+		pkt->is_icmp = 1;
+		pkt->icmp_type = icmp[0];
+		pkt->sport = ((__u16)icmp[4] << 8) | icmp[5];
+		pkt->dport = pkt->sport;
+		pkt->has_ports = 1;
+		return 0;
+	default:
+		return 0;
+	}
+
+	pkt->sport = bpf_ntohs(ports.source);
+	pkt->dport = bpf_ntohs(ports.dest);
+	pkt->has_ports = 1;
+
+	return 0;
+}
+
+// parse reads the IP and upper-layer headers. It returns -1 for a packet
+// that is not IPv4 or IPv6 and -2 for a malformed one.
+static __always_inline int parse(struct __sk_buff *skb, struct packet *pkt)
+{
+	__u32 offset = sizeof(struct ethhdr);
+
+	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+		struct iphdr ip;
+
+		if (bpf_skb_load_bytes(skb, offset, &ip, sizeof(ip)) < 0 || ip.version != 4 || ip.ihl < 5)
+			return -2;
+
+		pkt->family = FAMILY_IPV4;
+		pkt->protocol = ip.protocol;
+		pkt->source_route = ip.ihl > 5;
+		__builtin_memcpy(pkt->saddr, &ip.saddr, 4);
+		__builtin_memcpy(pkt->daddr, &ip.daddr, 4);
+
+		if (bpf_ntohs(ip.frag_off) & IP_OFFSET_MASK) {
+			pkt->fragment = 1;
+			return 0;
+		}
+
+		return parse_l4(skb, offset + ((__u32)ip.ihl & 0xF) * 4, pkt) < 0 ? -2 : 0;
+	}
+
+	if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
+		struct ipv6hdr ip6;
+		__u8 ext[4];
+		__u8 next;
+		int i;
+
+		if (bpf_skb_load_bytes(skb, offset, &ip6, sizeof(ip6)) < 0 || ip6.version != 6)
+			return -2;
+
+		pkt->family = FAMILY_IPV6;
+		__builtin_memcpy(pkt->saddr, ip6.saddr.in6_u.u6_addr8, 16);
+		__builtin_memcpy(pkt->daddr, ip6.daddr.in6_u.u6_addr8, 16);
+
+		// Walk the extension headers to the upper-layer header. A fragment
+		// header with an offset ends the walk: the upper-layer header is in
+		// the first fragment.
+		offset += sizeof(ip6);
+		next = ip6.nexthdr;
+#pragma unroll
+		for (i = 0; i < IPV6_MAX_EXT_HEADERS; i++) {
+			if (next != IPPROTO_HOPOPTS && next != IPPROTO_ROUTING &&
+			    next != IPPROTO_DSTOPTS && next != IPPROTO_FRAGMENT)
+				break;
+			if (bpf_skb_load_bytes(skb, offset, ext, sizeof(ext)) < 0)
+				return -2;
+			if (next == IPPROTO_ROUTING && ext[3] != 0)
+				pkt->source_route = 1;
+			if (next == IPPROTO_FRAGMENT) {
+				next = ext[0];
+				offset += 8;
+				if ((((__u16)ext[2] << 8) | ext[3]) & IPV6_FRAG_OFFSET_MASK) {
+					pkt->protocol = next;
+					pkt->fragment = 1;
+					return 0;
+				}
+			} else {
+				next = ext[0];
+				offset += ((__u32)ext[1] + 1) * 8;
+			}
+		}
+
+		if (next == IPPROTO_HOPOPTS || next == IPPROTO_ROUTING ||
+		    next == IPPROTO_DSTOPTS || next == IPPROTO_FRAGMENT)
+			return -2;
+
+		pkt->protocol = next;
+
+		return parse_l4(skb, offset, pkt) < 0 ? -2 : 0;
+	}
+
+	return -1;
+}
+
+static __always_inline void lpm_key(struct lpm_key *key, __u8 family, const __u8 *addr)
+{
+	__builtin_memset(key, 0, sizeof(*key));
+	key->family = family;
+	if (family == FAMILY_IPV4) {
+		key->prefixlen = KEY_FIXED_BITS + 32;
+		__builtin_memcpy(key->addr, addr, 4);
+	} else {
+		key->prefixlen = KEY_FIXED_BITS + 128;
+		__builtin_memcpy(key->addr, addr, 16);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// guest_out: the policy for what the guest sends.
+
+static __always_inline int out_drop(enum counter counter)
+{
+	count(counter);
+
+	return NETKIT_DROP_;
+}
+
+static __always_inline int out_pass(struct __sk_buff *skb, enum counter counter)
+{
+	__u32 mask = cfg.mark_mask;
+
+	skb->mark = (skb->mark & ~mask) | (cfg.mark & mask);
+	count(counter);
+
+	return NETKIT_PASS_;
+}
+
+static __always_inline int port_allowed(const struct rule *rule, __u8 protocol, __u16 port)
+{
+#pragma unroll
+	for (int i = 0; i < MAX_PORT_RANGES; i++) {
+		if (i >= rule->nports)
+			break;
+		if (rule->ports[i].protocol == protocol &&
+		    port >= rule->ports[i].first && port <= rule->ports[i].last)
+			return 1;
+	}
+
+	return 0;
+}
+
+static __always_inline __u64 flow_timeout(__u8 protocol)
+{
+	if (protocol == IPPROTO_TCP)
+		return FLOW_TIMEOUT_TCP;
+	if (protocol == IPPROTO_UDP)
+		return FLOW_TIMEOUT_UDP;
+
+	return FLOW_TIMEOUT_ICMP;
+}
+
+static __always_inline int is_icmp_error(const struct packet *pkt)
+{
+	if (pkt->family == FAMILY_IPV4)
+		return pkt->protocol == IPPROTO_ICMP &&
+		       (pkt->icmp_type == ICMP_DEST_UNREACH_ || pkt->icmp_type == ICMP_TIME_EXCEEDED_ ||
+			pkt->icmp_type == ICMP_PARAMETERPROB_);
+
+	return pkt->protocol == IPPROTO_ICMPV6 && pkt->icmp_type >= ICMPV6_DEST_UNREACH_ &&
+	       pkt->icmp_type <= ICMPV6_PARAMPROB_;
+}
+
+static __always_inline int equal_addr(const __u8 *a, const __u8 *b)
+{
+#pragma unroll
+	for (int i = 0; i < 16; i++)
+		if (a[i] != b[i])
+			return 0;
+
+	return 1;
+}
+
+// quoted_packet turns an ICMP error of the guest into the packet that the
+// guest would send in answer to the packet that the error quotes: from the
+// address of the guest that the quoted packet went to, back to its sender,
+// with the ports reversed. The policy then treats the error as that answer,
+// so an error passes where a reply of its connection passes.
+//
+// The quoted packet must be a TCP or UDP packet, or an echo request, from
+// the destination of the error. It returns -2 otherwise, and leaves the
+// packet as it was.
+static __always_inline int quoted_packet(struct __sk_buff *skb, struct packet *pkt)
+{
+	__u32 offset = pkt->l4_offset + ICMP_ERROR_HEADER;
+	__u8 src[16] = {};
+	__u8 dst[16] = {};
+	struct l4_ports ports;
+	__u8 icmp[6];
+	__u8 protocol;
+
+	if (pkt->family == FAMILY_IPV4) {
+		struct iphdr ip;
+
+		if (bpf_skb_load_bytes(skb, offset, &ip, sizeof(ip)) < 0 || ip.version != 4 || ip.ihl < 5 ||
+		    (bpf_ntohs(ip.frag_off) & IP_OFFSET_MASK))
+			return -2;
+		protocol = ip.protocol;
+		__builtin_memcpy(src, &ip.saddr, 4);
+		__builtin_memcpy(dst, &ip.daddr, 4);
+		offset += ((__u32)ip.ihl & 0xF) * 4;
+	} else {
+		struct ipv6hdr ip6;
+
+		// A quoted packet with extension headers is not followed.
+		if (bpf_skb_load_bytes(skb, offset, &ip6, sizeof(ip6)) < 0 || ip6.version != 6)
+			return -2;
+		protocol = ip6.nexthdr;
+		__builtin_memcpy(src, ip6.saddr.in6_u.u6_addr8, 16);
+		__builtin_memcpy(dst, ip6.daddr.in6_u.u6_addr8, 16);
+		offset += sizeof(ip6);
+	}
+
+	if (!equal_addr(src, pkt->daddr))
+		return -2;
+
+	if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP) {
+		if (bpf_skb_load_bytes(skb, offset, &ports, sizeof(ports)) < 0)
+			return -2;
+		pkt->is_icmp = 0;
+		pkt->sport = bpf_ntohs(ports.dest);
+		pkt->dport = bpf_ntohs(ports.source);
+	} else if (protocol == (pkt->family == FAMILY_IPV4 ? IPPROTO_ICMP : IPPROTO_ICMPV6)) {
+		// type, code, checksum, identifier
+		if (bpf_skb_load_bytes(skb, offset, icmp, sizeof(icmp)) < 0 ||
+		    icmp[0] != (pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REQUEST_ : ICMPV6_ECHO_REQUEST_))
+			return -2;
+		pkt->icmp_type = pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REPLY_ : ICMPV6_ECHO_REPLY_;
+		pkt->sport = ((__u16)icmp[4] << 8) | icmp[5];
+		pkt->dport = pkt->sport;
+	} else {
+		return -2;
+	}
+
+	pkt->protocol = protocol;
+	pkt->syn_only = 0;
+	__builtin_memcpy(pkt->saddr, dst, 16);
+
+	return 0;
+}
+
+// A packet that answers a connection a peer opened to the guest.
+static __always_inline int is_reply(struct packet *pkt)
+{
+	struct flow_key key = {};
+	__u64 *seen;
+	__u64 now;
+
+	if (!pkt->has_ports || pkt->fragment || pkt->syn_only)
+		return 0;
+	// Of ICMP, only an echo reply answers a connection.
+	if (pkt->is_icmp &&
+	    pkt->icmp_type != (pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REPLY_ : ICMPV6_ECHO_REPLY_))
+		return 0;
+
+	key.family = pkt->family;
+	key.protocol = pkt->protocol;
+	key.guest_port = pkt->sport;
+	key.peer_port = pkt->dport;
+	__builtin_memcpy(key.guest, pkt->saddr, 16);
+	__builtin_memcpy(key.peer, pkt->daddr, 16);
+
+	seen = bpf_map_lookup_elem(&flows, &key);
+	if (!seen)
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	if (now - *seen > flow_timeout(pkt->protocol))
+		return 0;
+
+	*seen = now;
+
+	return 1;
+}
+
+SEC("netkit/peer")
+int guest_out(struct __sk_buff *skb)
+{
+	enum counter reason = COUNTER_OUT_DROP_DENIED;
+	struct packet pkt = {};
+	struct lpm_key key;
+	struct rule *rule;
+	int ret;
+
+	ret = parse(skb, &pkt);
+	if (ret == -1)
+		return out_drop(COUNTER_OUT_DROP_PROTOCOL);
+	if (ret < 0)
+		return out_drop(COUNTER_OUT_DROP_MALFORMED);
+
+	lpm_key(&key, pkt.family, pkt.saddr);
+	if (!bpf_map_lookup_elem(&sources, &key))
+		return out_drop(COUNTER_OUT_DROP_SOURCE);
+
+	if (pkt.source_route)
+		return out_drop(COUNTER_OUT_DROP_PROTOCOL);
+
+	// An ICMP error, such as packet too big from a guest that routes a
+	// prefix, is checked as the packet that it answers, which must also be
+	// from a source of the guest. An error that quotes another kind of
+	// packet is checked as itself: only an allow of all traffic passes it.
+	if (is_icmp_error(&pkt) && quoted_packet(skb, &pkt) == 0) {
+		lpm_key(&key, pkt.family, pkt.saddr);
+		if (!bpf_map_lookup_elem(&sources, &key))
+			return out_drop(COUNTER_OUT_DROP_SOURCE);
+	}
+
+	lpm_key(&key, pkt.family, pkt.daddr);
+	rule = bpf_map_lookup_elem(&rules, &key);
+	if (!rule)
+		return out_drop(COUNTER_OUT_DROP_DENIED);
+
+	if (rule->action == ACTION_BLOCK)
+		return out_drop(COUNTER_OUT_DROP_BLOCKED);
+
+	if (rule->action == ACTION_ALLOW) {
+		if (rule->nports == 0)
+			return out_pass(skb, COUNTER_OUT_PASS);
+		if (pkt.fragment)
+			return out_drop(COUNTER_OUT_DROP_FRAGMENT);
+		if (pkt.has_ports && !pkt.is_icmp && port_allowed(rule, pkt.protocol, pkt.dport))
+			return out_pass(skb, COUNTER_OUT_PASS);
+		reason = COUNTER_OUT_DROP_PORT;
+	}
+
+	if (is_reply(&pkt))
+		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
+
+	return out_drop(reason);
+}
+
+// ---------------------------------------------------------------------------
+// guest_in: what the host routes to the guest.
+
+static __always_inline void record_flow(struct packet *pkt)
+{
+	struct flow_key key = {};
+	__u64 now = bpf_ktime_get_ns();
+	__u64 *seen;
+
+	if (!pkt->has_ports || pkt->fragment)
+		return;
+
+	key.family = pkt->family;
+	key.protocol = pkt->protocol;
+	key.guest_port = pkt->dport;
+	key.peer_port = pkt->sport;
+	__builtin_memcpy(key.guest, pkt->daddr, 16);
+	__builtin_memcpy(key.peer, pkt->saddr, 16);
+
+	// A connection is opened by a TCP SYN, a UDP datagram or an echo
+	// request. Later TCP packets of a known connection keep it alive.
+	if ((pkt->protocol == IPPROTO_TCP && pkt->syn_only) || pkt->protocol == IPPROTO_UDP ||
+	    (pkt->is_icmp &&
+	     pkt->icmp_type == (pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REQUEST_ : ICMPV6_ECHO_REQUEST_))) {
+		bpf_map_update_elem(&flows, &key, &now, BPF_ANY);
+		count(COUNTER_IN_FLOW);
+
+		return;
+	}
+
+	seen = bpf_map_lookup_elem(&flows, &key);
+	if (seen)
+		*seen = now;
+}
+
+SEC("netkit/primary")
+int guest_in(struct __sk_buff *skb)
+{
+	struct packet pkt = {};
+	struct ethhdr eth;
+	int ret;
+
+	ret = parse(skb, &pkt);
+	if (ret == -1) {
+		count(COUNTER_IN_DROP_PROTOCOL);
+		return NETKIT_DROP_;
+	}
+	if (ret < 0) {
+		count(COUNTER_IN_DROP_MALFORMED);
+		return NETKIT_DROP_;
+	}
+
+	record_flow(&pkt);
+
+	copy_config(eth.h_dest, cfg.guest_mac, ETH_ALEN_);
+	copy_config(eth.h_source, cfg.gateway_mac, ETH_ALEN_);
+	eth.h_proto = skb->protocol;
+
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0) {
+		count(COUNTER_IN_DROP_MALFORMED);
+		return NETKIT_DROP_;
+	}
+
+	count(COUNTER_IN_FORWARD);
+
+	// netkit has set the device of the packet to the peer, so the tap
+	// resolves in the namespace of the microVM.
+	return bpf_redirect(cfg.tap_ifindex, 0);
+}
+
+char _license[] SEC("license") = "Dual MPL/GPL";
