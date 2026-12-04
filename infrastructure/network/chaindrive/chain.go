@@ -1,4 +1,4 @@
-package microvmlink
+package chaindrive
 
 import (
 	"errors"
@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	errUnsupportedDevice = errors.New("microvmlink: the device of the main plugin is not a veth or netkit device")
-	errNoAddresses       = errors.New("microvmlink: the device of the main plugin has no addresses for the guest")
+	errUnsupportedDevice = errors.New("chaindrive: the device of the main plugin is not a veth or netkit device")
+	errNoAddresses       = errors.New("chaindrive: the device of the main plugin has no addresses for the guest")
 )
 
 // ChainSpec describes a chained link: the "chained" mode of the CNI plugin.

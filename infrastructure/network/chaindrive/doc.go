@@ -1,7 +1,12 @@
-// Package microvmlink builds the link of a microVM in a routed segment
-// (ADRs 1433, 1434, 1437 and 1439).
+// Package chaindrive drives the network of a microVM over netkit, in one of
+// two ways:
 //
-// A link is a tap and the peer of an L3 netkit pair in the network namespace
+//   - Create builds a routed link of its own, with the eBPF policy of the
+//     microVM (ADRs 1433, 1434, 1437 and 1439);
+//   - Chain joins the tap of the microVM to the device that another CNI
+//     plugin made, which then owns the link and its policy (chained mode).
+//
+// A routed link is a tap and the peer of an L3 netkit pair in the network namespace
 // of the microVM, and the netkit primary on the host, in the VRF of the
 // segment, with a route for each address and routed prefix of the guest.
 // The pair drops all traffic while no program is attached. Three eBPF
@@ -30,6 +35,6 @@
 //
 // Run hack/scripts/generate-bpf.sh to regenerate the eBPF objects and their
 // Go bindings.
-package microvmlink
+package chaindrive
 
 //go:generate ../../../hack/scripts/generate-bpf.sh

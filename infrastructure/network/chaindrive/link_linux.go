@@ -1,4 +1,4 @@
-package microvmlink
+package chaindrive
 
 import (
 	"encoding/binary"
@@ -29,10 +29,10 @@ const (
 )
 
 var (
-	errNotVRF       = errors.New("microvmlink: the segment device is not a VRF")
-	errClosed       = errors.New("microvmlink: the link is closed")
-	errCheck        = errors.New("microvmlink: the link is not as built")
-	errAddressInUse = errors.New("microvmlink: an address or prefix is already routed in the segment")
+	errNotVRF       = errors.New("chaindrive: the segment device is not a VRF")
+	errClosed       = errors.New("chaindrive: the link is closed")
+	errCheck        = errors.New("chaindrive: the link is not as built")
+	errAddressInUse = errors.New("chaindrive: an address or prefix is already routed in the segment")
 )
 
 // Counters are the packet counters of a link, summed over all CPUs.

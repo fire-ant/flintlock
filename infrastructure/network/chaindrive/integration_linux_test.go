@@ -1,4 +1,4 @@
-package microvmlink_test
+package chaindrive_test
 
 import (
 	"bytes"
@@ -24,7 +24,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/microvmlink"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
 // The integration tests build real links and run a real guest network stack
@@ -34,7 +34,7 @@ import (
 // and from the tap of the link, as a VMM would. The tests need root, netkit
 // and VRF support, and skip otherwise.
 
-const childEnv = "MICROVMLINK_TEST_CHILD"
+const childEnv = "CHAINDRIVE_TEST_CHILD"
 
 const (
 	serviceIPv4 = "10.1.255.1"
@@ -246,15 +246,15 @@ func openTap(netns *os.File, name string) (*os.File, error) {
 // vm is a link with a guest network stack behind it.
 type vm struct {
 	t     *testing.T
-	link  *microvmlink.Link
-	spec  microvmlink.Spec
+	link  *chaindrive.Link
+	spec  chaindrive.Spec
 	netns *os.File
 	guest *os.File
 	vmm   *os.File
 }
 
-func guestSpec(name, vrf string, addresses ...string) microvmlink.Spec {
-	spec := microvmlink.Spec{HostName: name, VRF: vrf, GuestMAC: guestMAC, Mark: microvmlink.Mark{Mask: 0x00ff0000}}
+func guestSpec(name, vrf string, addresses ...string) chaindrive.Spec {
+	spec := chaindrive.Spec{HostName: name, VRF: vrf, GuestMAC: guestMAC, Mark: chaindrive.Mark{Mask: 0x00ff0000}}
 	for _, addr := range addresses {
 		spec.Addresses = append(spec.Addresses, netip.MustParseAddr(addr))
 	}
@@ -262,7 +262,7 @@ func guestSpec(name, vrf string, addresses ...string) microvmlink.Spec {
 	return spec
 }
 
-func newVM(t *testing.T, spec microvmlink.Spec) *vm {
+func newVM(t *testing.T, spec chaindrive.Spec) *vm {
 	t.Helper()
 
 	gt := g.NewWithT(t)
@@ -273,7 +273,7 @@ func newVM(t *testing.T, spec microvmlink.Spec) *vm {
 
 	var err error
 
-	v.link, err = microvmlink.Create(spec)
+	v.link, err = chaindrive.Create(spec)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = v.link.Delete() })
 
@@ -281,7 +281,7 @@ func newVM(t *testing.T, spec microvmlink.Spec) *vm {
 
 	tapName := spec.TapName
 	if tapName == "" {
-		tapName = microvmlink.DefaultTapName
+		tapName = chaindrive.DefaultTapName
 	}
 
 	v.vmm, err = openTap(v.netns, tapName)
@@ -339,12 +339,12 @@ func (v *vm) configureGuest() error {
 		}
 	}
 
-	gateway4 := &net.IPNet{IP: microvmlink.GatewayIPv4.AsSlice(), Mask: net.CIDRMask(32, 32)}
+	gateway4 := &net.IPNet{IP: chaindrive.GatewayIPv4.AsSlice(), Mask: net.CIDRMask(32, 32)}
 	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Dst: gateway4, Scope: netlink.SCOPE_LINK}); err != nil {
 		return err
 	}
 
-	for _, gateway := range []netip.Addr{microvmlink.GatewayIPv4, microvmlink.GatewayIPv6} {
+	for _, gateway := range []netip.Addr{chaindrive.GatewayIPv4, chaindrive.GatewayIPv6} {
 		if err := netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: gateway.AsSlice()}); err != nil {
 			return fmt.Errorf("default route via %s: %w", gateway, err)
 		}
@@ -417,7 +417,7 @@ func (v *vm) listen(address string) net.Listener {
 	return listener
 }
 
-func (v *vm) counters() microvmlink.Counters {
+func (v *vm) counters() chaindrive.Counters {
 	counters, err := v.link.Counters()
 	g.NewWithT(v.t).Expect(err).NotTo(g.HaveOccurred())
 
@@ -580,14 +580,14 @@ func TestLink_rawFrames(t *testing.T) {
 		_, _ = guest.vmm.Write(frame)
 	}
 
-	write(ethFrame(microvmlink.GatewayMAC, otherMAC, etherTypeIPv4,
+	write(ethFrame(chaindrive.GatewayMAC, otherMAC, etherTypeIPv4,
 		ipv4Packet("10.1.0.5", serviceIPv4, protoUDP, udpDatagram(1, 2))))
-	write(ethFrame(microvmlink.GatewayMAC, guestMAC, etherTypeVLAN,
+	write(ethFrame(chaindrive.GatewayMAC, guestMAC, etherTypeVLAN,
 		append([]byte{0, 10, 0x08, 0x00}, ipv4Packet("10.1.0.5", serviceIPv4, protoUDP, udpDatagram(1, 2))...)))
-	write(ethFrame(microvmlink.GatewayMAC, guestMAC, etherTypeLLDP, make([]byte, 46)))
-	write(ethFrame(microvmlink.GatewayMAC, guestMAC, etherTypeIPv4, []byte{0x45, 0}))
-	write(ethFrame(microvmlink.GatewayMAC, guestMAC, etherTypeIPv6, make([]byte, 10)))
-	write(ethFrame(microvmlink.GatewayMAC, guestMAC, etherTypeIPv4, ipv4Packet("10.1.0.5", serviceIPv4, protoTCP, []byte{1})))
+	write(ethFrame(chaindrive.GatewayMAC, guestMAC, etherTypeLLDP, make([]byte, 46)))
+	write(ethFrame(chaindrive.GatewayMAC, guestMAC, etherTypeIPv4, []byte{0x45, 0}))
+	write(ethFrame(chaindrive.GatewayMAC, guestMAC, etherTypeIPv6, make([]byte, 10)))
+	write(ethFrame(chaindrive.GatewayMAC, guestMAC, etherTypeIPv4, ipv4Packet("10.1.0.5", serviceIPv4, protoTCP, []byte{1})))
 
 	gt.Eventually(guest.counters).Should(g.SatisfyAll(
 		g.HaveField("TapDropMAC", uint64(1)),
@@ -708,17 +708,17 @@ func TestLink_addressInUse(t *testing.T) {
 	overlapping := guestSpec("nkvm2", "vrf-a", "10.1.0.6")
 	overlapping.Routed = []netip.Prefix{prefix("10.1.0.0/24")}
 
-	for name, spec := range map[string]microvmlink.Spec{"same address": sameAddress, "overlapping prefix": overlapping} {
+	for name, spec := range map[string]chaindrive.Spec{"same address": sameAddress, "overlapping prefix": overlapping} {
 		netns := newNetns(t)
 		spec.Namespace = netnsPath(netns)
 
-		_, err := microvmlink.Create(spec)
-		gt.Expect(err).To(g.MatchError(microvmlink.ErrAddressInUse), name)
+		_, err := chaindrive.Create(spec)
+		gt.Expect(err).To(g.MatchError(chaindrive.ErrAddressInUse), name)
 		expectNothingLeft(t, netns, spec)
 	}
 }
 
-func expectNothingLeft(t *testing.T, netns *os.File, spec microvmlink.Spec) {
+func expectNothingLeft(t *testing.T, netns *os.File, spec chaindrive.Spec) {
 	t.Helper()
 
 	gt := g.NewWithT(t)
@@ -756,13 +756,13 @@ func TestLink_createRollsBack(t *testing.T) {
 	gt.Expect(netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "taken"}})).To(g.Succeed())
 
 	tests := map[string]struct {
-		mutate func(*microvmlink.Spec)
+		mutate func(*chaindrive.Spec)
 		err    error
 	}{
-		"segment device is not a VRF": {func(s *microvmlink.Spec) { s.VRF = "notavrf" }, microvmlink.ErrNotVRF},
-		"no such VRF":                 {func(s *microvmlink.Spec) { s.VRF = "vrf-z" }, nil},
-		"host name taken":             {func(s *microvmlink.Spec) { s.HostName = "taken" }, nil},
-		"no such namespace":           {func(s *microvmlink.Spec) { s.Namespace = "/proc/self/fd/9999" }, nil},
+		"segment device is not a VRF": {func(s *chaindrive.Spec) { s.VRF = "notavrf" }, chaindrive.ErrNotVRF},
+		"no such VRF":                 {func(s *chaindrive.Spec) { s.VRF = "vrf-z" }, nil},
+		"host name taken":             {func(s *chaindrive.Spec) { s.HostName = "taken" }, nil},
+		"no such namespace":           {func(s *chaindrive.Spec) { s.Namespace = "/proc/self/fd/9999" }, nil},
 	}
 
 	for name, tc := range tests {
@@ -771,7 +771,7 @@ func TestLink_createRollsBack(t *testing.T) {
 		spec.Namespace = netnsPath(netns)
 		tc.mutate(&spec)
 
-		_, err := microvmlink.Create(spec)
+		_, err := chaindrive.Create(spec)
 		gt.Expect(err).To(g.HaveOccurred(), name)
 
 		if tc.err != nil {
@@ -792,20 +792,20 @@ func TestLink_createRollsBack(t *testing.T) {
 	netns := newNetns(t)
 	gt.Expect(inNetns(netns, func() error {
 		return netlink.LinkAdd(&netlink.Tuntap{
-			LinkAttrs: netlink.LinkAttrs{Name: microvmlink.DefaultTapName},
+			LinkAttrs: netlink.LinkAttrs{Name: chaindrive.DefaultTapName},
 			Mode:      netlink.TUNTAP_MODE_TAP, Flags: netlink.TUNTAP_NO_PI,
 		})
 	})).To(g.Succeed())
 
 	spec := guestSpec("nkvm9", "vrf-a", "10.1.0.5")
 	spec.Namespace = netnsPath(netns)
-	_, err = microvmlink.Create(spec)
+	_, err = chaindrive.Create(spec)
 	gt.Expect(err).To(g.HaveOccurred(), "the tap name is taken")
 
 	_, err = netlink.LinkByName("nkvm9")
 	gt.Expect(err).To(g.BeAssignableToTypeOf(netlink.LinkNotFoundError{}), "the pair was left behind")
 	gt.Expect(inNetns(netns, func() error {
-		device, err := netlink.LinkByName(microvmlink.DefaultTapName)
+		device, err := netlink.LinkByName(chaindrive.DefaultTapName)
 		if err != nil {
 			return err
 		}
@@ -814,7 +814,7 @@ func TestLink_createRollsBack(t *testing.T) {
 			return fmt.Errorf("%s is a %s", device.Attrs().Name, device.Type())
 		}
 
-		if _, err := netlink.LinkByName(microvmlink.DefaultPeerName); err == nil {
+		if _, err := netlink.LinkByName(chaindrive.DefaultPeerName); err == nil {
 			return errors.New("the peer was left behind")
 		}
 
@@ -842,7 +842,7 @@ func TestLink_closeFailsClosed(t *testing.T) {
 	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed())
 
 	gt.Expect(guest.link.Close()).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrClosed))
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrClosed))
 
 	conn, err = guest.dial("tcp", "", serviceIPv4+":7")
 	if err == nil {
@@ -871,7 +871,7 @@ func TestLink_pairDropsWithoutItsPrograms(t *testing.T) {
 	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
 
 	guest := newVM(t, guestSpec("nkvm1", "vrf-a", "10.1.0.5"))
-	gt.Expect(microvmlink.DetachPolicy(guest.link)).To(g.Succeed())
+	gt.Expect(chaindrive.DetachPolicy(guest.link)).To(g.Succeed())
 
 	before := guest.counters()
 
@@ -901,11 +901,11 @@ func TestLink_deleteAgainKeepsANewLink(t *testing.T) {
 	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
 	spec.Namespace = netnsPath(netns)
 
-	old, err := microvmlink.Create(spec)
+	old, err := chaindrive.Create(spec)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(old.Delete()).To(g.Succeed())
 
-	current, err := microvmlink.Create(spec)
+	current, err := chaindrive.Create(spec)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = current.Delete() })
 
@@ -945,7 +945,7 @@ func TestLink_deleteAgainKeepsANewLink(t *testing.T) {
 
 	gt.Expect(unix.Dup2(int(replacement.Fd()), int(netns.Fd()))).To(g.Succeed())
 
-	third, err := microvmlink.Create(spec)
+	third, err := chaindrive.Create(spec)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = third.Delete() })
 
@@ -992,7 +992,7 @@ func TestLink_leavesNoThreadInTheNamespace(t *testing.T) {
 
 	// Many rounds, so that some land on the main thread.
 	for range 20 {
-		created, err := microvmlink.Create(spec)
+		created, err := chaindrive.Create(spec)
 		gt.Expect(err).NotTo(g.HaveOccurred())
 		gt.Expect(created.Check()).To(g.Succeed())
 		gt.Expect(created.Delete()).To(g.Succeed())
@@ -1107,7 +1107,7 @@ func TestLink_markFromTheNamespaceIsCleared(t *testing.T) {
 	// A process in the namespace of the microVM writes a datagram of the
 	// guest to the peer, with mark 1 on its socket.
 	gt.Expect(inNetns(guest.netns, func() error {
-		peer, err := netlink.LinkByName(microvmlink.DefaultPeerName)
+		peer, err := netlink.LinkByName(chaindrive.DefaultPeerName)
 		if err != nil {
 			return err
 		}
@@ -1167,7 +1167,7 @@ func TestLink_checkDetectsChanges(t *testing.T) {
 		Interface: primary.Attrs().Index, Program: pass, Attach: ebpf.AttachNetkitPeer, Anchor: link.Head(),
 	})
 	gt.Expect(err).NotTo(g.HaveOccurred())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a program in front of the policy")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a program in front of the policy")
 	gt.Expect(extra.Close()).To(g.Succeed())
 	gt.Expect(guest.link.Check()).To(g.Succeed())
 
@@ -1176,24 +1176,24 @@ func TestLink_checkDetectsChanges(t *testing.T) {
 		Dst: &net.IPNet{IP: net.IPv4(10, 1, 0, 5), Mask: net.CIDRMask(32, 32)},
 	}
 	gt.Expect(netlink.RouteDel(route)).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a missing route")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a missing route")
 
-	route.Protocol = netlink.RouteProtocol(microvmlink.RouteProtocol)
+	route.Protocol = netlink.RouteProtocol(chaindrive.RouteProtocol)
 	gt.Expect(netlink.RouteAdd(route)).To(g.Succeed())
 	gt.Expect(guest.link.Check()).To(g.Succeed())
 
 	gt.Expect(inNetns(guest.netns, func() error {
-		peer, err := netlink.LinkByName(microvmlink.DefaultPeerName)
+		peer, err := netlink.LinkByName(chaindrive.DefaultPeerName)
 		if err != nil {
 			return err
 		}
 
 		return addAddress(peer, "10.9.9.9")
 	})).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "an address in the namespace of the microVM")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "an address in the namespace of the microVM")
 
 	gt.Expect(inNetns(guest.netns, func() error {
-		peer, err := netlink.LinkByName(microvmlink.DefaultPeerName)
+		peer, err := netlink.LinkByName(chaindrive.DefaultPeerName)
 		if err != nil {
 			return err
 		}
@@ -1207,13 +1207,13 @@ func TestLink_checkDetectsChanges(t *testing.T) {
 		Dst: &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)},
 	}
 	gt.Expect(netlink.RouteAdd(stray)).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a route of other traffic to the guest")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a route of other traffic to the guest")
 	gt.Expect(netlink.RouteDel(stray)).To(g.Succeed())
 	gt.Expect(guest.link.Check()).To(g.Succeed())
 
 	stray.Protocol = unix.RTPROT_KERNEL
 	gt.Expect(netlink.RouteAdd(stray)).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a route that claims to be the kernel's")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a route that claims to be the kernel's")
 	gt.Expect(netlink.RouteDel(stray)).To(g.Succeed())
 
 	gt.Expect(netlink.LinkAdd(&netlink.Dummy{
@@ -1228,7 +1228,7 @@ func TestLink_checkDetectsChanges(t *testing.T) {
 		MultiPath: []*netlink.NexthopInfo{{LinkIndex: primary.Attrs().Index}, {LinkIndex: other.Attrs().Index}},
 	}
 	gt.Expect(netlink.RouteAdd(multipath)).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a next hop of other traffic to the guest")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a next hop of other traffic to the guest")
 	gt.Expect(netlink.RouteDel(multipath)).To(g.Succeed())
 
 	// The route of a shared address belongs to whoever moves it.
@@ -1240,14 +1240,14 @@ func TestLink_checkDetectsChanges(t *testing.T) {
 	gt.Expect(guest.link.Check()).To(g.Succeed(), "a route of a shared address of the guest")
 	gt.Expect(netlink.RouteDel(vip)).To(g.Succeed())
 
-	gt.Expect(microvmlink.DeleteRule(guest.link, prefix("169.254.169.254/32"))).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a rule missing from the map")
-	gt.Expect(guest.link.UpdateEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressNone})).To(g.Succeed())
+	gt.Expect(chaindrive.DeleteRule(guest.link, prefix("169.254.169.254/32"))).To(g.Succeed())
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a rule missing from the map")
+	gt.Expect(guest.link.UpdateEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressNone})).To(g.Succeed())
 	gt.Expect(guest.link.UpdateEgress(nil)).To(g.Succeed())
 	gt.Expect(guest.link.Check()).To(g.Succeed(), "an update restores the rules")
 
 	gt.Expect(netlink.LinkSetDown(primary)).To(g.Succeed())
-	gt.Expect(guest.link.Check()).To(g.MatchError(microvmlink.ErrCheck), "a primary that is down")
+	gt.Expect(guest.link.Check()).To(g.MatchError(chaindrive.ErrCheck), "a primary that is down")
 }
 
 // The tenant mark reaches the routing decision of the host: a rule that
@@ -1265,7 +1265,7 @@ func TestLink_tenantMarkReachesHostRouting(t *testing.T) {
 	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
 
 	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
-	spec.Mark = microvmlink.Mark{Value: 0x00420000, Mask: 0x00ff0000}
+	spec.Mark = chaindrive.Mark{Value: 0x00420000, Mask: 0x00ff0000}
 	guest := newVM(t, spec)
 
 	conn, err := guest.dial("tcp", "", serviceIPv4+":7")
@@ -1338,20 +1338,20 @@ func TestLink_egressPolicy(t *testing.T) {
 
 	steps := []struct {
 		name   string
-		policy *microvmlink.EgressPolicy
+		policy *chaindrive.EgressPolicy
 		want   map[string]bool
 		inward bool
 	}{
 		{"no policy", nil, map[string]bool{public + ":7": true, serviceIPv4 + ":7": true, metadata + ":7": false}, true},
-		{"internet", &microvmlink.EgressPolicy{Mode: microvmlink.EgressInternet},
+		{"internet", &chaindrive.EgressPolicy{Mode: chaindrive.EgressInternet},
 			map[string]bool{public + ":7": true, serviceIPv4 + ":7": false, metadata + ":7": false}, true},
-		{"internet with a port of the service", &microvmlink.EgressPolicy{
-			Mode:  microvmlink.EgressInternet,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("10.0.0.0/8"), Ports: []microvmlink.PortRange{tcp(7, 7)}}},
+		{"internet with a port of the service", &chaindrive.EgressPolicy{
+			Mode:  chaindrive.EgressInternet,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("10.0.0.0/8"), Ports: []chaindrive.PortRange{tcp(7, 7)}}},
 		}, map[string]bool{serviceIPv4 + ":7": true, serviceIPv4 + ":8": false}, true},
-		{"empty allow list", &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList},
+		{"empty allow list", &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList},
 			map[string]bool{public + ":7": false, serviceIPv4 + ":7": false}, true},
-		{"none", &microvmlink.EgressPolicy{Mode: microvmlink.EgressNone},
+		{"none", &chaindrive.EgressPolicy{Mode: chaindrive.EgressNone},
 			map[string]bool{public + ":7": false}, false},
 	}
 

@@ -9,7 +9,7 @@
 # stack in a namespace instead.
 #
 # Needs docker, kind, kubectl and helm, Linux 6.8 or later with netkit, and
-# bin/chaindrive; GUEST=vm also needs bin/cloud-hypervisor and bin/vmlinux.
+# bin/standin; GUEST=vm also needs bin/cloud-hypervisor and bin/vmlinux.
 # dind.sh provides them all and runs this script in Docker in Docker.
 set -eu
 
@@ -26,7 +26,7 @@ if [ -z "${GUEST:-}" ]; then
 	[ -c /dev/kvm ] && GUEST=vm
 fi
 
-needs=chaindrive
+needs=standin
 [ "$GUEST" != vm ] || needs="$needs cloud-hypervisor vmlinux"
 for need in $needs; do
 	if [ ! -s "$DEMO_DIR/bin/$need" ]; then
@@ -87,7 +87,7 @@ guest_reaches() {
 	if [ "$GUEST" = vm ]; then
 		printf '%s\n' "$round" | grep -q " $1=PASS"
 	else
-		on_worker /demo/bin/chaindrive roundtrip guest "$2:7" 1048576
+		on_worker /demo/bin/standin roundtrip guest "$2:7" 1048576
 	fi
 }
 
@@ -135,9 +135,9 @@ if [ "$GUEST" = vm ]; then
 	step "chain the adapter to the eth0 of vm-a, and boot a Cloud Hypervisor microVM behind its tap"
 	docker run --rm -v "$DEMO_DIR:/demo" "$BUSYBOX_IMAGE" sh /demo/guest/build.sh
 	on_worker mkdir -p /tmp/vm
-	docker exec -d "$WORKER" sh -c "/demo/bin/chaindrive vm /proc/$pid/ns/net /tmp/vm > /tmp/vm/chaindrive.log 2>&1"
+	docker exec -d "$WORKER" sh -c "/demo/bin/standin vm /proc/$pid/ns/net /tmp/vm > /tmp/vm/standin.log 2>&1"
 	until on_worker test -s /tmp/vm/vm.cmdline; do sleep 1; done
-	on_worker cat /tmp/vm/chaindrive.log
+	on_worker cat /tmp/vm/standin.log
 	mac=$(on_worker cat /tmp/vm/vm.mac)
 	cmdline="console=ttyS0 quiet $(on_worker cat /tmp/vm/vm.cmdline)"
 	cmdline="$cmdline demo.peer=$peer_a demo.svc=$service demo.other=$peer_b demo.spoof=$SPOOFED"
@@ -149,12 +149,12 @@ if [ "$GUEST" = vm ]; then
 	status=/tmp/vm/vm.status
 else
 	step "chain the adapter to the eth0 of vm-a, and start a guest namespace behind its tap"
-	docker exec -d "$WORKER" sh -c "/demo/bin/chaindrive up /proc/$pid/ns/net guest > /tmp/chaindrive.log 2>&1"
-	until on_worker test -s /tmp/chaindrive-guest.status; do sleep 1; done
-	on_worker cat /tmp/chaindrive.log
-	docker exec -d "$WORKER" sh -c "ip netns exec guest /demo/bin/chaindrive echo :7000 > /tmp/guest-echo.log 2>&1"
-	on_worker /demo/bin/chaindrive spoof guest "$SPOOFED" "$peer_a" >/dev/null
-	status=/tmp/chaindrive-guest.status
+	docker exec -d "$WORKER" sh -c "/demo/bin/standin up /proc/$pid/ns/net guest > /tmp/standin.log 2>&1"
+	until on_worker test -s /tmp/standin-guest.status; do sleep 1; done
+	on_worker cat /tmp/standin.log
+	docker exec -d "$WORKER" sh -c "ip netns exec guest /demo/bin/standin echo :7000 > /tmp/guest-echo.log 2>&1"
+	on_worker /demo/bin/standin spoof guest "$SPOOFED" "$peer_a" >/dev/null
+	status=/tmp/standin-guest.status
 fi
 
 step "checks"

@@ -1,4 +1,4 @@
-# microvmlink: the network link of a microVM
+# chaindrive: the network link of a microVM
 
 This package is a spike of the design in ADRs 1433, 1434, 1436, 1437, 1438
 and 1439 (draft PR #1435). It builds the link of one microVM in a **routed
@@ -661,7 +661,7 @@ skip otherwise. The integration tests run in a child process in its own
 network namespace and change nothing on the host.
 
 ```sh
-go test -race ./infrastructure/network/microvmlink/
+go test -race ./infrastructure/network/chaindrive/
 ```
 
 `make generate-bpf` regenerates the eBPF objects and their Go bindings in a

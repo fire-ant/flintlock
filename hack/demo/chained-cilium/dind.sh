@@ -24,11 +24,11 @@ if [ "${1:-}" = teardown ]; then
 	exit 0
 fi
 
-echo "== build bin/chaindrive"
+echo "== build bin/standin"
 mkdir -p "$DEMO_DIR/bin" "$GOMODCACHE_HOST"
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/go-mod \
 	-e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -v "$GOMODCACHE_HOST:/go-mod" -v "$REPO:/src" -w /src \
-	"$GO_IMAGE" go build -o hack/demo/chained-cilium/bin/chaindrive ./hack/demo/chained-cilium/chaindrive
+	"$GO_IMAGE" go build -o hack/demo/chained-cilium/bin/standin ./hack/demo/chained-cilium/standin
 
 echo "== start $NAME"
 docker run -d --privileged --name "$NAME" --cgroupns private \

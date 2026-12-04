@@ -1,4 +1,4 @@
-package microvmlink
+package chaindrive
 
 import (
 	"errors"
@@ -37,12 +37,12 @@ const MaxPortRanges = 8
 const MaxEgressRules = 1024
 
 var (
-	errEgressMode        = errors.New("microvmlink: unknown egress mode")
-	errInvalidPortRange  = errors.New("microvmlink: invalid port range")
-	errTooManyPortRanges = errors.New("microvmlink: too many port ranges for a prefix")
-	errTooManyRules      = errors.New("microvmlink: too many egress rules")
-	errConflictingRules  = errors.New("microvmlink: prefix is both allowed and denied")
-	errMetadataAllow     = errors.New("microvmlink: an allow of a metadata service must name its port ranges")
+	errEgressMode        = errors.New("chaindrive: unknown egress mode")
+	errInvalidPortRange  = errors.New("chaindrive: invalid port range")
+	errTooManyPortRanges = errors.New("chaindrive: too many port ranges for a prefix")
+	errTooManyRules      = errors.New("chaindrive: too many egress rules")
+	errConflictingRules  = errors.New("chaindrive: prefix is both allowed and denied")
+	errMetadataAllow     = errors.New("chaindrive: an allow of a metadata service must name its port ranges")
 )
 
 // PortRange is a range of TCP or UDP ports, First to Last inclusive.

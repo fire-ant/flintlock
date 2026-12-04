@@ -1,8 +1,8 @@
-package microvmlink
+package chaindrive
 
 import "net/netip"
 
-// Exports for the tests of package microvmlink_test.
+// Exports for the tests of package chaindrive_test.
 
 // Rule is a compiled egress rule, as the tests see it.
 type Rule struct {

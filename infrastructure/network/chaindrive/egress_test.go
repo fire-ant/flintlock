@@ -1,4 +1,4 @@
-package microvmlink_test
+package chaindrive_test
 
 import (
 	"flag"
@@ -9,20 +9,20 @@ import (
 
 	g "github.com/onsi/gomega"
 
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/microvmlink"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
-func tcp(first, last uint16) microvmlink.PortRange {
-	return microvmlink.PortRange{Protocol: microvmlink.ProtocolTCP, First: first, Last: last}
+func tcp(first, last uint16) chaindrive.PortRange {
+	return chaindrive.PortRange{Protocol: chaindrive.ProtocolTCP, First: first, Last: last}
 }
 
-func udp(first, last uint16) microvmlink.PortRange {
-	return microvmlink.PortRange{Protocol: microvmlink.ProtocolUDP, First: first, Last: last}
+func udp(first, last uint16) chaindrive.PortRange {
+	return chaindrive.PortRange{Protocol: chaindrive.ProtocolUDP, First: first, Last: last}
 }
 
 func prefix(value string) netip.Prefix { return netip.MustParsePrefix(value) }
 
-func ruleFor(t *testing.T, rules []microvmlink.Rule, value string) microvmlink.Rule {
+func ruleFor(t *testing.T, rules []chaindrive.Rule, value string) chaindrive.Rule {
 	t.Helper()
 
 	for _, rule := range rules {
@@ -33,13 +33,13 @@ func ruleFor(t *testing.T, rules []microvmlink.Rule, value string) microvmlink.R
 
 	t.Fatalf("no rule for %s", value)
 
-	return microvmlink.Rule{}
+	return chaindrive.Rule{}
 }
 
 func TestCompileEgress_modes(t *testing.T) {
 	tests := []struct {
 		name   string
-		policy *microvmlink.EgressPolicy
+		policy *chaindrive.EgressPolicy
 		want   map[string]string // prefix -> action
 		absent []string
 	}{
@@ -51,13 +51,13 @@ func TestCompileEgress_modes(t *testing.T) {
 		},
 		{
 			name:   "none blocks everything",
-			policy: &microvmlink.EgressPolicy{Mode: microvmlink.EgressNone},
+			policy: &chaindrive.EgressPolicy{Mode: chaindrive.EgressNone},
 			want:   map[string]string{"0.0.0.0/0": "block", "::/0": "block"},
 			absent: []string{"169.254.169.254/32"},
 		},
 		{
 			name:   "internet denies non-public ranges and blocks metadata",
-			policy: &microvmlink.EgressPolicy{Mode: microvmlink.EgressInternet},
+			policy: &chaindrive.EgressPolicy{Mode: chaindrive.EgressInternet},
 			want: map[string]string{
 				"0.0.0.0/0": "allow", "10.0.0.0/8": "deny", "64:ff9b::/96": "deny", "fec0::/10": "deny",
 				"168.63.129.16/32": "block", "100.100.100.200/32": "block",
@@ -65,7 +65,7 @@ func TestCompileEgress_modes(t *testing.T) {
 		},
 		{
 			name:   "allow list denies by default and blocks metadata",
-			policy: &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList},
+			policy: &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList},
 			want:   map[string]string{"0.0.0.0/0": "deny", "::/0": "deny", "169.254.170.2/32": "block"},
 		},
 	}
@@ -74,7 +74,7 @@ func TestCompileEgress_modes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gt := g.NewWithT(t)
 
-			rules, err := microvmlink.CompileEgress(tc.policy)
+			rules, err := chaindrive.CompileEgress(tc.policy)
 			gt.Expect(err).NotTo(g.HaveOccurred())
 
 			for value, action := range tc.want {
@@ -82,7 +82,7 @@ func TestCompileEgress_modes(t *testing.T) {
 			}
 
 			for _, value := range tc.absent {
-				gt.Expect(slices.ContainsFunc(rules, func(r microvmlink.Rule) bool { return r.Prefix == prefix(value) })).
+				gt.Expect(slices.ContainsFunc(rules, func(r chaindrive.Rule) bool { return r.Prefix == prefix(value) })).
 					To(g.BeFalse(), value)
 			}
 		})
@@ -95,12 +95,12 @@ func TestCompileEgress_modes(t *testing.T) {
 func TestCompileEgress_allowReplacingModeRuleKeepsItsPorts(t *testing.T) {
 	gt := g.NewWithT(t)
 
-	rules, err := microvmlink.CompileEgress(&microvmlink.EgressPolicy{
-		Mode: microvmlink.EgressInternet,
-		Allow: []microvmlink.EgressRule{
-			{Prefix: prefix("10.0.0.0/8"), Ports: []microvmlink.PortRange{tcp(443, 443)}},
-			{Prefix: prefix("10.1.0.0/16"), Ports: []microvmlink.PortRange{tcp(80, 80)}},
-			{Prefix: prefix("168.63.129.16/32"), Ports: []microvmlink.PortRange{udp(53, 53)}},
+	rules, err := chaindrive.CompileEgress(&chaindrive.EgressPolicy{
+		Mode: chaindrive.EgressInternet,
+		Allow: []chaindrive.EgressRule{
+			{Prefix: prefix("10.0.0.0/8"), Ports: []chaindrive.PortRange{tcp(443, 443)}},
+			{Prefix: prefix("10.1.0.0/16"), Ports: []chaindrive.PortRange{tcp(80, 80)}},
+			{Prefix: prefix("168.63.129.16/32"), Ports: []chaindrive.PortRange{udp(53, 53)}},
 		},
 	})
 	gt.Expect(err).NotTo(g.HaveOccurred())
@@ -124,9 +124,9 @@ func TestCompileEgress_allowReplacingModeRuleKeepsItsPorts(t *testing.T) {
 func TestCompileEgress_coveringAllowKeepsMetadataBlocked(t *testing.T) {
 	gt := g.NewWithT(t)
 
-	rules, err := microvmlink.CompileEgress(&microvmlink.EgressPolicy{
-		Mode:  microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{{Prefix: prefix("169.254.0.0/16")}, {Prefix: prefix("fd00::/8")}},
+	rules, err := chaindrive.CompileEgress(&chaindrive.EgressPolicy{
+		Mode:  chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{{Prefix: prefix("169.254.0.0/16")}, {Prefix: prefix("fd00::/8")}},
 	})
 	gt.Expect(err).NotTo(g.HaveOccurred())
 
@@ -138,13 +138,13 @@ func TestCompileEgress_coveringAllowKeepsMetadataBlocked(t *testing.T) {
 func TestCompileEgress_allowListMergesCoveringPorts(t *testing.T) {
 	gt := g.NewWithT(t)
 
-	rules, err := microvmlink.CompileEgress(&microvmlink.EgressPolicy{
-		Mode: microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{
-			{Prefix: prefix("192.0.2.0/24"), Ports: []microvmlink.PortRange{tcp(443, 443)}},
-			{Prefix: prefix("192.0.2.0/25"), Ports: []microvmlink.PortRange{tcp(80, 80)}},
+	rules, err := chaindrive.CompileEgress(&chaindrive.EgressPolicy{
+		Mode: chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{
+			{Prefix: prefix("192.0.2.0/24"), Ports: []chaindrive.PortRange{tcp(443, 443)}},
+			{Prefix: prefix("192.0.2.0/25"), Ports: []chaindrive.PortRange{tcp(80, 80)}},
 			{Prefix: prefix("198.51.100.0/24")},
-			{Prefix: prefix("198.51.100.0/26"), Ports: []microvmlink.PortRange{tcp(22, 22)}},
+			{Prefix: prefix("198.51.100.0/26"), Ports: []chaindrive.PortRange{tcp(22, 22)}},
 		},
 		Deny: []netip.Prefix{prefix("192.0.2.128/26")},
 	})
@@ -157,64 +157,64 @@ func TestCompileEgress_allowListMergesCoveringPorts(t *testing.T) {
 }
 
 func TestCompileEgress_errors(t *testing.T) {
-	manyPorts := make([]microvmlink.PortRange, microvmlink.MaxPortRanges+1)
+	manyPorts := make([]chaindrive.PortRange, chaindrive.MaxPortRanges+1)
 	for i := range manyPorts {
 		manyPorts[i] = tcp(uint16(i+1), uint16(i+1))
 	}
 
-	manyRules := make([]microvmlink.EgressRule, microvmlink.MaxEgressRules)
+	manyRules := make([]chaindrive.EgressRule, chaindrive.MaxEgressRules)
 	for i := range manyRules {
-		manyRules[i] = microvmlink.EgressRule{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{11, byte(i >> 8), byte(i), 0}), 24)}
+		manyRules[i] = chaindrive.EgressRule{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{11, byte(i >> 8), byte(i), 0}), 24)}
 	}
 
 	tests := map[string]struct {
-		policy microvmlink.EgressPolicy
+		policy chaindrive.EgressPolicy
 		err    error
 	}{
-		"unknown mode": {microvmlink.EgressPolicy{Mode: 9}, microvmlink.ErrEgressMode},
-		"zero mode":    {microvmlink.EgressPolicy{}, microvmlink.ErrEgressMode},
-		"allowed and denied": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24")}},
+		"unknown mode": {chaindrive.EgressPolicy{Mode: 9}, chaindrive.ErrEgressMode},
+		"zero mode":    {chaindrive.EgressPolicy{}, chaindrive.ErrEgressMode},
+		"allowed and denied": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24")}},
 			Deny: []netip.Prefix{prefix("192.0.2.0/24")},
-		}, microvmlink.ErrConflictingRules},
-		"host bits": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.1/24")}},
-		}, microvmlink.ErrInvalidPrefix},
-		"IPv4-mapped": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{{Prefix: prefix("::ffff:192.0.2.0/120")}},
-		}, microvmlink.ErrInvalidPrefix},
-		"zero prefix": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Deny: []netip.Prefix{{}},
-		}, microvmlink.ErrInvalidPrefix},
-		"protocol": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24"),
-				Ports: []microvmlink.PortRange{{Protocol: 1, First: 1, Last: 1}}}},
-		}, microvmlink.ErrInvalidPortRange},
-		"reversed ports": {microvmlink.EgressPolicy{
-			Mode:  microvmlink.EgressAllowList,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24"), Ports: []microvmlink.PortRange{tcp(80, 79)}}},
-		}, microvmlink.ErrInvalidPortRange},
-		"too many port ranges": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24"), Ports: manyPorts}},
-		}, microvmlink.ErrTooManyPortRanges},
-		"metadata service without ports": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressInternet, Allow: []microvmlink.EgressRule{{Prefix: prefix("169.254.169.254/32")}},
-		}, microvmlink.ErrMetadataAllow},
-		"metadata service with and without ports": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{
-				{Prefix: prefix("fd00:ec2::254/128"), Ports: []microvmlink.PortRange{tcp(80, 80)}},
+		}, chaindrive.ErrConflictingRules},
+		"host bits": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.1/24")}},
+		}, chaindrive.ErrInvalidPrefix},
+		"IPv4-mapped": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{{Prefix: prefix("::ffff:192.0.2.0/120")}},
+		}, chaindrive.ErrInvalidPrefix},
+		"zero prefix": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Deny: []netip.Prefix{{}},
+		}, chaindrive.ErrInvalidPrefix},
+		"protocol": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24"),
+				Ports: []chaindrive.PortRange{{Protocol: 1, First: 1, Last: 1}}}},
+		}, chaindrive.ErrInvalidPortRange},
+		"reversed ports": {chaindrive.EgressPolicy{
+			Mode:  chaindrive.EgressAllowList,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24"), Ports: []chaindrive.PortRange{tcp(80, 79)}}},
+		}, chaindrive.ErrInvalidPortRange},
+		"too many port ranges": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24"), Ports: manyPorts}},
+		}, chaindrive.ErrTooManyPortRanges},
+		"metadata service without ports": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressInternet, Allow: []chaindrive.EgressRule{{Prefix: prefix("169.254.169.254/32")}},
+		}, chaindrive.ErrMetadataAllow},
+		"metadata service with and without ports": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{
+				{Prefix: prefix("fd00:ec2::254/128"), Ports: []chaindrive.PortRange{tcp(80, 80)}},
 				{Prefix: prefix("fd00:ec2::254/128")},
 			},
-		}, microvmlink.ErrMetadataAllow},
-		"too many rules": {microvmlink.EgressPolicy{
-			Mode: microvmlink.EgressAllowList, Allow: manyRules,
-		}, microvmlink.ErrTooManyRules},
+		}, chaindrive.ErrMetadataAllow},
+		"too many rules": {chaindrive.EgressPolicy{
+			Mode: chaindrive.EgressAllowList, Allow: manyRules,
+		}, chaindrive.ErrTooManyRules},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := microvmlink.CompileEgress(&tc.policy)
+			_, err := chaindrive.CompileEgress(&tc.policy)
 			g.NewWithT(t).Expect(err).To(g.MatchError(tc.err))
 		})
 	}
@@ -223,9 +223,9 @@ func TestCompileEgress_errors(t *testing.T) {
 // verdict evaluates rules as the program does: the most specific prefix
 // decides. It returns 2 for pass, 1 for a deny that a reply can pass, and 0
 // for a block or no rule.
-func verdict(rules map[netip.Prefix]microvmlink.Rule, addr netip.Addr, protocol uint8, port uint16) int {
+func verdict(rules map[netip.Prefix]chaindrive.Rule, addr netip.Addr, protocol uint8, port uint16) int {
 	var (
-		best  microvmlink.Rule
+		best  chaindrive.Rule
 		found bool
 	)
 
@@ -258,20 +258,20 @@ func verdict(rules map[netip.Prefix]microvmlink.Rule, addr netip.Addr, protocol 
 // permissive, for every sample destination and port, as the more
 // permissive of the old and the new policy. Otherwise an update could
 // briefly open a destination that neither policy allows.
-func expectNoWindow(t *testing.T, from, to *microvmlink.EgressPolicy, samples []netip.Addr, ports []uint16) {
+func expectNoWindow(t *testing.T, from, to *chaindrive.EgressPolicy, samples []netip.Addr, ports []uint16) {
 	t.Helper()
 
 	gt := g.NewWithT(t)
 
-	oldRules, err := microvmlink.CompileEgress(from)
+	oldRules, err := chaindrive.CompileEgress(from)
 	gt.Expect(err).NotTo(g.HaveOccurred())
-	newRules, err := microvmlink.CompileEgress(to)
+	newRules, err := chaindrive.CompileEgress(to)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 
 	// The trie holds what the program reads: the barrier of a rule only
 	// matters when the rules are compiled.
-	byPrefix := func(rules []microvmlink.Rule) map[netip.Prefix]microvmlink.Rule {
-		m := map[netip.Prefix]microvmlink.Rule{}
+	byPrefix := func(rules []chaindrive.Rule) map[netip.Prefix]chaindrive.Rule {
+		m := map[netip.Prefix]chaindrive.Rule{}
 		for _, rule := range rules {
 			rule.Barrier = false
 			m[rule.Prefix] = rule
@@ -283,7 +283,7 @@ func expectNoWindow(t *testing.T, from, to *microvmlink.EgressPolicy, samples []
 	oldState, newState := byPrefix(oldRules), byPrefix(newRules)
 	state := byPrefix(oldRules)
 
-	changes, err := microvmlink.PlanRuleChanges(from, to)
+	changes, err := chaindrive.PlanRuleChanges(from, to)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 
 	for step, change := range changes {
@@ -295,9 +295,9 @@ func expectNoWindow(t *testing.T, from, to *microvmlink.EgressPolicy, samples []
 
 		for _, addr := range samples {
 			for _, port := range ports {
-				limit := max(verdict(oldState, addr, microvmlink.ProtocolTCP, port),
-					verdict(newState, addr, microvmlink.ProtocolTCP, port))
-				if got := verdict(state, addr, microvmlink.ProtocolTCP, port); got > limit {
+				limit := max(verdict(oldState, addr, chaindrive.ProtocolTCP, port),
+					verdict(newState, addr, chaindrive.ProtocolTCP, port))
+				if got := verdict(state, addr, chaindrive.ProtocolTCP, port); got > limit {
 					t.Fatalf("step %d (%+v) of %+v to %+v: %s tcp/%d has verdict %d, more than %d",
 						step, change, from, to, addr, port, got, limit)
 				}
@@ -309,19 +309,19 @@ func expectNoWindow(t *testing.T, from, to *microvmlink.EgressPolicy, samples []
 }
 
 func TestPlanRuleChanges_neverOpensAWindow(t *testing.T) {
-	policies := map[string]*microvmlink.EgressPolicy{
+	policies := map[string]*chaindrive.EgressPolicy{
 		"open":     nil,
-		"none":     {Mode: microvmlink.EgressNone},
-		"internet": {Mode: microvmlink.EgressInternet},
-		"internet with exception": {Mode: microvmlink.EgressInternet,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("10.0.0.0/8"), Ports: []microvmlink.PortRange{tcp(443, 443)}}},
+		"none":     {Mode: chaindrive.EgressNone},
+		"internet": {Mode: chaindrive.EgressInternet},
+		"internet with exception": {Mode: chaindrive.EgressInternet,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("10.0.0.0/8"), Ports: []chaindrive.PortRange{tcp(443, 443)}}},
 			Deny:  []netip.Prefix{prefix("8.8.8.0/24")}},
-		"allow list": {Mode: microvmlink.EgressAllowList,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("8.0.0.0/8")}, {Prefix: prefix("10.1.0.0/16"), Ports: []microvmlink.PortRange{tcp(22, 22)}}},
+		"allow list": {Mode: chaindrive.EgressAllowList,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("8.0.0.0/8")}, {Prefix: prefix("10.1.0.0/16"), Ports: []chaindrive.PortRange{tcp(22, 22)}}},
 			Deny:  []netip.Prefix{prefix("8.8.0.0/16")}},
-		"metadata DNS": {Mode: microvmlink.EgressAllowList,
-			Allow: []microvmlink.EgressRule{{Prefix: prefix("169.254.0.0/16")},
-				{Prefix: prefix("169.254.169.254/32"), Ports: []microvmlink.PortRange{tcp(80, 80)}}}},
+		"metadata DNS": {Mode: chaindrive.EgressAllowList,
+			Allow: []chaindrive.EgressRule{{Prefix: prefix("169.254.0.0/16")},
+				{Prefix: prefix("169.254.169.254/32"), Ports: []chaindrive.PortRange{tcp(80, 80)}}}},
 	}
 
 	samples := []netip.Addr{
@@ -345,23 +345,23 @@ func TestPlanRuleChanges_neverOpensAWindow(t *testing.T) {
 // allow goes.
 func TestPlanRuleChanges_nestedAllowIsRemovedLast(t *testing.T) {
 	tests := map[string]struct {
-		from, to *microvmlink.EgressPolicy
+		from, to *chaindrive.EgressPolicy
 		addr     string
 	}{
 		"metadata exception to none": {
-			from: &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList, Allow: []microvmlink.EgressRule{
+			from: &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{
 				{Prefix: prefix("169.254.0.0/16")},
-				{Prefix: prefix("169.254.169.254/32"), Ports: []microvmlink.PortRange{tcp(80, 80)}},
+				{Prefix: prefix("169.254.169.254/32"), Ports: []chaindrive.PortRange{tcp(80, 80)}},
 			}},
-			to:   &microvmlink.EgressPolicy{Mode: microvmlink.EgressNone},
+			to:   &chaindrive.EgressPolicy{Mode: chaindrive.EgressNone},
 			addr: "169.254.169.254",
 		},
 		"shared range exception to allow list": {
-			from: &microvmlink.EgressPolicy{Mode: microvmlink.EgressInternet, Allow: []microvmlink.EgressRule{
+			from: &chaindrive.EgressPolicy{Mode: chaindrive.EgressInternet, Allow: []chaindrive.EgressRule{
 				{Prefix: prefix("100.0.0.0/8")},
-				{Prefix: prefix("100.64.0.0/10"), Ports: []microvmlink.PortRange{tcp(443, 443)}},
+				{Prefix: prefix("100.64.0.0/10"), Ports: []chaindrive.PortRange{tcp(443, 443)}},
 			}},
-			to:   &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList},
+			to:   &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList},
 			addr: "100.64.0.1",
 		},
 	}
@@ -379,12 +379,12 @@ var windowIterations = flag.Int("window-iterations", 150,
 
 // randomPolicy returns a policy of nested prefixes around a few bases, so
 // that rules cover each other.
-func randomPolicy(r *rand.Rand) *microvmlink.EgressPolicy {
+func randomPolicy(r *rand.Rand) *chaindrive.EgressPolicy {
 	if r.IntN(8) == 0 {
 		return nil
 	}
 
-	policy := &microvmlink.EgressPolicy{Mode: microvmlink.EgressMode(1 + r.IntN(3))}
+	policy := &chaindrive.EgressPolicy{Mode: chaindrive.EgressMode(1 + r.IntN(3))}
 	bases := []netip.Addr{
 		netip.MustParseAddr("10.0.0.0"), netip.MustParseAddr("8.8.0.0"), netip.MustParseAddr("169.254.169.0"),
 		netip.MustParseAddr("192.0.2.0"), netip.MustParseAddr("100.64.0.0"),
@@ -397,7 +397,7 @@ func randomPolicy(r *rand.Rand) *microvmlink.EgressPolicy {
 		raw[3] = byte(r.IntN(2) * 254)
 		p := netip.PrefixFrom(netip.AddrFrom4(raw), []int{8, 16, 24, 32}[r.IntN(4)]).Masked()
 
-		if seen[p] || slices.Contains(microvmlink.MetadataPrefixes(), p) {
+		if seen[p] || slices.Contains(chaindrive.MetadataPrefixes(), p) {
 			return p, false
 		}
 
@@ -418,13 +418,13 @@ func randomPolicy(r *rand.Rand) *microvmlink.EgressPolicy {
 			continue
 		}
 
-		var ports []microvmlink.PortRange
+		var ports []chaindrive.PortRange
 		for j := r.IntN(3); j > 0; j-- {
 			first := uint16(r.IntN(4) * 100)
 			ports = append(ports, tcp(first, first+uint16(r.IntN(2)*50)))
 		}
 
-		policy.Allow = append(policy.Allow, microvmlink.EgressRule{Prefix: p, Ports: ports})
+		policy.Allow = append(policy.Allow, chaindrive.EgressRule{Prefix: p, Ports: ports})
 	}
 
 	return policy

@@ -157,7 +157,7 @@ lint-actions: ## Lint and security-check the GitHub Actions workflows
 ##@ Verification
 
 GO_MODULES := . api client
-GENERATED_PATHS := api infrastructure/mock internal/inject userdocs/content/docs/grpc infrastructure/network/microvmlink
+GENERATED_PATHS := api infrastructure/mock internal/inject userdocs/content/docs/grpc infrastructure/network/chaindrive
 
 .PHONY: check-generated
 check-generated: ## Check that the generated code is up to date

@@ -1,16 +1,16 @@
-// Command chaindrive is the driver of the chained-mode demo. On a node of
-// the demo cluster it stands in for flintlock: it chains a microvmlink
+// Command standin is the driver of the chained-mode demo. On a node of
+// the demo cluster it stands in for flintlock: it chains a chaindrive
 // adapter to the eth0 of a pod. The guest behind the tap is either a network
-// stack in a namespace, which chaindrive feeds as a VMM would, or a Cloud
-// Hypervisor microVM, whose init runs chaindrive for its network and probes.
+// stack in a namespace, which standin feeds as a VMM would, or a Cloud
+// Hypervisor microVM, whose init runs standin for its network and probes.
 //
-//	chaindrive up POD_NETNS GUEST     chain to eth0 in POD_NETNS, run a guest in netns GUEST
-//	chaindrive vm POD_NETNS DIR       chain to eth0 in POD_NETNS, write the MAC and kernel
+//	standin up POD_NETNS GUEST     chain to eth0 in POD_NETNS, run a guest in netns GUEST
+//	standin vm POD_NETNS DIR       chain to eth0 in POD_NETNS, write the MAC and kernel
 //	                                  arguments of a microVM to DIR, and hold the adapter
-//	chaindrive guest-net              in a microVM, configure eth0 from the kernel arguments
-//	chaindrive echo ADDR              serve TCP echo on ADDR
-//	chaindrive roundtrip NETNS ADDR N send N bytes to an echo server, from netns NETNS or - for this one
-//	chaindrive spoof NETNS SRC DST    send UDP datagrams with source SRC, from netns NETNS or -
+//	standin guest-net              in a microVM, configure eth0 from the kernel arguments
+//	standin echo ADDR              serve TCP echo on ADDR
+//	standin roundtrip NETNS ADDR N send N bytes to an echo server, from netns NETNS or - for this one
+//	standin spoof NETNS SRC DST    send UDP datagrams with source SRC, from netns NETNS or -
 package main
 
 import (
@@ -36,7 +36,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/microvmlink"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
 const (
@@ -48,10 +48,10 @@ const (
 
 // configArg is the kernel argument that carries the configuration of the
 // guest into a microVM.
-const configArg = "chaindrive.config="
+const configArg = "standin.config="
 
 var (
-	errUsage    = errors.New("usage: chaindrive up|vm|guest-net|echo|roundtrip|spoof ARGS")
+	errUsage    = errors.New("usage: standin up|vm|guest-net|echo|roundtrip|spoof ARGS")
 	errNoConfig = errors.New("no " + configArg + " in the kernel arguments")
 )
 
@@ -195,7 +195,7 @@ func relay(from, to *os.File) {
 // up chains the adapter and runs the guest until it is told to stop, and
 // then deletes the adapter.
 func up(podNetns, guestName string) error {
-	adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: podNetns, Device: "eth0"})
+	adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: podNetns, Device: "eth0"})
 	if err != nil {
 		return fmt.Errorf("chaining to eth0: %w", err)
 	}
@@ -207,14 +207,14 @@ func up(podNetns, guestName string) error {
 		return errors.Join(err, adapter.Delete())
 	}
 
-	return hold(adapter, "/tmp/chaindrive-"+guestName+".status")
+	return hold(adapter, "/tmp/standin-"+guestName+".status")
 }
 
 // vm chains the adapter for a microVM, writes its MAC and the kernel
 // argument with its configuration to dir, and holds the adapter: its
 // programs stay attached only while this process holds their links.
 func vm(podNetns, dir string) error {
-	adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: podNetns, Device: "eth0"})
+	adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: podNetns, Device: "eth0"})
 	if err != nil {
 		return fmt.Errorf("chaining to eth0: %w", err)
 	}
@@ -241,7 +241,7 @@ func vm(podNetns, dir string) error {
 	return hold(adapter, filepath.Join(dir, "vm.status"))
 }
 
-func describe(config microvmlink.GuestConfig) {
+func describe(config chaindrive.GuestConfig) {
 	fmt.Fprintf(os.Stdout, "guest: mac %s, addresses %v, mtu %d, routes", config.MAC, config.Addresses, config.MTU)
 
 	for _, route := range config.Routes {
@@ -253,7 +253,7 @@ func describe(config microvmlink.GuestConfig) {
 
 // hold writes the state of the adapter to status every few seconds until
 // it is told to stop, and then deletes the adapter.
-func hold(adapter *microvmlink.Adapter, status string) error {
+func hold(adapter *chaindrive.Adapter, status string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 
@@ -268,7 +268,7 @@ func hold(adapter *microvmlink.Adapter, status string) error {
 	}
 }
 
-func writeStatus(path string, adapter *microvmlink.Adapter) {
+func writeStatus(path string, adapter *chaindrive.Adapter) {
 	counters, err := adapter.Counters()
 	line := fmt.Sprintf("%s check=%v counters=%v to_device=%d to_guest=%d dropped_mac=%d dropped_l2=%d\n",
 		time.Now().UTC().Format(time.RFC3339), adapter.Check(), err,
@@ -279,7 +279,7 @@ func writeStatus(path string, adapter *microvmlink.Adapter) {
 
 // startGuest makes a namespace for the guest, gives it the configuration of
 // the adapter, and relays its frames to the tap.
-func startGuest(podNetns, guestName string, config microvmlink.GuestConfig) error {
+func startGuest(podNetns, guestName string, config chaindrive.GuestConfig) error {
 	if out, err := exec.Command("ip", "netns", "add", guestName).CombinedOutput(); err != nil {
 		return fmt.Errorf("ip netns add %s: %w: %s", guestName, err, out)
 	}
@@ -288,7 +288,7 @@ func startGuest(podNetns, guestName string, config microvmlink.GuestConfig) erro
 		return fmt.Errorf("configuring the guest: %w", err)
 	}
 
-	vmm, err := openTap(podNetns, microvmlink.DefaultTapName)
+	vmm, err := openTap(podNetns, chaindrive.DefaultTapName)
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func guestNet() error {
 			return fmt.Errorf("decoding %s: %w", configArg, err)
 		}
 
-		var config microvmlink.GuestConfig
+		var config chaindrive.GuestConfig
 		if err := json.Unmarshal(raw, &config); err != nil {
 			return fmt.Errorf("decoding %s: %w", configArg, err)
 		}
@@ -341,7 +341,7 @@ func guestNet() error {
 }
 
 // configureGuest makes eth0 of a guest namespace and configures it.
-func configureGuest(config microvmlink.GuestConfig) error {
+func configureGuest(config chaindrive.GuestConfig) error {
 	tap := &netlink.Tuntap{
 		LinkAttrs: netlink.LinkAttrs{Name: "eth0"},
 		Mode:      netlink.TUNTAP_MODE_TAP,
@@ -361,7 +361,7 @@ func configureGuest(config microvmlink.GuestConfig) error {
 
 // configureInterface gives eth0 the MAC, MTU, addresses and routes of the
 // configuration.
-func configureInterface(eth0 netlink.Link, config microvmlink.GuestConfig, setMAC bool) error {
+func configureInterface(eth0 netlink.Link, config chaindrive.GuestConfig, setMAC bool) error {
 	loopback, err := netlink.LinkByName("lo")
 	if err != nil {
 		return fmt.Errorf("finding lo: %w", err)

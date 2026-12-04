@@ -1,4 +1,4 @@
-package microvmlink_test
+package chaindrive_test
 
 import (
 	"net"
@@ -13,7 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/microvmlink"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
 // The chained tests stand in for the main plugin of a CNI chain: they make
@@ -168,7 +168,7 @@ func addServices(t *testing.T) {
 
 // chainedGuest configures a guest stack from the configuration that the
 // adapter reports, and relays its frames to the tap, as a VMM would.
-func chainedGuest(t *testing.T, netns *os.File, config microvmlink.GuestConfig) *os.File {
+func chainedGuest(t *testing.T, netns *os.File, config chaindrive.GuestConfig) *os.File {
 	t.Helper()
 
 	gt := g.NewWithT(t)
@@ -222,7 +222,7 @@ func chainedGuest(t *testing.T, netns *os.File, config microvmlink.GuestConfig) 
 		return nil
 	})).To(g.Succeed())
 
-	vmm, err := openTap(netns, microvmlink.DefaultTapName)
+	vmm, err := openTap(netns, chaindrive.DefaultTapName)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 
 	guestTap, err := openTap(guest, "eth0")
@@ -310,7 +310,7 @@ func TestChain(t *testing.T) {
 			netns := newNetns(t)
 			plugin.setUp(t, netns)
 
-			adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+			adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 			gt.Expect(err).NotTo(g.HaveOccurred())
 			t.Cleanup(func() { _ = adapter.Delete() })
 			gt.Expect(adapter.Check()).To(g.Succeed())
@@ -341,7 +341,7 @@ func TestChain(t *testing.T) {
 			gt.Expect(podAddresses(t, netns)).To(g.BeEmpty(), "the namespace keeps no network of its own")
 
 			gt.Expect(inNetns(netns, func() error {
-				tap, err := netlink.LinkByName(microvmlink.DefaultTapName)
+				tap, err := netlink.LinkByName(chaindrive.DefaultTapName)
 				if err == nil {
 					g.NewWithT(t).Expect(tap.Attrs().MTU).To(g.Equal(plugin.mtu), "the tap has the MTU of the device")
 				}
@@ -386,7 +386,7 @@ func TestChain(t *testing.T) {
 			gt.Expect(adapter.Delete()).To(g.Succeed())
 			gt.Expect(podAddresses(t, netns)).To(g.ConsistOf(plugin.prefixes()))
 			gt.Expect(inNetns(netns, func() error {
-				_, err := netlink.LinkByName(microvmlink.DefaultTapName)
+				_, err := netlink.LinkByName(chaindrive.DefaultTapName)
 
 				return err
 			})).NotTo(g.Succeed(), "the tap was left behind")
@@ -432,13 +432,13 @@ func TestChain_options(t *testing.T) {
 		netns := newNetns(t)
 		ethernet.setUp(t, netns)
 
-		first, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		first, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 		t.Cleanup(func() { _ = first.Delete() })
 
 		// A second adapter on the same tap would share it, and its undo
 		// would delete the tap of the first.
-		_, err = microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		_, err = chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).To(g.HaveOccurred())
 		gt.Expect(first.Check()).To(g.Succeed(), "the failed chain changed the first adapter")
 	})
@@ -451,8 +451,8 @@ func TestChain_options(t *testing.T) {
 		ethernet.setUp(t, netns)
 		inPod(t, netns, func(eth0 netlink.Link) error { return netlink.AddrDel(eth0, hostAddr("10.3.0.5")) })
 
-		_, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
-		gt.Expect(err).To(g.MatchError(microvmlink.ErrNoAddresses))
+		_, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).To(g.MatchError(chaindrive.ErrNoAddresses))
 	})
 
 	t.Run("a second Delete leaves a newer adapter alone", func(t *testing.T) {
@@ -462,11 +462,11 @@ func TestChain_options(t *testing.T) {
 		netns := newNetns(t)
 		ethernet.setUp(t, netns)
 
-		older, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		older, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 		gt.Expect(older.Delete()).To(g.Succeed())
 
-		newer, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		newer, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 		t.Cleanup(func() { _ = newer.Delete() })
 
@@ -507,7 +507,7 @@ func TestChain_options(t *testing.T) {
 			return n
 		}
 
-		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 
 		gt.Expect(adapter.Guest().Addresses).To(g.ContainElement(egress))
@@ -533,7 +533,7 @@ func TestChain_options(t *testing.T) {
 			}})
 		})
 
-		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 
 		// The guest has no neighbours behind an L3 device: it reaches the
@@ -551,7 +551,7 @@ func TestChain_options(t *testing.T) {
 		netns := newNetns(t)
 		routed.setUp(t, netns)
 
-		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{
+		adapter, err := chaindrive.Chain(chaindrive.ChainSpec{
 			Namespace: netnsPath(netns), Device: "eth0", GuestMAC: guestMAC,
 		})
 		gt.Expect(err).NotTo(g.HaveOccurred())
@@ -567,7 +567,7 @@ func TestChain_options(t *testing.T) {
 		netns := newNetns(t)
 		routed.setUp(t, netns)
 
-		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 		t.Cleanup(func() { _ = adapter.Delete() })
 
@@ -584,13 +584,13 @@ func TestChain_options(t *testing.T) {
 		netns := newNetns(t)
 		ethernet.setUp(t, netns)
 
-		_, err := microvmlink.Chain(microvmlink.ChainSpec{
+		_, err := chaindrive.Chain(chaindrive.ChainSpec{
 			Namespace: netnsPath(netns), Device: "eth0", GuestMAC: guestMAC,
 		})
-		gt.Expect(err).To(g.MatchError(microvmlink.ErrInvalidSpec))
+		gt.Expect(err).To(g.MatchError(chaindrive.ErrInvalidSpec))
 		gt.Expect(podAddresses(t, netns)).To(g.ConsistOf(ethernet.prefixes()), "nothing changed")
 		gt.Expect(inNetns(netns, func() error {
-			_, err := netlink.LinkByName(microvmlink.DefaultTapName)
+			_, err := netlink.LinkByName(chaindrive.DefaultTapName)
 
 			return err
 		})).NotTo(g.Succeed(), "a tap was left behind")
@@ -612,11 +612,11 @@ func TestChain_unsupportedDevice(t *testing.T) {
 		return netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "eth0"}})
 	})).To(g.Succeed())
 
-	_, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
-	gt.Expect(err).To(g.MatchError(microvmlink.ErrUnsupportedDevice))
+	_, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+	gt.Expect(err).To(g.MatchError(chaindrive.ErrUnsupportedDevice))
 
 	gt.Expect(inNetns(netns, func() error {
-		_, err := netlink.LinkByName(microvmlink.DefaultTapName)
+		_, err := netlink.LinkByName(chaindrive.DefaultTapName)
 
 		return err
 	})).NotTo(g.Succeed(), "the tap was left behind")
@@ -636,7 +636,7 @@ func TestChain_checkDetectsChanges(t *testing.T) {
 	netns := newNetns(t)
 	mainPlugin{netkitL3, 1500, []podAddress{{"10.2.0.5", "10.2.0.1"}}}.setUp(t, netns)
 
-	adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+	adapter, err := chaindrive.Chain(chaindrive.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = adapter.Delete() })
 	gt.Expect(adapter.Check()).To(g.Succeed())
@@ -654,7 +654,7 @@ func TestChain_checkDetectsChanges(t *testing.T) {
 
 	stray := hostAddr("10.9.9.9")
 	inPod(func(eth0 netlink.Link) error { return netlink.AddrAdd(eth0, stray) })
-	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "an address back on the device")
+	gt.Expect(adapter.Check()).To(g.MatchError(chaindrive.ErrCheck), "an address back on the device")
 	inPod(func(eth0 netlink.Link) error { return netlink.AddrDel(eth0, stray) })
 	gt.Expect(adapter.Check()).To(g.Succeed())
 
@@ -675,12 +675,12 @@ func TestChain_checkDetectsChanges(t *testing.T) {
 
 		return err
 	})
-	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "a program in front of the adapter")
+	gt.Expect(adapter.Check()).To(g.MatchError(chaindrive.ErrCheck), "a program in front of the adapter")
 	gt.Expect(extra.Close()).To(g.Succeed())
 	gt.Expect(adapter.Check()).To(g.Succeed())
 
 	inPod(func(eth0 netlink.Link) error { return netlink.LinkSetMTU(eth0, 1300) })
-	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "the MTU of the device changed")
+	gt.Expect(adapter.Check()).To(g.MatchError(chaindrive.ErrCheck), "the MTU of the device changed")
 	inPod(func(eth0 netlink.Link) error { return netlink.LinkSetMTU(eth0, 1500) })
 	gt.Expect(adapter.Check()).To(g.Succeed())
 
@@ -690,7 +690,7 @@ func TestChain_checkDetectsChanges(t *testing.T) {
 
 		return netlink.RouteAdd(route)
 	})
-	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "a route back on the device")
+	gt.Expect(adapter.Check()).To(g.MatchError(chaindrive.ErrCheck), "a route back on the device")
 	inPod(func(netlink.Link) error { return netlink.RouteDel(route) })
 	gt.Expect(adapter.Check()).To(g.Succeed())
 }

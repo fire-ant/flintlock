@@ -1,4 +1,4 @@
-package microvmlink_test
+package chaindrive_test
 
 import (
 	"encoding/binary"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate the Go bindings and objects of the eBPF programs of
-# infrastructure/network/microvmlink, for little- and big-endian targets.
+# infrastructure/network/chaindrive, for little- and big-endian targets.
 #
 # Needs clang, llvm and the libbpf and Linux UAPI headers (Debian packages
 # clang, llvm, libbpf-dev and linux-libc-dev).
@@ -17,9 +17,9 @@ fi
 
 # bpf2go runs at the version of github.com/cilium/ebpf in go.mod, so the
 # bindings match the library that loads them.
-cd "${REPO_ROOT}/infrastructure/network/microvmlink"
+cd "${REPO_ROOT}/infrastructure/network/chaindrive"
 go run github.com/cilium/ebpf/cmd/bpf2go \
-	-go-package microvmlink \
+	-go-package chaindrive \
 	-target bpfel,bpfeb \
 	-type lpm_key -type rule -type flow_key -type counter_values \
 	-cc clang \

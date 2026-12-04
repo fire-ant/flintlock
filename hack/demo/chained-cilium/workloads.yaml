@@ -25,7 +25,7 @@ spec:
   containers:
   - name: echo
     image: "busybox:1.37"
-    command: ["/demo/bin/chaindrive", "echo", ":7"]
+    command: ["/demo/bin/standin", "echo", ":7"]
     volumeMounts: [{name: demo, mountPath: /demo/bin}]
   volumes: [{name: demo, hostPath: {path: /demo/bin}}]
 ---
@@ -44,6 +44,6 @@ spec:
   containers:
   - name: echo
     image: "busybox:1.37"
-    command: ["/demo/bin/chaindrive", "echo", ":7"]
+    command: ["/demo/bin/standin", "echo", ":7"]
     volumeMounts: [{name: demo, mountPath: /demo/bin}]
   volumes: [{name: demo, hostPath: {path: /demo/bin}}]

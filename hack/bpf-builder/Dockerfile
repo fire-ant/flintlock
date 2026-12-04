@@ -1,5 +1,5 @@
 # The toolchain that generates the eBPF objects of
-# infrastructure/network/microvmlink. The versions are pinned so that the
+# infrastructure/network/chaindrive. The versions are pinned so that the
 # objects are the same on every machine, which `make check-generated` checks.
 FROM golang:1.26.11@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
 

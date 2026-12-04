@@ -1,4 +1,4 @@
-package microvmlink
+package chaindrive
 
 import (
 	"errors"
@@ -18,9 +18,9 @@ const (
 const maxInterfaceName = 15
 
 var (
-	errInvalidSpec = errors.New("microvmlink: invalid link specification")
-	errNoSource    = errors.New("microvmlink: the guest has no address or routed prefix")
-	errDuplicate   = errors.New("microvmlink: an address or prefix is given twice")
+	errInvalidSpec = errors.New("chaindrive: invalid link specification")
+	errNoSource    = errors.New("chaindrive: the guest has no address or routed prefix")
+	errDuplicate   = errors.New("chaindrive: an address or prefix is given twice")
 )
 
 // Spec describes the link of one microVM in a routed segment (ADR 1437).

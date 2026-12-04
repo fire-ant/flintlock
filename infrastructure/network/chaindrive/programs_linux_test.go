@@ -1,4 +1,4 @@
-package microvmlink_test
+package chaindrive_test
 
 import (
 	"encoding/binary"
@@ -13,7 +13,7 @@ import (
 	g "github.com/onsi/gomega"
 	"golang.org/x/sys/unix"
 
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/microvmlink"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
 // These tests run single frames through the programs with BPF_PROG_TEST_RUN.
@@ -33,14 +33,14 @@ const (
 	testPeerIndex = 42
 )
 
-func loadPrograms(t *testing.T, spec microvmlink.Spec) *microvmlink.Programs {
+func loadPrograms(t *testing.T, spec chaindrive.Spec) *chaindrive.Programs {
 	t.Helper()
 
 	if os.Geteuid() != 0 {
 		t.Skip("loading eBPF programs needs root")
 	}
 
-	programs, err := microvmlink.LoadPrograms(spec, testTapIndex, testPeerIndex)
+	programs, err := chaindrive.LoadPrograms(spec, testTapIndex, testPeerIndex)
 	if errors.Is(err, ebpf.ErrNotSupported) {
 		t.Skipf("the kernel does not support the programs: %v", err)
 	}
@@ -61,7 +61,7 @@ type frameCase struct {
 	verdict uint32
 }
 
-func runCases(t *testing.T, programs *microvmlink.Programs, program string, cases []frameCase) {
+func runCases(t *testing.T, programs *chaindrive.Programs, program string, cases []frameCase) {
 	t.Helper()
 
 	for _, tc := range cases {
@@ -74,7 +74,7 @@ func runCases(t *testing.T, programs *microvmlink.Programs, program string, case
 }
 
 func fromGuest(etherType uint16, payload []byte) []byte {
-	return ethFrame(microvmlink.GatewayMAC, guestMAC, etherType, payload)
+	return ethFrame(chaindrive.GatewayMAC, guestMAC, etherType, payload)
 }
 
 // After the adapter, a frame of the guest reaches the netkit peer with the
@@ -86,14 +86,14 @@ func toPeer(etherType uint16, payload []byte) []byte {
 func TestTapIn(t *testing.T) {
 	programs := loadPrograms(t, validSpec())
 
-	runCases(t, programs, microvmlink.TapIn, []frameCase{
+	runCases(t, programs, chaindrive.TapIn, []frameCase{
 		{"ARP for another address", ethFrame(broadcastMAC, guestMAC, etherTypeARP,
 			arpPacket(1, guestMAC, "10.1.0.5", "10.1.0.1")), tcActShot},
 		{"ARP reply for the gateway", ethFrame(broadcastMAC, guestMAC, etherTypeARP,
 			arpPacket(2, guestMAC, "10.1.0.5", "169.254.1.1")), tcActShot},
 		{"ARP with another sender MAC", ethFrame(broadcastMAC, guestMAC, etherTypeARP,
 			arpPacket(1, otherMAC, "10.1.0.5", "169.254.1.1")), tcActShot},
-		{"frame from another MAC", ethFrame(microvmlink.GatewayMAC, otherMAC, etherTypeIPv4,
+		{"frame from another MAC", ethFrame(chaindrive.GatewayMAC, otherMAC, etherTypeIPv4,
 			ipv4Packet("10.1.0.5", "192.0.2.10", protoUDP, udpDatagram(1, 2))), tcActShot},
 		{"VLAN tag", fromGuest(etherTypeVLAN, []byte{0, 10, 0x08, 0x00}), tcActShot},
 		{"other EtherType", fromGuest(etherTypeLLDP, make([]byte, 46)), tcActShot},
@@ -127,16 +127,16 @@ func TestTapIn_answersARPForTheGateway(t *testing.T) {
 	gt := g.NewWithT(t)
 	programs := loadPrograms(t, validSpec())
 
-	verdict, out, err := programs.Run(microvmlink.TapIn, ethFrame(broadcastMAC, guestMAC, etherTypeARP,
+	verdict, out, err := programs.Run(chaindrive.TapIn, ethFrame(broadcastMAC, guestMAC, etherTypeARP,
 		arpPacket(1, guestMAC, "10.1.0.5", "169.254.1.1")))
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(verdict).To(g.BeEquivalentTo(tcActRedirect), "the reply goes back to the tap")
 
 	gt.Expect(out[0:6]).To(g.BeEquivalentTo(guestMAC))
-	gt.Expect(out[6:12]).To(g.BeEquivalentTo(microvmlink.GatewayMAC))
+	gt.Expect(out[6:12]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 	arp := out[14:42]
 	gt.Expect(binary.BigEndian.Uint16(arp[6:8])).To(g.Equal(uint16(2)), "an ARP reply")
-	gt.Expect(arp[8:14]).To(g.BeEquivalentTo(microvmlink.GatewayMAC))
+	gt.Expect(arp[8:14]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 	gt.Expect(arp[14:18]).To(g.Equal([]byte{169, 254, 1, 1}))
 	gt.Expect(arp[18:24]).To(g.BeEquivalentTo(guestMAC))
 	gt.Expect(arp[24:28]).To(g.Equal([]byte{10, 1, 0, 5}))
@@ -151,7 +151,7 @@ func TestTapIn_answersNeighbourSolicitationForTheGateway(t *testing.T) {
 		// What Linux sends to resolve the gateway.
 		"multicast with the option": {[]byte{0x33, 0x33, 0xff, 0, 0, 1}, "ff02::1:ff00:1", guestMAC},
 		// A unicast probe can leave out the option (RFC 4861, 4.3).
-		"unicast without the option": {microvmlink.GatewayMAC, "fe80::1", nil},
+		"unicast without the option": {chaindrive.GatewayMAC, "fe80::1", nil},
 	}
 
 	for name, tc := range tests {
@@ -161,13 +161,13 @@ func TestTapIn_answersNeighbourSolicitationForTheGateway(t *testing.T) {
 
 			solicitation := neighbourSolicitation("fe80::1", tc.slla)
 
-			verdict, out, err := programs.Run(microvmlink.TapIn, ethFrame(tc.dstMAC, guestMAC,
+			verdict, out, err := programs.Run(chaindrive.TapIn, ethFrame(tc.dstMAC, guestMAC,
 				etherTypeIPv6, ipv6Packet("fe80::5", tc.dst, protoICMPv6, 255, solicitation)))
 			gt.Expect(err).NotTo(g.HaveOccurred())
 			gt.Expect(verdict).To(g.BeEquivalentTo(tcActRedirect))
 
 			gt.Expect(out[0:6]).To(g.BeEquivalentTo(guestMAC))
-			gt.Expect(out[6:12]).To(g.BeEquivalentTo(microvmlink.GatewayMAC))
+			gt.Expect(out[6:12]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 
 			ip := out[14:54]
 			gt.Expect(binary.BigEndian.Uint16(ip[4:6])).To(g.BeEquivalentTo(len(solicitation)), "payload length")
@@ -182,7 +182,7 @@ func TestTapIn_answersNeighbourSolicitationForTheGateway(t *testing.T) {
 
 			if tc.slla != nil {
 				gt.Expect(message[24:26]).To(g.Equal([]byte{2, 1}), "a target link-layer address option")
-				gt.Expect(message[26:32]).To(g.BeEquivalentTo(microvmlink.GatewayMAC))
+				gt.Expect(message[26:32]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 			}
 
 			var src, dst [16]byte
@@ -199,21 +199,21 @@ func TestTapIn_forwardsIPWithThePrimaryMAC(t *testing.T) {
 
 	frame := fromGuest(etherTypeIPv4, ipv4Packet("10.1.0.5", "192.0.2.10", protoTCP, tcpSegment(40000, 443, tcpSYN)))
 
-	verdict, out, err := programs.Run(microvmlink.TapIn, frame)
+	verdict, out, err := programs.Run(chaindrive.TapIn, frame)
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(verdict).To(g.BeEquivalentTo(tcActRedirect))
 	gt.Expect(out[0:6]).To(g.BeEquivalentTo(zeroMAC))
 	gt.Expect(out[6:len(frame)]).To(g.Equal(frame[6:]), "nothing else changes")
 }
 
-func egressSpec() microvmlink.Spec {
+func egressSpec() chaindrive.Spec {
 	spec := validSpec()
-	spec.Egress = &microvmlink.EgressPolicy{
-		Mode: microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{
-			{Prefix: prefix("192.0.2.10/32"), Ports: []microvmlink.PortRange{tcp(443, 443)}},
+	spec.Egress = &chaindrive.EgressPolicy{
+		Mode: chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{
+			{Prefix: prefix("192.0.2.10/32"), Ports: []chaindrive.PortRange{tcp(443, 443)}},
 			{Prefix: prefix("198.51.100.0/24")},
-			{Prefix: prefix("2001:db8:ff::/64"), Ports: []microvmlink.PortRange{tcp(443, 443)}},
+			{Prefix: prefix("2001:db8:ff::/64"), Ports: []chaindrive.PortRange{tcp(443, 443)}},
 		},
 		Deny: []netip.Prefix{prefix("198.51.100.66/32")},
 	}
@@ -227,7 +227,7 @@ func TestGuestOut(t *testing.T) {
 	sixExtensions := extensionHeader(protoDstOpt, extensionHeader(protoDstOpt, extensionHeader(protoDstOpt,
 		extensionHeader(protoDstOpt, extensionHeader(protoTCP, tcpSegment(40000, 443, tcpSYN))))))
 
-	runCases(t, programs, microvmlink.GuestOut, []frameCase{
+	runCases(t, programs, chaindrive.GuestOut, []frameCase{
 		{"allowed port", toPeer(etherTypeIPv4, ipv4Packet("10.1.0.5", "192.0.2.10", protoTCP,
 			tcpSegment(40000, 443, tcpSYN))), netkitPass},
 		{"other port", toPeer(etherTypeIPv4, ipv4Packet("10.1.0.5", "192.0.2.10", protoTCP,
@@ -293,7 +293,7 @@ func TestGuestOut_icmpErrors(t *testing.T) {
 	now := monotonicNs(t)
 	peer := netip.MustParseAddr("8.8.8.8")
 
-	for _, flow := range []microvmlink.Flow{
+	for _, flow := range []chaindrive.Flow{
 		{Protocol: protoTCP, Guest: netip.MustParseAddr("10.1.0.5"), GuestPort: 7000, Peer: peer, PeerPort: 40000},
 		{Protocol: protoTCP, Guest: netip.MustParseAddr("10.244.1.7"), GuestPort: 7000, Peer: peer, PeerPort: 40000},
 		{Protocol: protoICMP, Guest: netip.MustParseAddr("10.1.0.5"), GuestPort: 7, Peer: peer, PeerPort: 7},
@@ -312,7 +312,7 @@ func TestGuestOut_icmpErrors(t *testing.T) {
 		return toPeer(etherTypeIPv4, ipv4Packet(guest, peer, protoICMP, icmpError(fragmentationNeeded, 4, quoted)))
 	}
 
-	runCases(t, programs, microvmlink.GuestOut, []frameCase{
+	runCases(t, programs, chaindrive.GuestOut, []frameCase{
 		{"to an allowed port of the peer", errorFrom("10.1.0.5", "192.0.2.10",
 			quote("192.0.2.10", "10.1.0.5", 443, 40000)), netkitPass},
 		{"to another port of the peer", errorFrom("10.1.0.5", "192.0.2.10",
@@ -372,17 +372,17 @@ func TestGuestOut_replies(t *testing.T) {
 	guest, peer := netip.MustParseAddr("10.1.0.5"), netip.MustParseAddr("8.8.8.8")
 	now := monotonicNs(t)
 
-	tcpFlow := microvmlink.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000, Peer: peer, PeerPort: 40000}
-	udpFlow := microvmlink.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53, Peer: peer, PeerPort: 40001}
-	echoFlow := microvmlink.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 7, Peer: peer, PeerPort: 7}
-	metadataFlow := microvmlink.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	tcpFlow := chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000, Peer: peer, PeerPort: 40000}
+	udpFlow := chaindrive.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53, Peer: peer, PeerPort: 40001}
+	echoFlow := chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 7, Peer: peer, PeerPort: 7}
+	metadataFlow := chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: netip.MustParseAddr("169.254.169.254"), PeerPort: 80}
 
-	for _, flow := range []microvmlink.Flow{tcpFlow, udpFlow, echoFlow, metadataFlow} {
+	for _, flow := range []chaindrive.Flow{tcpFlow, udpFlow, echoFlow, metadataFlow} {
 		gt.Expect(programs.SetFlow(flow, now)).To(g.Succeed())
 	}
 
-	runCases(t, programs, microvmlink.GuestOut, []frameCase{
+	runCases(t, programs, chaindrive.GuestOut, []frameCase{
 		{"TCP reply", toPeer(etherTypeIPv4, ipv4Packet("10.1.0.5", "8.8.8.8", protoTCP,
 			tcpSegment(7000, 40000, tcpSYN|tcpACK))), netkitPass},
 		{"TCP SYN from the service port", toPeer(etherTypeIPv4, ipv4Packet("10.1.0.5", "8.8.8.8", protoTCP,
@@ -407,7 +407,7 @@ func TestGuestOut_replies(t *testing.T) {
 	}
 
 	gt.Expect(programs.SetFlow(udpFlow, now-uint64(udpTimeout+10*time.Second))).To(g.Succeed())
-	runCases(t, programs, microvmlink.GuestOut, []frameCase{
+	runCases(t, programs, chaindrive.GuestOut, []frameCase{
 		{"UDP reply after the flow expired", toPeer(etherTypeIPv4, ipv4Packet("10.1.0.5", "8.8.8.8", protoUDP,
 			udpDatagram(53, 40001))), netkitDrop},
 	})
@@ -419,18 +419,18 @@ func TestGuestIn(t *testing.T) {
 
 	host := func(payload []byte) []byte { return ethFrame(zeroMAC, zeroMAC, etherTypeIPv4, payload) }
 
-	verdict, out, err := programs.Run(microvmlink.GuestIn,
+	verdict, out, err := programs.Run(chaindrive.GuestIn,
 		host(ipv4Packet("8.8.8.8", "10.1.0.5", protoTCP, tcpSegment(40000, 7000, tcpSYN))))
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(verdict).To(g.BeEquivalentTo(tcActRedirect), "to the tap")
 	gt.Expect(out[0:6]).To(g.BeEquivalentTo(guestMAC))
-	gt.Expect(out[6:12]).To(g.BeEquivalentTo(microvmlink.GatewayMAC))
+	gt.Expect(out[6:12]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 
 	guest, peer := netip.MustParseAddr("10.1.0.5"), netip.MustParseAddr("8.8.8.8")
-	gt.Expect(programs.HasFlow(microvmlink.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: peer, PeerPort: 40000})).To(g.BeTrue(), "a SYN opens a flow")
 
-	runCases(t, programs, microvmlink.GuestIn, []frameCase{
+	runCases(t, programs, chaindrive.GuestIn, []frameCase{
 		{"TCP ACK of an unknown connection", host(ipv4Packet("8.8.8.8", "10.1.0.5", protoTCP,
 			tcpSegment(40005, 7000, tcpACK))), tcActRedirect},
 		{"UDP", host(ipv4Packet("8.8.8.8", "10.1.0.5", protoUDP, udpDatagram(40001, 53))), tcActRedirect},
@@ -439,13 +439,13 @@ func TestGuestIn(t *testing.T) {
 		{"ARP", ethFrame(zeroMAC, zeroMAC, etherTypeARP, arpPacket(1, zeroMAC, "10.1.0.1", "10.1.0.5")), netkitDrop},
 	})
 
-	gt.Expect(programs.HasFlow(microvmlink.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: peer, PeerPort: 40005})).To(g.BeFalse(), "an ACK does not open a flow")
-	gt.Expect(programs.HasFlow(microvmlink.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53,
+	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53,
 		Peer: peer, PeerPort: 40001})).To(g.BeTrue(), "a datagram opens a flow")
-	gt.Expect(programs.HasFlow(microvmlink.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 9,
+	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 9,
 		Peer: peer, PeerPort: 9})).To(g.BeTrue(), "an echo request opens a flow")
-	gt.Expect(programs.HasFlow(microvmlink.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 11,
+	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 11,
 		Peer: peer, PeerPort: 11})).To(g.BeFalse(), "an echo reply does not open a flow")
 }
 
@@ -455,19 +455,19 @@ func TestUpdateEgress_rollsBackAFailedUpdate(t *testing.T) {
 	gt := g.NewWithT(t)
 
 	spec := validSpec()
-	spec.Egress = &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList}
+	spec.Egress = &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList}
 	programs := loadPrograms(t, spec)
 
 	// Room for the first new rule only.
 	gt.Expect(programs.LimitRules(1)).To(g.Succeed())
 
-	err := programs.UpdateEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24")}, {Prefix: prefix("198.51.100.0/24")}}})
+	err := programs.UpdateEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24")}, {Prefix: prefix("198.51.100.0/24")}}})
 	gt.Expect(err).To(g.HaveOccurred())
 	gt.Expect(programs.CheckMaps()).To(g.Succeed(), "the map holds the old rules")
 
-	gt.Expect(programs.UpdateEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{{Prefix: prefix("203.0.113.0/24")}}})).To(g.Succeed())
+	gt.Expect(programs.UpdateEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{{Prefix: prefix("203.0.113.0/24")}}})).To(g.Succeed())
 	gt.Expect(programs.CheckMaps()).To(g.Succeed(), "the next update starts from the old rules")
 }
 
@@ -477,18 +477,18 @@ func TestUpdateEgress_failedRollbackFailsCheck(t *testing.T) {
 	gt := g.NewWithT(t)
 
 	spec := validSpec()
-	spec.Egress = &microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList}
+	spec.Egress = &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList}
 	programs := loadPrograms(t, spec)
 
 	// The update writes one rule, and the rollback cannot remove it.
 	programs.FailRuleWrites(1)
-	err := programs.UpdateEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList,
-		Allow: []microvmlink.EgressRule{{Prefix: prefix("192.0.2.0/24")}, {Prefix: prefix("198.51.100.0/24")}}})
+	err := programs.UpdateEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList,
+		Allow: []chaindrive.EgressRule{{Prefix: prefix("192.0.2.0/24")}, {Prefix: prefix("198.51.100.0/24")}}})
 	gt.Expect(err).To(g.HaveOccurred())
-	gt.Expect(programs.CheckMaps()).To(g.MatchError(microvmlink.ErrCheck))
+	gt.Expect(programs.CheckMaps()).To(g.MatchError(chaindrive.ErrCheck))
 
 	programs.RestoreRuleWrites()
-	gt.Expect(programs.UpdateEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressAllowList})).To(g.Succeed())
+	gt.Expect(programs.UpdateEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList})).To(g.Succeed())
 	gt.Expect(programs.CheckMaps()).To(g.Succeed(), "an update from the state reached restores the map")
 }
 
@@ -497,19 +497,19 @@ func TestUpdateEgress_failedRollbackFailsCheck(t *testing.T) {
 func TestUpdateEgress_largestPoliciesFit(t *testing.T) {
 	gt := g.NewWithT(t)
 
-	policy := func(second byte) *microvmlink.EgressPolicy {
-		rules, err := microvmlink.CompileEgress(&microvmlink.EgressPolicy{Mode: microvmlink.EgressInternet})
+	policy := func(second byte) *chaindrive.EgressPolicy {
+		rules, err := chaindrive.CompileEgress(&chaindrive.EgressPolicy{Mode: chaindrive.EgressInternet})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 
-		allow := make([]microvmlink.EgressRule, microvmlink.MaxEgressRules-len(rules))
+		allow := make([]chaindrive.EgressRule, chaindrive.MaxEgressRules-len(rules))
 		for i := range allow {
-			allow[i] = microvmlink.EgressRule{
+			allow[i] = chaindrive.EgressRule{
 				Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{11, second, byte(i >> 8), byte(i)}), 32),
-				Ports:  []microvmlink.PortRange{tcp(443, 443)},
+				Ports:  []chaindrive.PortRange{tcp(443, 443)},
 			}
 		}
 
-		return &microvmlink.EgressPolicy{Mode: microvmlink.EgressInternet, Allow: allow}
+		return &chaindrive.EgressPolicy{Mode: chaindrive.EgressInternet, Allow: allow}
 	}
 
 	spec := validSpec()

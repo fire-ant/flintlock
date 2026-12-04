@@ -1,4 +1,4 @@
-package microvmlink
+package chaindrive
 
 import (
 	"errors"
@@ -26,9 +26,9 @@ var (
 const RouteProtocol = 241
 
 var (
-	errInvalidAddress = errors.New("microvmlink: invalid address")
-	errInvalidPrefix  = errors.New("microvmlink: invalid prefix")
-	errInvalidMark    = errors.New("microvmlink: invalid tenant mark")
+	errInvalidAddress = errors.New("chaindrive: invalid address")
+	errInvalidPrefix  = errors.New("chaindrive: invalid prefix")
+	errInvalidMark    = errors.New("chaindrive: invalid tenant mark")
 )
 
 // specialPrefixes are ranges that a guest can never send from: unspecified,
