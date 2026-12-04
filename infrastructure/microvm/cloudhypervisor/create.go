@@ -3,6 +3,7 @@ package cloudhypervisor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,6 +97,11 @@ func (p *provider) startCloudHypervisor(_ context.Context,
 	if err != nil {
 		return nil, err
 	}
+	namespace, err := routedNamespace(vm)
+	if err != nil {
+		return nil, err
+	}
+
 	// #nosec
 	cmd := exec.Command(p.config.CloudHypervisorBin, args...)
 
@@ -112,10 +118,18 @@ func (p *provider) startCloudHypervisor(_ context.Context,
 	cmd.Stderr = stdErrFile
 	cmd.Stdout = stdOutFile
 	cmd.Stdin = &bytes.Buffer{}
+
+	start := cmd.Start
 	if detached {
-		startErr = process.DetachedStart(cmd)
+		start = func() error { return process.DetachedStart(cmd) }
+	}
+
+	if namespace != "" {
+		logger.Debugf("starting cloud hypervisor in network namespace %s", namespace)
+
+		startErr = process.InNetns(namespace, start)
 	} else {
-		startErr = cmd.Start()
+		startErr = start()
 	}
 
 	if startErr != nil {
@@ -196,6 +210,10 @@ func (p *provider) buildArgs(vm *models.MicroVM, state State, _ *logrus.Entry) (
 				return nil, fmt.Errorf("creating macvtap interface: %w", err)
 			}
 			args = append(args, arg)
+		case isRouted(&iface):
+			// The tap of a routed link is in the network namespace of the microVM, and the
+			// link was built for the MAC in the status.
+			args = append(args, fmt.Sprintf("tap=%s,mac=%s", status.TapName, status.MACAddress))
 		case iface.Type == models.IfaceTypeTap:
 			args = append(args, fmt.Sprintf("tap=%s,mac=%s", status.HostDeviceName, iface.GuestMAC))
 		default:
@@ -394,4 +412,48 @@ func (p *provider) ensureState(vmState State) error {
 	logFile.Close()
 
 	return nil
+}
+
+var errRoutedNamespace = errors.New("routed interfaces must share the network namespace of the microvm")
+
+func isRouted(iface *models.NetworkInterface) bool {
+	_, routed := iface.RoutedNetwork()
+
+	return routed
+}
+
+// routedNamespace returns the network namespace that a microvm on routed interfaces boots
+// in, or "" for a microvm on none. The taps of other interfaces are in the namespace of the
+// host, so a microvm cannot have both.
+func routedNamespace(vm *models.MicroVM) (string, error) {
+	namespace, routed, other := "", 0, 0
+
+	for i := range vm.Spec.NetworkInterfaces {
+		iface := &vm.Spec.NetworkInterfaces[i]
+		if !isRouted(iface) {
+			other++
+
+			continue
+		}
+
+		routed++
+
+		status, ok := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
+		if !ok || status.Namespace == "" {
+			return "", fmt.Errorf("%w: interface %s has no network namespace", errRoutedNamespace, iface.GuestDeviceName)
+		}
+
+		if namespace != "" && status.Namespace != namespace {
+			return "", fmt.Errorf("%w: interface %s is in %s, not %s",
+				errRoutedNamespace, iface.GuestDeviceName, status.Namespace, namespace)
+		}
+
+		namespace = status.Namespace
+	}
+
+	if routed > 0 && other > 0 {
+		return "", fmt.Errorf("%w: it also has interfaces that are not routed", errRoutedNamespace)
+	}
+
+	return namespace, nil
 }

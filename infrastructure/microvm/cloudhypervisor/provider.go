@@ -66,6 +66,7 @@ func (p *provider) Capabilities() models.Capabilities {
 	caps := models.Capabilities{
 		models.AutoStartCapability,
 		models.MacvtapCapability,
+		models.RoutedNetworkCapability,
 		models.VirtioFSCapability,
 		models.VSockCapability,
 	}

@@ -19,6 +19,10 @@ const (
 
 	VirtioFSCapability Capability = "virtiofs"
 
+	// RoutedNetworkCapability indicates the microvm provider can boot a microvm on routed
+	// network interfaces, in the network namespace of their links (ADR 1440).
+	RoutedNetworkCapability Capability = "routed-network"
+
 	// VSockCapability indicates the microvm provider supports attaching a vsock device
 	// (used by the guest-agent).
 	VSockCapability Capability = "vsock"
