@@ -16,6 +16,7 @@ What the spike covers and what it does not:
 | Static, shared and routed sources | 1436, 1438 | yes |
 | Egress modes and stateful replies | 1433 | yes |
 | Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
+| Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes, tested with Cilium |
 | Pinning in bpffs and adoption after a restart | 1439 | no (milestone two) |
 | API fields, CAPMVM and `fl` | 1436 | no |
 | A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | no (milestone two); the tests use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
@@ -354,6 +355,101 @@ flowchart TB
 | Bare-metal nodes in the same cluster | On the routed fabric | On the same VLAN or VNI |
 | DHCP and SLAAC in the guest | No: static address, on-link default route | Possible |
 | Size of the guard | Source list and egress rules | Plus MAC, ARP, ND, DHCP and learning |
+
+## Chained mode: another CNI owns the link
+
+The CNI plugin of flintlock has three modes. In routed and bridged mode it
+makes the link and enforces the policy, as above. In **chained** mode
+another plugin of the chain, the main plugin, makes the device in the
+namespace of the microVM and owns everything about the link: its
+addresses, its routes, the host side, the overlay, and the policy, which
+it enforces with its own mechanisms. flintlock adds only the tap of the
+VMM and carries frames between the tap and that device (`Chain`,
+`Adapter`).
+
+| | routed / bridged | chained |
+| --- | --- | --- |
+| Device in the namespace | netkit pair made by flintlock | made by the main plugin (veth or netkit) |
+| Addresses and IPAM | the caller of flintlock | the main plugin |
+| Policy, anti-spoofing, identity | `guest_out` and the tenant mark | the main plugin |
+| Overlay and services | the fabric outside flintlock | the main plugin |
+| Programs of flintlock | `tap_in`, `guest_out`, `guest_in` | `tap_in` on the tap, `dev_in` on the ingress of the device |
+
+```mermaid
+flowchart LR
+    subgraph guest["Guest"]
+        eth0g["eth0 (virtio-net)<br/>pod IP, default via 169.254.1.1<br/>route MTU of the main plugin"]
+    end
+    subgraph podns["Namespace of the microVM (a Pod)"]
+        tap["tap0<br/>tcx ingress: tap_in"]
+        dev["eth0<br/>device of the main plugin<br/>tcx ingress: dev_in<br/>no addresses"]
+    end
+    subgraph host["Host, owned by the main plugin"]
+        primary["netkit primary or veth<br/>its programs: policy, identity,<br/>services, source check"]
+        overlay["overlay (VXLAN, Geneve)<br/>or native routing"]
+    end
+    eth0g <--> tap
+    tap -- "redirect" --> dev
+    dev -- "dev_in: redirect" --> tap
+    dev <--> primary
+    primary <--> overlay
+```
+
+The adapter depends on the device:
+
+- **An L3 netkit pair** (Cilium in netkit mode) carries no Ethernet to its
+  host side. The adapter answers ARP and neighbour solicitation for the
+  link-local gateway and writes the MACs, as in a routed link. The guest
+  gets the address of the pod and a default route through 169.254.1.1.
+- **A veth pair or an L2 netkit pair** carries Ethernet. The adapter passes
+  frames as they are, and the guest takes the MAC of the device and the
+  routes of the main plugin, so ARP and neighbour discovery go to the main
+  plugin as they would from a pod.
+
+By default the addresses and routes of the device move to the guest: the
+namespace keeps no network of its own, `Adapter.Guest` reports them, and
+`Delete` gives them back. The guest also takes the MTU of each route, so a
+default route that the main plugin lowered for its overlay stays lowered.
+
+Cilium cannot chain onto a netkit pair that flintlock makes: its chaining
+mode takes only veth devices and leaves routing to the main plugin. So in
+chained mode the main plugin makes the device, and flintlock works with
+whatever it makes.
+
+### Tested with Cilium
+
+A kind cluster (Kubernetes 1.36.4, three nodes, in Docker in Docker on
+Linux 7.2) with Cilium 1.20.5 in netkit mode, a VXLAN tunnel, BPF host
+routing and kube-proxy replacement. A Pod stood in for the microVM; the
+adapter was chained to its `eth0`, and a guest network stack behind the
+tap took its address.
+
+| Check | Result |
+| ----- | ------ |
+| Device that Cilium made | L3 netkit peer, pod IP /32, default route MTU 1450 |
+| Guest to a pod on another node, over VXLAN, 4 MiB | passed |
+| Guest to a ClusterIP service, 4 MiB | passed; Cilium translates per packet, without a socket on the host |
+| Pod on another node to the guest | passed |
+| Guest sends from another address | dropped by Cilium: "Invalid source ip", with the identity of the pod |
+| Ingress policy on the peer, egress policy on the pod | both drop the guest; Hubble shows it as the pod |
+| Cilium endpoint with no address on the device | `ready`, health `OK` |
+| Restart of the Cilium agent on the node | guest traffic and `Adapter.Check` unaffected |
+| Delete of the pod | Cilium removes its endpoint; the adapter reports the namespace gone and deletes cleanly |
+
+What it means and what is open:
+
+- **The microVM is a Pod, and its host is a Kubernetes node.** `cilium-cni`
+  creates its endpoint from the name and UID of a pod, and the Cilium agent
+  needs Kubernetes. Chained mode with Cilium suits hosts that are already
+  nodes of a cluster.
+- **The tenant mark is not used.** Cilium uses most of `skb->mark` for its
+  identity and its own flags; in chained mode the identity is Cilium's.
+- **The namespace still sends IPv6 router solicitations** from the
+  link-local address of the device, which Cilium drops. Turning IPv6 off on
+  the device while the addresses are moved is a follow-up.
+- **Not run:** Cilium in veth mode and with Geneve or WireGuard, other main
+  plugins, a CNI `CHECK` of the main plugin after its addresses moved, and
+  a real VMM.
 
 ## Lifecycle of a link
 
