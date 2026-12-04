@@ -22,6 +22,7 @@ func routedTestSpec() *models.MicroVM {
 		BridgeName:      models.RoutedNetworkPrefix + "infra",
 		StaticAddress:   &models.StaticAddress{Address: "10.100.1.2/24"},
 	}}
+	vm.Spec.Kernel.AddNetworkConfig = true
 	vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{}
 
 	return vm
@@ -54,19 +55,34 @@ func TestMicroVMCreateOrUpdatePlan_routed(t *testing.T) {
 // TestMicroVMCreateOrUpdatePlan_routedRejected checks that a microvm on a routed network
 // fails before anything is attached when the provider or the host cannot run it.
 func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
+	routedCaps := models.Capabilities{models.RoutedNetworkCapability}
+	bridged := models.NetworkInterface{GuestDeviceName: "eth1", Type: models.IfaceTypeTap, BridgeName: "br0"}
+
 	cases := map[string]struct {
 		caps    models.Capabilities
 		service bool
-		twice   bool
+		change  func(vm *models.MicroVM)
 		err     string
 	}{
 		"provider without the capability": {service: true, err: "does not support routed networks"},
-		"host without routed networks": {
-			caps: models.Capabilities{models.RoutedNetworkCapability}, err: "no routed networks are configured",
-		},
+		"no routed network service":       {caps: routedCaps, err: "routed network service is not available"},
 		"two routed interfaces": {
-			caps: models.Capabilities{models.RoutedNetworkCapability}, service: true, twice: true,
-			err: "one routed interface",
+			caps: routedCaps, service: true, err: "can have no other interface",
+			change: func(vm *models.MicroVM) {
+				second := vm.Spec.NetworkInterfaces[0]
+				second.GuestDeviceName = "eth1"
+				vm.Spec.NetworkInterfaces = append(vm.Spec.NetworkInterfaces, second)
+			},
+		},
+		"routed and bridged interfaces": {
+			caps: routedCaps, service: true, err: "can have no other interface",
+			change: func(vm *models.MicroVM) {
+				vm.Spec.NetworkInterfaces = append(vm.Spec.NetworkInterfaces, bridged)
+			},
+		},
+		"network-config of the caller": {
+			caps: routedCaps, service: true, err: "needs add_network_config",
+			change: func(vm *models.MicroVM) { vm.Spec.Kernel.AddNetworkConfig = false },
 		},
 	}
 
@@ -78,7 +94,7 @@ func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
 			mList, mockedPorts := fakePorts(mockCtrl)
 
 			if tc.service {
-				// The mock fails the test if the plan calls it.
+				// The mocks fail the test if the plan attaches anything.
 				mockedPorts.RoutedNetworkService = mock.NewMockRoutedNetworkService(mockCtrl)
 			}
 
@@ -90,10 +106,8 @@ func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
 				Return([]models.Mount{{Type: models.MountTypeHostPath}}, nil).AnyTimes()
 
 			vm := routedTestSpec()
-			if tc.twice {
-				second := vm.Spec.NetworkInterfaces[0]
-				second.GuestDeviceName = "eth1"
-				vm.Spec.NetworkInterfaces = append(vm.Spec.NetworkInterfaces, second)
+			if tc.change != nil {
+				tc.change(vm)
 			}
 
 			plan := plans.MicroVMCreateOrUpdatePlan(&plans.CreateOrUpdatePlanInput{

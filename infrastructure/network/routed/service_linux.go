@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,22 +12,28 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
-// hostPrefix starts the names of the netkit primaries of flintlock on the host.
-const hostPrefix = "flnk"
+const (
+	// hostPrefix starts the names of the netkit primaries of flintlock on the host.
+	hostPrefix       = "flnk"
+	maxInterfaceName = 15
+)
 
 var (
 	errUnknownNetwork = errors.New("unknown routed network")
 	errNoAddress      = errors.New("a routed interface needs a static address")
+	errNotOurs        = errors.New("not a netkit primary of flintlock")
 )
 
 // New returns the service of the routed networks in cfg.
@@ -59,8 +66,9 @@ type service struct {
 }
 
 // Attach builds the routed link of an interface, in a new network namespace of its microVM.
-// A namespace of the microVM that an earlier attach left behind is removed first: it holds
-// no link, since Attach is called only when the link is missing.
+// What an earlier attach of the microVM left behind, such as one that flintlockd did not
+// record before it stopped, is removed first: the primary, which has the name of the
+// microVM, with its route, and the namespace.
 func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
 	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
 		"service": "routed_network",
@@ -83,12 +91,13 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
-	hostName, err := newHostName()
-	if err != nil {
+	hostName := hostNameFor(input.VMID)
+	namespace := s.namespacePath(input)
+
+	if err := s.removeLink(hostName); err != nil {
 		return nil, err
 	}
 
-	namespace := s.namespacePath(input)
 	if err := removeNamespace(namespace); err != nil {
 		return nil, err
 	}
@@ -138,16 +147,7 @@ func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error
 	var errs []error
 
 	if input.HostDeviceName != "" {
-		s.mu.Lock()
-		link, held := s.links[input.HostDeviceName]
-		delete(s.links, input.HostDeviceName)
-		s.mu.Unlock()
-
-		if held {
-			errs = append(errs, link.Delete())
-		}
-
-		errs = append(errs, deleteLinkByName(input.HostDeviceName))
+		errs = append(errs, s.removeLink(input.HostDeviceName))
 	}
 
 	if input.Namespace != "" {
@@ -185,10 +185,28 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 	return false, nil
 }
 
+// removeLink removes the link whose primary has name: the link that the service holds, and
+// a primary of flintlock by that name that it does not hold.
+func (s *service) removeLink(name string) error {
+	s.mu.Lock()
+	link, held := s.links[name]
+	delete(s.links, name)
+	s.mu.Unlock()
+
+	var errs []error
+	if held {
+		errs = append(errs, link.Delete())
+	}
+
+	return errors.Join(append(errs, deleteLinkByName(name))...)
+}
+
 func (s *service) namespacePath(input ports.RoutedAttachInput) string {
 	return filepath.Join(s.namespaceDir, "flintlock-"+input.VMID.UID())
 }
 
+// deleteLinkByName deletes the netkit primary of flintlock with name, if there is one. It
+// refuses a device of another kind or name.
 func deleteLinkByName(name string) error {
 	link, err := netlink.LinkByName(name)
 	if errors.As(err, &netlink.LinkNotFoundError{}) {
@@ -197,6 +215,10 @@ func deleteLinkByName(name string) error {
 
 	if err != nil {
 		return fmt.Errorf("finding the netkit primary %s: %w", name, err)
+	}
+
+	if _, netkit := link.(*netlink.Netkit); !netkit || !strings.HasPrefix(name, hostPrefix) {
+		return fmt.Errorf("%w: %s is a %s device", errNotOurs, name, link.Type())
 	}
 
 	if err := netlink.LinkDel(link); err != nil {
@@ -249,11 +271,11 @@ func guestMAC(value string) (net.HardwareAddr, error) {
 	}
 }
 
-func newHostName() (string, error) {
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
-		return "", fmt.Errorf("generating the name of the netkit primary: %w", err)
-	}
+// hostNameFor returns the name of the netkit primary of a microVM, from a hash of its UID,
+// so that an attach finds the primary of an earlier one. The 44 bits of the hash make a
+// collision of two microVMs of a host unlikely.
+func hostNameFor(vmid models.VMID) string {
+	sum := sha256.Sum256([]byte(vmid.UID()))
 
-	return hostPrefix + hex.EncodeToString(suffix), nil
+	return hostPrefix + hex.EncodeToString(sum[:])[:maxInterfaceName-len(hostPrefix)]
 }

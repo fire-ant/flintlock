@@ -18,6 +18,7 @@ import (
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	u "github.com/liquidmetal-dev/flintlock/test/e2e/utils"
 )
 
@@ -126,7 +127,7 @@ func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, prov
 	Expect(output(t, "ip", "-d", "link", "show", primary)).To(And(ContainSubstring("netkit"),
 		ContainSubstring("master "+routedVRF)))
 	Expect(output(t, "ip", "route", "show", "vrf", routedVRF)).
-		To(ContainSubstring(fmt.Sprintf("%s dev %s proto 241", guestIP, primary)))
+		To(ContainSubstring(fmt.Sprintf("%s dev %s proto %d", guestIP, primary, chaindrive.RouteProtocol)))
 
 	log.Println("TEST STEP: verifying that Cloud Hypervisor runs in the network namespace of the microvm")
 	Expect(netnsOf(t, filepath.Join("/proc", fmt.Sprint(vmmPid), "ns/net"))).To(Equal(netnsOf(t, namespace)))

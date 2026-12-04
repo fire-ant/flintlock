@@ -23,8 +23,9 @@ import (
 )
 
 // The tests build real links. Each runs in a child process in a new network namespace,
-// which stands for the host, so that it changes no network of the machine. They need root,
-// netkit and VRF support, and skip without root.
+// which stands for the host, and a new mount namespace for the mounts of the namespaces of
+// the microVMs, so that it changes no network or mount of the machine. They need root,
+// netkit and VRF support, and skip without them.
 
 const (
 	childEnv = "ROUTED_TEST_CHILD"
@@ -36,6 +37,9 @@ func inOwnNetns(t *testing.T) bool {
 	t.Helper()
 
 	if os.Getenv(childEnv) == "1" {
+		// Mounts in the new mount namespace do not propagate to the machine.
+		g.NewWithT(t).Expect(unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")).To(g.Succeed())
+
 		return true
 	}
 
@@ -45,7 +49,7 @@ func inOwnNetns(t *testing.T) bool {
 
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), childEnv+"=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWNS}
 
 	output, err := cmd.CombinedOutput()
 	if errors.Is(err, syscall.EPERM) {
@@ -171,8 +175,7 @@ func TestAttachAndDetach(t *testing.T) {
 	})
 	g.Expect(err).NotTo(g.HaveOccurred())
 
-	g.Expect(attachment.HostDeviceName).To(g.HavePrefix("flnk"))
-	g.Expect(len(attachment.HostDeviceName)).To(g.BeNumerically("<=", 15))
+	g.Expect(attachment.HostDeviceName).To(g.MatchRegexp("^flnk[0-9a-f]{11}$"))
 	g.Expect(attachment.Namespace).To(g.Equal(filepath.Join(dir, "flintlock-01J0000000000000000000TEST")))
 	g.Expect(attachment.TapName).To(g.Equal(chaindrive.DefaultTapName))
 	g.Expect(attachment.MAC).To(g.Equal("02:00:00:00:00:09"))
@@ -260,6 +263,59 @@ func TestAttachReplacesLeftNamespace(t *testing.T) {
 	g.Expect(second.Namespace).To(g.Equal(first.Namespace))
 	g.Expect(linksIn(t, second.Namespace)).To(g.ContainElement(chaindrive.DefaultTapName))
 	g.Expect(svc.Detach(ctx, detachInput(second))).To(g.Succeed())
+}
+
+// TestAttachAgainAfterRestart attaches an interface whose link an earlier service built and
+// flintlockd did not record, as when it stops between the attach and saving the status. A
+// VMM that still runs keeps the old namespace, and with it the old pair, after its mount is
+// gone: the attach removes the primary of the microVM, whose name and route would clash, and
+// builds the link again.
+func TestAttachAgainAfterRestart(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	before, dir := newService(t)
+	input := ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"}
+
+	first, err := before.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	// The open namespace stands for the VMM.
+	vmm, err := os.Open(first.Namespace)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	defer vmm.Close()
+
+	after := routed.New(&routed.Config{NamespaceDir: dir, Networks: []routed.Network{{
+		Name: "infra", VRF: vrfName, Mark: chaindrive.Mark{Mask: 0xff0000},
+	}}})
+
+	second, err := after.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(second.HostDeviceName).To(g.Equal(first.HostDeviceName))
+	g.Expect(linksIn(t, second.Namespace)).To(g.ContainElement(chaindrive.DefaultTapName))
+	g.Expect(after.Detach(ctx, detachInput(second))).To(g.Succeed())
+}
+
+// TestDetachRefusesOtherDevices detaches a primary whose name is not of flintlock.
+func TestDetachRefusesOtherDevices(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	svc, _ := newService(t)
+
+	err := svc.Detach(context.Background(), ports.RoutedDetachInput{HostDeviceName: vrfName})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("not a netkit primary of flintlock")))
+
+	_, err = netlink.LinkByName(vrfName)
+	g.Expect(err).NotTo(g.HaveOccurred())
 }
 
 func TestAttachRejects(t *testing.T) {

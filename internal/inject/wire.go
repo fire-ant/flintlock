@@ -105,15 +105,13 @@ func networkConfig(cfg *config.Config) *network.Config {
 	}
 }
 
-// routedNetworkService is the service of the routed networks of cfg, or nil if it has none.
+// routedNetworkService is the service of the routed networks of cfg. It is there without
+// routed networks as well, so that flintlockd still detaches the links of microvms that
+// were created when it had them.
 func routedNetworkService(cfg *config.Config) (ports.RoutedNetworkService, error) {
 	networks, err := routed.ParseNetworks(cfg.RoutedNetworks)
 	if err != nil {
 		return nil, err
-	}
-
-	if len(networks) == 0 {
-		return nil, nil
 	}
 
 	return routed.New(&routed.Config{Networks: networks}), nil

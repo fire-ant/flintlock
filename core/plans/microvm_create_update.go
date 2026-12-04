@@ -283,32 +283,36 @@ func (p *microvmCreateOrUpdatePlan) ensureStatus() {
 	p.vm.Status.State = models.PendingState
 }
 
-// checkRouted fails a microvm with routed interfaces before anything is attached, unless
-// flintlockd has routed networks and the provider can boot on them. A microvm has one
-// routed interface at most: the namespace of the microvm holds the link of one.
+// checkRouted fails a microvm with a routed interface before anything is attached, unless
+// the provider can boot on it and the guest gets the network-config of flintlockd. A microvm
+// on a routed interface has no other interface: the namespace of the microvm holds the link
+// of one, and the taps of other interfaces are in the namespace of the host.
 func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
 	routedCount := 0
 
 	for i := range vm.Spec.NetworkInterfaces {
-		network, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork()
-		if !routed {
-			continue
+		if _, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork(); routed {
+			routedCount++
 		}
+	}
 
-		routedCount++
-		if routedCount > 1 {
-			return errRoutedTwice
-		}
+	switch {
+	case routedCount == 0:
+		return nil
+	case len(vm.Spec.NetworkInterfaces) > 1:
+		return errRoutedNotAlone
+	case !vm.Spec.Kernel.AddNetworkConfig:
+		return errRoutedNeedsNetworkConfig
+	}
 
-		if svcs.RoutedNetworkService == nil {
-			return fmt.Errorf("interface %s on routed network %s: %w",
-				vm.Spec.NetworkInterfaces[i].GuestDeviceName, network, errRoutedServiceMissing)
-		}
+	iface := &vm.Spec.NetworkInterfaces[0]
+	network, _ := iface.RoutedNetwork()
 
-		if !provider.Capabilities().Has(models.RoutedNetworkCapability) {
-			return fmt.Errorf("interface %s on routed network %s: %w",
-				vm.Spec.NetworkInterfaces[i].GuestDeviceName, network, errRoutedUnsupported)
-		}
+	switch {
+	case svcs.RoutedNetworkService == nil:
+		return fmt.Errorf("interface %s on routed network %s: %w", iface.GuestDeviceName, network, errRoutedServiceMissing)
+	case !provider.Capabilities().Has(models.RoutedNetworkCapability):
+		return fmt.Errorf("interface %s on routed network %s: %w", iface.GuestDeviceName, network, errRoutedUnsupported)
 	}
 
 	return nil

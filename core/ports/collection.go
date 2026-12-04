@@ -7,12 +7,11 @@ import (
 )
 
 type Collection struct {
-	Repo              MicroVMRepository
-	MicrovmProviders  map[string]MicroVMService
-	EventService      EventService
-	IdentifierService IDService
-	NetworkService    NetworkService
-	// RoutedNetworkService is nil when flintlockd has no routed networks.
+	Repo                 MicroVMRepository
+	MicrovmProviders     map[string]MicroVMService
+	EventService         EventService
+	IdentifierService    IDService
+	NetworkService       NetworkService
 	RoutedNetworkService RoutedNetworkService
 	ImageService         ImageService
 	DiskService          DiskService

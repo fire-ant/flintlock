@@ -74,7 +74,12 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		return nil, fmt.Errorf("%w: %s", errNotRouted, s.iface.GuestDeviceName)
 	}
 
+	// A link that is built again keeps the MAC of the first, which the network-config of
+	// the guest matches: cloud-init applies it on the first boot of the instance only.
 	input := ports.RoutedAttachInput{VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC}
+	if input.MAC == "" {
+		input.MAC = s.status.MACAddress
+	}
 	if s.iface.StaticAddress != nil {
 		input.Address = s.iface.StaticAddress.Address
 	}

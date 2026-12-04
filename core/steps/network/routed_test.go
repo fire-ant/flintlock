@@ -66,6 +66,34 @@ func TestRoutedAttach(t *testing.T) {
 	g.Expect(shouldDo).To(g.BeTrue(), "an interface whose link is gone")
 }
 
+// TestRoutedAttachKeepsGeneratedMAC builds the link of an interface without a MAC in its
+// spec again, as after a reboot of the host, and checks that it keeps the MAC of the first.
+func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.GuestMAC = ""
+	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Exists(ctx, ports.RoutedDetachInput{HostDeviceName: "flnk00000001"}).Return(false, nil)
+	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: reverseMACAddress,
+	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: reverseMACAddress}, nil)
+
+	step := network.NewRoutedAttach(vmid, iface, status, svc)
+
+	shouldDo, err := step.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeTrue())
+
+	_, err = step.Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.MACAddress).To(g.Equal(reverseMACAddress))
+}
+
 func TestRoutedAttachFails(t *testing.T) {
 	g.RegisterTestingT(t)
 
