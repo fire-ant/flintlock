@@ -137,6 +137,20 @@ Each of the tests does its own setup and teardown, so that the private registry
 tests start with a containerd which does not have any of the images. The
 private registry tests use the first of the providers.
 
+- `TestE2ERoutedNetwork`: starts flintlockd with `--routed-network
+  e2e=vrf-e2e,mtu=1400` and creates a Cloud Hypervisor MicroVM whose interface
+  is on that routed network (`bridge_name: network:e2e`). The test makes the
+  VRF, with an address to ping from, in the network namespace that it runs in.
+  It checks that the netkit primary of the link is in the VRF with a route to
+  the guest, that Cloud Hypervisor runs in the network namespace of the
+  MicroVM, that the guest has the on-link default route through `169.254.1.1`
+  with the MTU of the network, which it writes to its console with the
+  versions of cloud-init and netplan, and that the guest answers a ping from
+  the VRF. After the delete, the primary, its route and the namespace are gone.
+  It needs Linux 6.8 or later with netkit and VRF support, and `ip` and `ping`
+  on the `PATH`. It is skipped when `cloudhypervisor` is not one of the
+  providers.
+
 ### What shows that a MicroVM is running
 
 That a MicroVM is `CREATED` and that its VMM is running does not show that its
