@@ -16,7 +16,7 @@ What the spike covers and what it does not:
 | Static, shared and routed sources | 1436, 1438 | yes |
 | Egress modes and stateful replies | 1433 | yes |
 | Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
-| Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes, tested with Cilium |
+| Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes; run once with Cilium over IPv4 |
 | Pinning in bpffs and adoption after a restart | 1439 | no (milestone two) |
 | API fields, CAPMVM and `fl` | 1436 | no |
 | A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | no (milestone two); the tests use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
@@ -358,9 +358,10 @@ flowchart TB
 
 ## Chained mode: another CNI owns the link
 
-The CNI plugin of flintlock has three modes. In routed and bridged mode it
-makes the link and enforces the policy, as above. In **chained** mode
-another plugin of the chain, the main plugin, makes the device in the
+The CNI plugin that #14 proposes for flintlock would have three modes. In
+routed and bridged mode it makes the link and enforces the policy, as
+above; only routed is built. In **chained** mode another plugin of the
+chain, the main plugin, makes the device in the
 namespace of the microVM and owns everything about the link: its
 addresses, its routes, the host side, the overlay, and the policy, which
 it enforces with its own mechanisms. flintlock adds only the tap of the
@@ -411,10 +412,18 @@ namespace keeps no network of its own, `Adapter.Guest` reports them, and
 `Delete` gives them back. The guest also takes the MTU of each route, so a
 default route that the main plugin lowered for its overlay stays lowered.
 
-Cilium cannot chain onto a netkit pair that flintlock makes: its chaining
-mode takes only veth devices and leaves routing to the main plugin. So in
-chained mode the main plugin makes the device, and flintlock works with
-whatever it makes.
+The other order does not work with Cilium: as of 1.20.5, Cilium cannot
+chain onto a netkit pair that flintlock makes without a new chaining
+plugin upstream, because its chaining mode takes only veth devices and
+leaves routing, and so the overlay, to the plugin before it. So in chained
+mode the main plugin makes the device and comes first in the chain, and
+flintlock works with whatever it makes.
+
+The adapter is in the package; the CNI plugin is not built yet. Its
+programs stay attached only while the process that called `Chain` holds
+their links, so a CNI plugin binary, which exits after ADD, needs the
+links pinned in bpffs (ADR 1439, milestone two), or flintlockd must run
+the adapter itself. The same holds for routed links.
 
 ### Tested with Cilium
 
@@ -434,7 +443,7 @@ tap took its address.
 | Ingress policy on the peer, egress policy on the pod | both drop the guest; Hubble shows it as the pod |
 | Cilium endpoint with no address on the device | `ready`, health `OK` |
 | Restart of the Cilium agent on the node | guest traffic and `Adapter.Check` unaffected |
-| Delete of the pod | Cilium removes its endpoint; the adapter reports the namespace gone and deletes cleanly |
+| Delete of the pod | Cilium removes its endpoint, and `Adapter.Check` reports the namespace gone |
 
 What it means and what is open:
 
@@ -447,9 +456,15 @@ What it means and what is open:
 - **The namespace still sends IPv6 router solicitations** from the
   link-local address of the device, which Cilium drops. Turning IPv6 off on
   the device while the addresses are moved is a follow-up.
-- **Not run:** Cilium in veth mode and with Geneve or WireGuard, other main
-  plugins, a CNI `CHECK` of the main plugin after its addresses moved, and
-  a real VMM.
+- **How the run differs from a CNI chain.** The adapter was chained to the
+  Pod after kubelet had set it up, not called by libcni after
+  `cilium-cni`. The pod was deleted before the adapter; in CNI order the
+  adapter's DEL runs first and gives the addresses back to Cilium's live
+  device, which only the tests in this package cover.
+- **Not run with Cilium:** IPv6 and dual stack (the tests in this package
+  cover IPv6 through all three kinds of device), Cilium in veth mode and
+  with Geneve or WireGuard, other main plugins, a CNI `CHECK` of the main
+  plugin after its addresses moved, and a real VMM.
 
 ## Lifecycle of a link
 
