@@ -1,6 +1,8 @@
 #!/bin/sh
 # Installs the pinned versions of kind, kubectl and helm into
-# /usr/local/bin, and checks them against the published checksums.
+# /usr/local/bin, and checks them against the published checksums. Fetches
+# Cloud Hypervisor and the kernel of the demo microVM into bin/, and checks
+# them against the checksums below.
 set -eu
 
 KIND_VERSION=v0.33.0
@@ -23,3 +25,18 @@ archive="helm-$HELM_VERSION-linux-amd64.tar.gz"
 wget -q "https://get.helm.sh/$archive" -O "/tmp/$archive"
 echo "$(wget -qO- "https://get.helm.sh/$archive.sha256sum" | cut -d' ' -f1)  /tmp/$archive" | sha256sum -c -
 tar -xzf "/tmp/$archive" -C /usr/local/bin --strip-components=1 linux-amd64/helm
+
+# The VMM and the guest kernel of the demo microVM.
+CH_VERSION=v55.0
+CH_SHA256=ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
+KERNEL_RELEASE=ch-release-v7.2.8-20261125
+KERNEL_SHA256=77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4
+
+bin=$(cd "$(dirname "$0")" && pwd)/bin
+mkdir -p "$bin"
+wget -q "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$CH_VERSION/cloud-hypervisor-static" \
+	-O "$bin/cloud-hypervisor"
+echo "$CH_SHA256  $bin/cloud-hypervisor" | sha256sum -c -
+chmod +x "$bin/cloud-hypervisor"
+wget -q "https://github.com/cloud-hypervisor/linux/releases/download/$KERNEL_RELEASE/vmlinux-x86_64" -O "$bin/vmlinux"
+echo "$KERNEL_SHA256  $bin/vmlinux" | sha256sum -c -

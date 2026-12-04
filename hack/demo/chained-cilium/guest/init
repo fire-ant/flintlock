@@ -1,0 +1,45 @@
+#!/bin/sh
+# The init of the demo microVM. It configures eth0 with chaindrive from the
+# kernel arguments, serves TCP echo on port 7000, sends spoofed datagrams
+# once, and then probes the targets in the kernel arguments in rounds,
+# writing one line for each round to the console:
+#
+#   ROUND 3 peer=PASS svc=PASS other=FAIL
+#
+# Kernel arguments: chaindrive.config=... demo.peer=ADDR demo.svc=ADDR
+# demo.other=ADDR demo.spoof=ADDR
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1
+
+arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^demo\.$1=//p"; }
+
+peer=$(arg peer)
+svc=$(arg svc)
+other=$(arg other)
+
+if chaindrive guest-net; then
+	echo "GUEST eth0 configured: $(ip -4 -o addr show dev eth0 | awk '{print $4}')"
+else
+	echo "GUEST eth0 failed"
+fi
+
+chaindrive echo :7000 &
+chaindrive spoof - "$(arg spoof)" "$peer" >/dev/null
+
+round=0
+while true; do
+	round=$((round + 1))
+	line="ROUND $round"
+	for target in "peer=$peer" "svc=$svc" "other=$other"; do
+		if chaindrive roundtrip - "${target#*=}:7" 1048576 >/dev/null 2>&1; then
+			line="$line ${target%%=*}=PASS"
+		else
+			line="$line ${target%%=*}=FAIL"
+		fi
+	done
+	echo "$line"
+	sleep 2
+done

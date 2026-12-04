@@ -1,17 +1,22 @@
-// Command chaindrive is the driver of the chained-mode demo. It runs on a
-// node of the demo cluster and stands in for flintlock and the VMM: it
-// chains a microvmlink adapter to the eth0 of a pod, starts a guest network
-// stack behind the tap, and runs the probes of the demo.
+// Command chaindrive is the driver of the chained-mode demo. On a node of
+// the demo cluster it stands in for flintlock: it chains a microvmlink
+// adapter to the eth0 of a pod. The guest behind the tap is either a network
+// stack in a namespace, which chaindrive feeds as a VMM would, or a Cloud
+// Hypervisor microVM, whose init runs chaindrive for its network and probes.
 //
 //	chaindrive up POD_NETNS GUEST     chain to eth0 in POD_NETNS, run a guest in netns GUEST
+//	chaindrive vm POD_NETNS DIR       chain to eth0 in POD_NETNS, write the MAC and kernel
+//	                                  arguments of a microVM to DIR, and hold the adapter
+//	chaindrive guest-net              in a microVM, configure eth0 from the kernel arguments
 //	chaindrive echo ADDR              serve TCP echo on ADDR
-//	chaindrive roundtrip NETNS ADDR N send N bytes from netns NETNS to an echo server
-//	chaindrive spoof NETNS SRC DST    send UDP datagrams from netns NETNS with source SRC
+//	chaindrive roundtrip NETNS ADDR N send N bytes to an echo server, from netns NETNS or - for this one
+//	chaindrive spoof NETNS SRC DST    send UDP datagrams with source SRC, from netns NETNS or -
 package main
 
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -21,8 +26,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,7 +46,14 @@ const (
 	spoofCount     = 5
 )
 
-var errUsage = errors.New("usage: chaindrive up|echo|roundtrip|spoof ARGS")
+// configArg is the kernel argument that carries the configuration of the
+// guest into a microVM.
+const configArg = "chaindrive.config="
+
+var (
+	errUsage    = errors.New("usage: chaindrive up|vm|guest-net|echo|roundtrip|spoof ARGS")
+	errNoConfig = errors.New("no " + configArg + " in the kernel arguments")
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -56,6 +70,10 @@ func run(args []string) error {
 	switch {
 	case args[0] == "up" && len(args) == 3:
 		return up(args[1], args[2])
+	case args[0] == "vm" && len(args) == 3:
+		return vm(args[1], args[2])
+	case args[0] == "guest-net" && len(args) == 1:
+		return guestNet()
 	case args[0] == "echo" && len(args) == 2:
 		return serve(args[1])
 	case args[0] == "roundtrip" && len(args) == 4:
@@ -64,9 +82,9 @@ func run(args []string) error {
 			return fmt.Errorf("size %q: %w", args[3], err)
 		}
 
-		return inNetns(netnsPath(args[1]), func() error { return roundTrip(args[2], size) })
+		return inNamed(args[1], func() error { return roundTrip(args[2], size) })
 	case args[0] == "spoof" && len(args) == 4:
-		return inNetns(netnsPath(args[1]), func() error { return spoof(args[2], args[3]) })
+		return inNamed(args[1], func() error { return spoof(args[2], args[3]) })
 	}
 
 	return errUsage
@@ -74,6 +92,15 @@ func run(args []string) error {
 
 func netnsPath(name string) string {
 	return "/run/netns/" + name
+}
+
+// inNamed runs fn in a named network namespace, or in this one for "-".
+func inNamed(name string, fn func() error) error {
+	if name == "-" {
+		return fn()
+	}
+
+	return inNetns(netnsPath(name), fn)
 }
 
 // inNetns runs fn on a thread in a network namespace, and returns the
@@ -174,22 +201,61 @@ func up(podNetns, guestName string) error {
 	}
 
 	config := adapter.Guest()
+	describe(config)
+
+	if err := startGuest(podNetns, guestName, config); err != nil {
+		return errors.Join(err, adapter.Delete())
+	}
+
+	return hold(adapter, "/tmp/chaindrive-"+guestName+".status")
+}
+
+// vm chains the adapter for a microVM, writes its MAC and the kernel
+// argument with its configuration to dir, and holds the adapter: its
+// programs stay attached only while this process holds their links.
+func vm(podNetns, dir string) error {
+	adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: podNetns, Device: "eth0"})
+	if err != nil {
+		return fmt.Errorf("chaining to eth0: %w", err)
+	}
+
+	config := adapter.Guest()
+	describe(config)
 
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return errors.Join(err, adapter.Delete())
 	}
 
-	fmt.Fprintln(os.Stdout, "guest config:", string(encoded))
-
-	if err := startGuest(podNetns, guestName, config); err != nil {
-		return errors.Join(err, adapter.Delete())
+	files := map[string]string{
+		"vm.mac":     config.MAC.String(),
+		"vm.cmdline": configArg + base64.RawURLEncoding.EncodeToString(encoded),
 	}
 
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600); err != nil {
+			return errors.Join(fmt.Errorf("writing %s: %w", name, err), adapter.Delete())
+		}
+	}
+
+	return hold(adapter, filepath.Join(dir, "vm.status"))
+}
+
+func describe(config microvmlink.GuestConfig) {
+	fmt.Fprintf(os.Stdout, "guest: mac %s, addresses %v, mtu %d, routes", config.MAC, config.Addresses, config.MTU)
+
+	for _, route := range config.Routes {
+		fmt.Fprintf(os.Stdout, " [%s via %v mtu %d]", route.Destination, route.Gateway, route.MTU)
+	}
+
+	fmt.Fprintln(os.Stdout)
+}
+
+// hold writes the state of the adapter to status every few seconds until
+// it is told to stop, and then deletes the adapter.
+func hold(adapter *microvmlink.Adapter, status string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-
-	status := "/tmp/chaindrive-" + guestName + ".status"
 
 	for {
 		writeStatus(status, adapter)
@@ -238,6 +304,43 @@ func startGuest(podNetns, guestName string, config microvmlink.GuestConfig) erro
 	return nil
 }
 
+// guestNet configures eth0 of a microVM from the configuration in its kernel
+// arguments.
+func guestNet() error {
+	cmdline, err := os.ReadFile("/proc/cmdline")
+	if err != nil {
+		return fmt.Errorf("reading the kernel arguments: %w", err)
+	}
+
+	for _, arg := range strings.Fields(string(cmdline)) {
+		encoded, ok := strings.CutPrefix(arg, configArg)
+		if !ok {
+			continue
+		}
+
+		raw, err := base64.RawURLEncoding.DecodeString(encoded)
+		if err != nil {
+			return fmt.Errorf("decoding %s: %w", configArg, err)
+		}
+
+		var config microvmlink.GuestConfig
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return fmt.Errorf("decoding %s: %w", configArg, err)
+		}
+
+		eth0, err := netlink.LinkByName("eth0")
+		if err != nil {
+			return fmt.Errorf("finding eth0: %w", err)
+		}
+
+		// The VMM gave the interface its MAC.
+		return configureInterface(eth0, config, false)
+	}
+
+	return errNoConfig
+}
+
+// configureGuest makes eth0 of a guest namespace and configures it.
 func configureGuest(config microvmlink.GuestConfig) error {
 	tap := &netlink.Tuntap{
 		LinkAttrs: netlink.LinkAttrs{Name: "eth0"},
@@ -253,17 +356,28 @@ func configureGuest(config microvmlink.GuestConfig) error {
 		return fmt.Errorf("finding eth0: %w", err)
 	}
 
+	return configureInterface(eth0, config, true)
+}
+
+// configureInterface gives eth0 the MAC, MTU, addresses and routes of the
+// configuration.
+func configureInterface(eth0 netlink.Link, config microvmlink.GuestConfig, setMAC bool) error {
 	loopback, err := netlink.LinkByName("lo")
 	if err != nil {
 		return fmt.Errorf("finding lo: %w", err)
 	}
 
-	for _, step := range []func() error{
-		func() error { return netlink.LinkSetHardwareAddr(eth0, config.MAC) },
+	steps := []func() error{
 		func() error { return netlink.LinkSetMTU(eth0, config.MTU) },
 		func() error { return netlink.LinkSetUp(eth0) },
 		func() error { return netlink.LinkSetUp(loopback) },
-	} {
+	}
+
+	if setMAC {
+		steps = append([]func() error{func() error { return netlink.LinkSetHardwareAddr(eth0, config.MAC) }}, steps...)
+	}
+
+	for _, step := range steps {
 		if err := step(); err != nil {
 			return fmt.Errorf("setting up eth0: %w", err)
 		}
