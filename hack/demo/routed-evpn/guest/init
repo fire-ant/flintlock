@@ -1,0 +1,45 @@
+#!/bin/sh
+# The init of an etcd microVM. It configures eth0 with standin from the
+# kernel arguments, starts an etcd member, and writes the state of the
+# cluster to the console every few seconds:
+#
+#   ETCD healthy=3 members=3 value=written-by-etcd-1
+#
+# Kernel arguments: standin.config=... etcd.name=NAME etcd.cluster=CLUSTER
+# etcd.writer=1 on the member that writes the key /demo/hello once the
+# cluster is healthy.
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1
+
+arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^etcd\.$1=//p"; }
+
+name=$(arg name)
+cluster=$(arg cluster)
+writer=$(arg writer)
+
+if standin guest-net; then
+	ip=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
+	echo "GUEST eth0 configured: $ip"
+else
+	echo "GUEST eth0 failed"
+fi
+
+etcd --name "$name" --data-dir /tmp/etcd \
+	--listen-peer-urls "http://$ip:2380" --initial-advertise-peer-urls "http://$ip:2380" \
+	--listen-client-urls "http://$ip:2379,http://127.0.0.1:2379" --advertise-client-urls "http://$ip:2379" \
+	--initial-cluster "$cluster" --initial-cluster-state new >/tmp/etcd.log 2>&1 &
+
+written=
+while true; do
+	healthy=$(etcdctl endpoint health --cluster 2>&1 | grep -c 'is healthy')
+	members=$(etcdctl member list 2>/dev/null | grep -c started)
+	if [ "$writer" = 1 ] && [ -z "$written" ] && [ "$healthy" = 3 ]; then
+		etcdctl put /demo/hello "written-by-$name" >/dev/null && written=1
+	fi
+	value=$(etcdctl get /demo/hello --print-value-only 2>/dev/null)
+	echo "ETCD healthy=$healthy members=$members value=${value:-none}"
+	sleep 3
+done

@@ -7,6 +7,10 @@
 //	standin up POD_NETNS GUEST     chain to eth0 in POD_NETNS, run a guest in netns GUEST
 //	standin vm POD_NETNS DIR       chain to eth0 in POD_NETNS, write the MAC and kernel
 //	                                  arguments of a microVM to DIR, and hold the adapter
+//	standin routed NETNS VRF HOST ADDRESS MTU DIR
+//	                               build a routed link: HOST in VRF, the tap in NETNS, the guest at
+//	                               ADDRESS; write the MAC and kernel arguments of a microVM to DIR,
+//	                               and hold the link
 //	standin guest-net              in a microVM, configure eth0 from the kernel arguments
 //	standin echo ADDR              serve TCP echo on ADDR
 //	standin roundtrip NETNS ADDR N send N bytes to an echo server, from netns NETNS or - for this one
@@ -23,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -72,6 +77,13 @@ func run(args []string) error {
 		return up(args[1], args[2])
 	case args[0] == "vm" && len(args) == 3:
 		return vm(args[1], args[2])
+	case args[0] == "routed" && len(args) == 7:
+		mtu, err := strconv.Atoi(args[5])
+		if err != nil {
+			return fmt.Errorf("MTU %q: %w", args[5], err)
+		}
+
+		return routed(args[1], args[2], args[3], args[4], mtu, args[6])
 	case args[0] == "guest-net" && len(args) == 1:
 		return guestNet()
 	case args[0] == "echo" && len(args) == 2:
@@ -210,6 +222,72 @@ func up(podNetns, guestName string) error {
 	return hold(adapter, "/tmp/standin-"+guestName+".status")
 }
 
+// routed builds a routed link for a microVM, writes its MAC and the kernel
+// argument with its configuration to dir, and holds the link. The guest
+// reaches the link-local gateway of the link, and its default route has the
+// MTU of the overlay between hosts.
+func routed(netns, vrf, host, address string, mtu int, dir string) error {
+	addr, err := netip.ParseAddr(address)
+	if err != nil {
+		return fmt.Errorf("address %q: %w", address, err)
+	}
+
+	mac := make(net.HardwareAddr, 6)
+	_, _ = rand.Read(mac)
+	mac[0] = mac[0]&^1 | 2
+
+	link, err := chaindrive.Create(chaindrive.Spec{
+		HostName:  host,
+		Namespace: netns,
+		VRF:       vrf,
+		GuestMAC:  mac,
+		Addresses: []netip.Addr{addr},
+		Mark:      chaindrive.Mark{Value: 0x00010000, Mask: 0x00ff0000},
+	})
+	if err != nil {
+		return fmt.Errorf("creating the routed link: %w", err)
+	}
+
+	config := chaindrive.GuestConfig{
+		MAC:       mac,
+		Addresses: []netip.Prefix{netip.PrefixFrom(addr, addr.BitLen())},
+		Routes: []chaindrive.GuestRoute{
+			{Destination: netip.PrefixFrom(chaindrive.GatewayIPv4, 32)},
+			{Destination: netip.MustParsePrefix("0.0.0.0/0"), Gateway: chaindrive.GatewayIPv4, MTU: mtu},
+		},
+		MTU: 1500,
+	}
+	describe(config)
+
+	if err := writeVM(dir, config); err != nil {
+		return errors.Join(err, link.Delete())
+	}
+
+	return hold(link, filepath.Join(dir, "vm.status"))
+}
+
+// writeVM writes the MAC and the kernel argument with the configuration of
+// a guest to dir.
+func writeVM(dir string, config chaindrive.GuestConfig) error {
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+
+	files := map[string]string{
+		"vm.mac":     config.MAC.String(),
+		"vm.cmdline": configArg + base64.RawURLEncoding.EncodeToString(encoded),
+	}
+
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600); err != nil {
+			return fmt.Errorf("writing %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
 // vm chains the adapter for a microVM, writes its MAC and the kernel
 // argument with its configuration to dir, and holds the adapter: its
 // programs stay attached only while this process holds their links.
@@ -222,20 +300,8 @@ func vm(podNetns, dir string) error {
 	config := adapter.Guest()
 	describe(config)
 
-	encoded, err := json.Marshal(config)
-	if err != nil {
+	if err := writeVM(dir, config); err != nil {
 		return errors.Join(err, adapter.Delete())
-	}
-
-	files := map[string]string{
-		"vm.mac":     config.MAC.String(),
-		"vm.cmdline": configArg + base64.RawURLEncoding.EncodeToString(encoded),
-	}
-
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600); err != nil {
-			return errors.Join(fmt.Errorf("writing %s: %w", name, err), adapter.Delete())
-		}
 	}
 
 	return hold(adapter, filepath.Join(dir, "vm.status"))
@@ -251,9 +317,16 @@ func describe(config chaindrive.GuestConfig) {
 	fmt.Fprintln(os.Stdout)
 }
 
-// hold writes the state of the adapter to status every few seconds until
-// it is told to stop, and then deletes the adapter.
-func hold(adapter *chaindrive.Adapter, status string) error {
+// held is a routed link or a chained adapter that standin holds.
+type held interface {
+	Check() error
+	Counters() (chaindrive.Counters, error)
+	Delete() error
+}
+
+// hold writes the state of the link to status every few seconds until it
+// is told to stop, and then deletes the link.
+func hold(adapter held, status string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 
@@ -268,7 +341,7 @@ func hold(adapter *chaindrive.Adapter, status string) error {
 	}
 }
 
-func writeStatus(path string, adapter *chaindrive.Adapter) {
+func writeStatus(path string, adapter held) {
 	counters, err := adapter.Counters()
 	line := fmt.Sprintf("%s check=%v counters=%v to_device=%d to_guest=%d dropped_mac=%d dropped_l2=%d\n",
 		time.Now().UTC().Format(time.RFC3339), adapter.Check(), err,
