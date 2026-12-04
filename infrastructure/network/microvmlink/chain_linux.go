@@ -30,10 +30,12 @@ type Adapter struct {
 	objs        adapterObjects
 	links       []link.Link
 	// The addresses and routes that the link moved from the device to the
-	// guest, which Delete gives back.
-	addrs  []netlink.Addr
-	routes []netlink.Route
-	closed bool
+	// guest, which Delete gives back: routes of every table, which the
+	// kernel removes with the last address of the device.
+	addrs   []netlink.Addr
+	routes  []netlink.Route
+	closed  bool
+	deleted bool
 }
 
 // adapterObjects are the programs that a chained link loads: only the
@@ -58,7 +60,7 @@ func (o *adapterObjects) Close() error {
 
 // Chain adds a chained link to the device of the main plugin. If a step
 // fails, the steps before it are undone.
-func Chain(spec ChainSpec) (*Adapter, error) {
+func Chain(spec ChainSpec) (_ *Adapter, err error) {
 	spec.setDefaults()
 	if err := spec.validate(); err != nil {
 		return nil, err
@@ -78,14 +80,15 @@ func Chain(spec ChainSpec) (*Adapter, error) {
 
 	var undo []func() error
 
-	ok := false
 	defer func() {
-		if ok {
+		if err == nil {
 			return
 		}
 
 		for i := len(undo) - 1; i >= 0; i-- {
-			_ = undo[i]()
+			if undoErr := undo[i](); undoErr != nil {
+				err = errors.Join(err, fmt.Errorf("undoing: %w", undoErr))
+			}
 		}
 	}()
 
@@ -109,17 +112,11 @@ func Chain(spec ChainSpec) (*Adapter, error) {
 		return nil, err
 	}
 
-	undo = append(undo, a.detach)
+	undo = append(undo, a.detach, func() error { return inNetns(netns, a.restoreAddresses) })
 
-	if !spec.KeepAddresses {
-		undo = append(undo, func() error { return inNetns(netns, a.restoreAddresses) })
-
-		if err := inNetns(netns, a.moveAddresses); err != nil {
-			return nil, err
-		}
+	if err := inNetns(netns, a.moveAddresses); err != nil {
+		return nil, err
 	}
-
-	ok = true
 
 	return a, nil
 }
@@ -155,26 +152,25 @@ func (a *Adapter) inspect() error {
 
 	for _, addr := range addrs {
 		prefix, ok := netipPrefix(addr.IPNet)
-		if !ok || prefix.Addr().IsLinkLocalUnicast() {
+		if !ok || isIPv6LinkLocal(prefix.Addr()) {
 			continue
+		}
+
+		// Behind an L3 device the guest has no neighbours to resolve.
+		if !a.outerL2 {
+			prefix = netip.PrefixFrom(prefix.Addr(), prefix.Addr().BitLen())
 		}
 
 		a.guest.Addresses = append(a.guest.Addresses, prefix)
 		a.addrs = append(a.addrs, addr)
 	}
 
-	routes, err := netlink.RouteList(device, netlink.FAMILY_ALL)
-	if err != nil {
-		return fmt.Errorf("listing routes of %s: %w", a.spec.Device, err)
+	if len(a.addrs) == 0 {
+		return fmt.Errorf("%w: %s", errNoAddresses, a.spec.Device)
 	}
 
-	for _, route := range routes {
-		// The kernel makes the routes of the addresses again in the guest.
-		if route.Protocol == unix.RTPROT_KERNEL {
-			continue
-		}
-
-		a.routes = append(a.routes, route)
+	if a.routes, err = deviceRoutes(a.deviceIndex); err != nil {
+		return fmt.Errorf("listing routes of %s: %w", a.spec.Device, err)
 	}
 
 	// On-link routes first, so that the gateways of the others are
@@ -188,10 +184,43 @@ func (a *Adapter) inspect() error {
 	return nil
 }
 
+// isIPv6LinkLocal reports an address of fe80::/10, which the kernel gives a
+// device and which stays with it. IPv4 link-local addresses, such as those
+// some plugins give for egress, move with the others.
+func isIPv6LinkLocal(addr netip.Addr) bool {
+	return addr.Is6() && addr.IsLinkLocalUnicast()
+}
+
+// deviceRoutes lists the routes through a device in every table, but those
+// that the kernel keeps for its addresses, sorted with on-link routes first
+// so that the gateways of the others are reachable when they are added in
+// order.
+func deviceRoutes(index int) ([]netlink.Route, error) {
+	all, err := netlink.RouteListFiltered(netlink.FAMILY_ALL,
+		&netlink.Route{LinkIndex: index, Table: unix.RT_TABLE_UNSPEC}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return nil, err
+	}
+
+	routes := make([]netlink.Route, 0, len(all))
+
+	for _, route := range all {
+		if route.Protocol != unix.RTPROT_KERNEL {
+			routes = append(routes, route)
+		}
+	}
+
+	slices.SortStableFunc(routes, func(x, y netlink.Route) int {
+		return boolOrder(x.Gw != nil) - boolOrder(y.Gw != nil)
+	})
+
+	return routes, nil
+}
+
 func (a *Adapter) guestMAC(device netlink.Link) (net.HardwareAddr, error) {
 	if a.outerL2 {
 		mac := device.Attrs().HardwareAddr
-		if a.spec.GuestMAC != nil && !slices.Equal(a.spec.GuestMAC, mac) {
+		if len(a.spec.GuestMAC) != 0 && !slices.Equal(a.spec.GuestMAC, mac) {
 			return nil, fmt.Errorf("%w: GuestMAC %s is not the MAC %s of %s",
 				errInvalidSpec, a.spec.GuestMAC, mac, a.spec.Device)
 		}
@@ -199,7 +228,7 @@ func (a *Adapter) guestMAC(device netlink.Link) (net.HardwareAddr, error) {
 		return slices.Clone(mac), nil
 	}
 
-	if a.spec.GuestMAC != nil {
+	if len(a.spec.GuestMAC) != 0 {
 		return slices.Clone(a.spec.GuestMAC), nil
 	}
 
@@ -252,6 +281,10 @@ func (a *Adapter) guestRoutes() []GuestRoute {
 	}
 
 	for _, route := range a.routes {
+		if route.Table != unix.RT_TABLE_MAIN {
+			continue
+		}
+
 		destination := netip.MustParsePrefix("0.0.0.0/0")
 		if route.Family == netlink.FAMILY_V6 {
 			destination = netip.MustParsePrefix("::/0")
@@ -275,7 +308,8 @@ func (a *Adapter) guestRoutes() []GuestRoute {
 // family, or 0.
 func (a *Adapter) defaultRouteMTU(family int) int {
 	for _, route := range a.routes {
-		if route.Family == family && (route.Dst == nil || route.Dst.IP.IsUnspecified()) {
+		if route.Table == unix.RT_TABLE_MAIN && route.Family == family &&
+			(route.Dst == nil || route.Dst.IP.IsUnspecified()) {
 			return route.MTU
 		}
 	}
@@ -283,12 +317,13 @@ func (a *Adapter) defaultRouteMTU(family int) int {
 	return 0
 }
 
-// createTap creates the tap of the VMM with the MTU of the device.
+// createTap creates the tap of the VMM with the MTU of the device. A tap of
+// that name that exists already, perhaps of another adapter, is an error.
 func (a *Adapter) createTap() error {
 	tap := &netlink.Tuntap{
-		LinkAttrs: netlink.LinkAttrs{Name: a.spec.TapName, MTU: a.guest.MTU},
+		LinkAttrs: netlink.LinkAttrs{Name: a.spec.TapName},
 		Mode:      netlink.TUNTAP_MODE_TAP,
-		Flags:     netlink.TUNTAP_NO_PI,
+		Flags:     netlink.TUNTAP_NO_PI | netlink.TUNTAP_TUN_EXCL,
 	}
 	if err := netlink.LinkAdd(tap); err != nil {
 		return fmt.Errorf("creating tap %s: %w", a.spec.TapName, err)
@@ -302,6 +337,10 @@ func (a *Adapter) createTap() error {
 
 		if err := disableIPv6(a.spec.TapName); err != nil {
 			return err
+		}
+
+		if err := netlink.LinkSetMTU(device, a.guest.MTU); err != nil {
+			return fmt.Errorf("setting the MTU of %s: %w", a.spec.TapName, err)
 		}
 
 		if err := netlink.LinkSetUp(device); err != nil {
@@ -507,18 +546,20 @@ func (a *Adapter) close() error {
 
 // Delete closes the adapter, removes the tap, and gives the device back its
 // addresses and routes. The device belongs to the main plugin, which removes
-// it in its own DEL.
+// it in its own DEL. Only the first Delete does anything.
 func (a *Adapter) Delete() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	errs := []error{a.close(), a.deleteTap()}
-
-	if !a.spec.KeepAddresses {
-		errs = append(errs, a.inOwnNamespace(a.restoreAddresses))
+	// A second Delete would give the addresses back while a newer adapter
+	// holds them.
+	if a.deleted {
+		return nil
 	}
 
-	return errors.Join(errs...)
+	a.deleted = true
+
+	return errors.Join(a.close(), a.deleteTap(), a.inOwnNamespace(a.restoreAddresses))
 }
 
 // inOwnNamespace runs fn in the namespace of the microVM, if the path still
@@ -542,8 +583,8 @@ func (a *Adapter) inOwnNamespace(fn func() error) error {
 }
 
 // Check verifies that the adapter is as Chain built it: the device and the
-// tap, the adapter alone on their ingress, and no addresses left on the
-// device unless they were kept.
+// tap, up and with the MTU of the device, the adapter alone on their
+// ingress, and no address or route on the device.
 func (a *Adapter) Check() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -591,18 +632,41 @@ func (a *Adapter) checkNamespace() error {
 			return err
 		}
 
-		if dev.name == a.spec.Device && !a.spec.KeepAddresses {
-			addrs, err := netlink.AddrList(device, netlink.FAMILY_ALL)
-			if err != nil {
-				return fmt.Errorf("%w: listing addresses of %s: %w", errCheck, dev.name, err)
-			}
+		if device.Attrs().MTU != a.guest.MTU {
+			return fmt.Errorf("%w: the MTU of %s is %d, not %d", errCheck, dev.name, device.Attrs().MTU, a.guest.MTU)
+		}
 
-			for _, addr := range addrs {
-				if prefix, ok := netipPrefix(addr.IPNet); ok && !prefix.Addr().IsLinkLocalUnicast() {
-					return fmt.Errorf("%w: %s has address %s in the namespace of the microVM", errCheck, dev.name, prefix)
-				}
+		if dev.name == a.spec.Device {
+			if err := a.checkDeviceIsBare(device); err != nil {
+				return err
 			}
 		}
+	}
+
+	return nil
+}
+
+// checkDeviceIsBare verifies that the device has no address or route in the
+// namespace: everything that reaches it goes to the guest.
+func (a *Adapter) checkDeviceIsBare(device netlink.Link) error {
+	addrs, err := netlink.AddrList(device, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("%w: listing addresses of %s: %w", errCheck, a.spec.Device, err)
+	}
+
+	for _, addr := range addrs {
+		if prefix, ok := netipPrefix(addr.IPNet); ok && !isIPv6LinkLocal(prefix.Addr()) {
+			return fmt.Errorf("%w: %s has address %s in the namespace of the microVM", errCheck, a.spec.Device, prefix)
+		}
+	}
+
+	routes, err := deviceRoutes(a.deviceIndex)
+	if err != nil {
+		return fmt.Errorf("%w: listing routes of %s: %w", errCheck, a.spec.Device, err)
+	}
+
+	if len(routes) != 0 {
+		return fmt.Errorf("%w: %s has route %s in the namespace of the microVM", errCheck, a.spec.Device, routes[0].Dst)
 	}
 
 	return nil

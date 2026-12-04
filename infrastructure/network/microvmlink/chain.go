@@ -8,7 +8,10 @@ import (
 	"slices"
 )
 
-var errUnsupportedDevice = errors.New("microvmlink: the device of the main plugin is not a veth or netkit device")
+var (
+	errUnsupportedDevice = errors.New("microvmlink: the device of the main plugin is not a veth or netkit device")
+	errNoAddresses       = errors.New("microvmlink: the device of the main plugin has no addresses for the guest")
+)
 
 // ChainSpec describes a chained link: the "chained" mode of the CNI plugin.
 //
@@ -32,23 +35,27 @@ type ChainSpec struct {
 	// Ethernet, the guest takes the MAC of the device, and GuestMAC must be
 	// empty or that MAC.
 	GuestMAC net.HardwareAddr
-	// KeepAddresses leaves the addresses and routes of the device in the
-	// namespace. By default the link removes them, so that the VMM has no
-	// network of its own, and reports them in GuestConfig for the guest.
-	KeepAddresses bool
 }
 
 // GuestConfig is the network configuration of the guest behind a chained
 // link, which flintlock passes to the guest, for example with cloud-init.
+//
+// The addresses and routes move from the device to the guest: the
+// namespace of the microVM keeps none, because everything that reaches the
+// device goes to the guest.
 type GuestConfig struct {
 	// MAC is the MAC address of the virtio-net interface of the guest.
 	MAC net.HardwareAddr
 	// Addresses are the addresses that the main plugin gave the device.
+	// Behind an L3 netkit pair each is a single address (/32 or /128): the
+	// guest has no neighbours there, and reaches every other address
+	// through the gateway.
 	Addresses []netip.Prefix
 	// Routes are the routes of the guest. Behind a device that carries
-	// Ethernet they are those of the main plugin. Behind an L3 netkit pair
-	// they go through the link-local gateway of the link (GatewayIPv4 and
-	// GatewayIPv6).
+	// Ethernet they are those of the main table of the main plugin. Behind
+	// an L3 netkit pair they are default routes through the link-local
+	// gateway of the link (GatewayIPv4 and GatewayIPv6), with the MTU of the
+	// default route of the main plugin.
 	// On-link routes come first, so they can be added in order.
 	Routes []GuestRoute
 	// MTU is the MTU of the device.
@@ -86,7 +93,7 @@ func (s *ChainSpec) validate() error {
 		return fmt.Errorf("%w: the device and the tap are both %q", errInvalidSpec, s.Device)
 	}
 
-	if s.GuestMAC != nil && (len(s.GuestMAC) != 6 || s.GuestMAC[0]&1 != 0 ||
+	if len(s.GuestMAC) != 0 && (len(s.GuestMAC) != 6 || s.GuestMAC[0]&1 != 0 ||
 		slices.Equal(s.GuestMAC, make(net.HardwareAddr, 6)) || slices.Equal(s.GuestMAC, GatewayMAC)) {
 		return fmt.Errorf("%w: GuestMAC %q must be a unicast MAC other than the gateway's", errInvalidSpec, s.GuestMAC)
 	}

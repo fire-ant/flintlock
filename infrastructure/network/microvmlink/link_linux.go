@@ -264,7 +264,9 @@ func (l *Link) createTap(netns *os.File) error {
 		tap := &netlink.Tuntap{
 			LinkAttrs: netlink.LinkAttrs{Name: l.spec.TapName},
 			Mode:      netlink.TUNTAP_MODE_TAP,
-			Flags:     netlink.TUNTAP_NO_PI,
+			// A tap of that name that exists already is an error, not a
+			// tap to take over.
+			Flags: netlink.TUNTAP_NO_PI | netlink.TUNTAP_TUN_EXCL,
 		}
 		if err := netlink.LinkAdd(tap); err != nil {
 			return fmt.Errorf("creating tap %s: %w", l.spec.TapName, err)

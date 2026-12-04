@@ -940,6 +940,14 @@ int dev_in(struct __sk_buff *skb)
 {
 	struct ethhdr eth;
 
+	// tap_in drops the VLAN tags of the guest, and dev_in drops those of
+	// the main plugin, whether offloaded or in the frame.
+	if (skb->vlan_present || skb->protocol == bpf_htons(ETH_P_8021Q) ||
+	    skb->protocol == bpf_htons(ETH_P_8021AD)) {
+		count(COUNTER_IN_DROP_PROTOCOL);
+		return TC_ACT_SHOT;
+	}
+
 	if (cfg.outer_l2) {
 		count(COUNTER_IN_FORWARD);
 		return bpf_redirect(cfg.tap_ifindex, 0);

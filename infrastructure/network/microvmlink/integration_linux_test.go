@@ -787,10 +787,14 @@ func TestLink_createRollsBack(t *testing.T) {
 	gt.Expect(err).NotTo(g.HaveOccurred(), "a failed create removed a device it did not create")
 	gt.Expect(taken.Type()).To(g.Equal("dummy"))
 
-	// A failure once the pair exists removes the pair.
+	// A failure once the pair exists removes the pair. The name of the tap
+	// is taken by a persistent tap, which a create must not take over.
 	netns := newNetns(t)
 	gt.Expect(inNetns(netns, func() error {
-		return netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: microvmlink.DefaultTapName}})
+		return netlink.LinkAdd(&netlink.Tuntap{
+			LinkAttrs: netlink.LinkAttrs{Name: microvmlink.DefaultTapName},
+			Mode:      netlink.TUNTAP_MODE_TAP, Flags: netlink.TUNTAP_NO_PI,
+		})
 	})).To(g.Succeed())
 
 	spec := guestSpec("nkvm9", "vrf-a", "10.1.0.5")
@@ -806,7 +810,7 @@ func TestLink_createRollsBack(t *testing.T) {
 			return err
 		}
 
-		if device.Type() != "dummy" {
+		if device.Type() != "tuntap" {
 			return fmt.Errorf("%s is a %s", device.Attrs().Name, device.Type())
 		}
 

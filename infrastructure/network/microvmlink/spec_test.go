@@ -112,6 +112,10 @@ func TestChainSpec_validate(t *testing.T) {
 	valid := microvmlink.ChainSpec{Namespace: "/run/netns/pod", Device: "eth0"}
 	g.NewWithT(t).Expect(valid.Validate()).To(g.Succeed())
 
+	empty := valid
+	empty.GuestMAC = net.HardwareAddr{}
+	g.NewWithT(t).Expect(empty.Validate()).To(g.Succeed(), "an empty GuestMAC means a random one")
+
 	tests := map[string]func(*microvmlink.ChainSpec){
 		"no namespace":          func(s *microvmlink.ChainSpec) { s.Namespace = "" },
 		"no device":             func(s *microvmlink.ChainSpec) { s.Device = "" },
@@ -119,6 +123,7 @@ func TestChainSpec_validate(t *testing.T) {
 		"device and tap alike":  func(s *microvmlink.ChainSpec) { s.TapName = "eth0" },
 		"multicast guest MAC":   func(s *microvmlink.ChainSpec) { s.GuestMAC = net.HardwareAddr{1, 0, 0, 0, 0, 1} },
 		"gateway MAC for guest": func(s *microvmlink.ChainSpec) { s.GuestMAC = microvmlink.GatewayMAC },
+		"short guest MAC":       func(s *microvmlink.ChainSpec) { s.GuestMAC = net.HardwareAddr{2, 0, 0} },
 	}
 
 	for name, mutate := range tests {

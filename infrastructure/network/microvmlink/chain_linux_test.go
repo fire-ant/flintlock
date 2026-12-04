@@ -258,7 +258,8 @@ func podAddresses(t *testing.T, netns *os.File) []netip.Prefix {
 
 		for _, addr := range addrs {
 			ip, _ := netip.AddrFromSlice(addr.IP)
-			if ip = ip.Unmap(); !ip.IsLinkLocalUnicast() {
+			// The kernel keeps the IPv6 link-local address of the device.
+			if ip = ip.Unmap(); !(ip.Is6() && ip.IsLinkLocalUnicast()) {
 				bits, _ := addr.Mask.Size()
 				prefixes = append(prefixes, netip.PrefixFrom(ip, bits))
 			}
@@ -339,6 +340,15 @@ func TestChain(t *testing.T) {
 
 			gt.Expect(podAddresses(t, netns)).To(g.BeEmpty(), "the namespace keeps no network of its own")
 
+			gt.Expect(inNetns(netns, func() error {
+				tap, err := netlink.LinkByName(microvmlink.DefaultTapName)
+				if err == nil {
+					g.NewWithT(t).Expect(tap.Attrs().MTU).To(g.Equal(plugin.mtu), "the tap has the MTU of the device")
+				}
+
+				return err
+			})).To(g.Succeed())
+
 			guest := chainedGuest(t, netns, config)
 
 			for i, a := range plugin.addrs {
@@ -403,24 +413,135 @@ func TestChain_options(t *testing.T) {
 	ethernet := mainPlugin{veth, 1500, []podAddress{{"10.3.0.5", "10.3.0.1"}}}
 	routed := mainPlugin{netkitL3, 1500, []podAddress{{"10.2.0.5", "10.2.0.1"}}}
 
-	t.Run("KeepAddresses", func(t *testing.T) {
+	inPod := func(t *testing.T, netns *os.File, fn func(eth0 netlink.Link) error) {
+		t.Helper()
+		g.NewWithT(t).Expect(inNetns(netns, func() error {
+			eth0, err := netlink.LinkByName("eth0")
+			if err != nil {
+				return err
+			}
+
+			return fn(eth0)
+		})).To(g.Succeed())
+	}
+
+	t.Run("a tap that exists already", func(t *testing.T) {
 		gt := g.NewWithT(t)
 		cleanup(t)
 
 		netns := newNetns(t)
 		ethernet.setUp(t, netns)
 
-		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{
-			Namespace: netnsPath(netns), Device: "eth0", KeepAddresses: true,
+		first, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+		t.Cleanup(func() { _ = first.Delete() })
+
+		// A second adapter on the same tap would share it, and its undo
+		// would delete the tap of the first.
+		_, err = microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).To(g.HaveOccurred())
+		gt.Expect(first.Check()).To(g.Succeed(), "the failed chain changed the first adapter")
+	})
+
+	t.Run("a device without addresses", func(t *testing.T) {
+		gt := g.NewWithT(t)
+		cleanup(t)
+
+		netns := newNetns(t)
+		ethernet.setUp(t, netns)
+		inPod(t, netns, func(eth0 netlink.Link) error { return netlink.AddrDel(eth0, hostAddr("10.3.0.5")) })
+
+		_, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).To(g.MatchError(microvmlink.ErrNoAddresses))
+	})
+
+	t.Run("a second Delete leaves a newer adapter alone", func(t *testing.T) {
+		gt := g.NewWithT(t)
+		cleanup(t)
+
+		netns := newNetns(t)
+		ethernet.setUp(t, netns)
+
+		older, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+		gt.Expect(older.Delete()).To(g.Succeed())
+
+		newer, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+		t.Cleanup(func() { _ = newer.Delete() })
+
+		gt.Expect(older.Delete()).To(g.Succeed())
+		gt.Expect(newer.Check()).To(g.Succeed())
+		gt.Expect(podAddresses(t, netns)).To(g.BeEmpty())
+	})
+
+	t.Run("routes of other tables and IPv4 link-local addresses", func(t *testing.T) {
+		gt := g.NewWithT(t)
+		cleanup(t)
+
+		netns := newNetns(t)
+		ethernet.setUp(t, netns)
+
+		egress := netip.MustParsePrefix("169.254.172.5/22")
+		policyRoute := &net.IPNet{IP: net.IPv4(10, 9, 0, 0), Mask: net.CIDRMask(24, 32)}
+		inPod(t, netns, func(eth0 netlink.Link) error {
+			if err := netlink.AddrAdd(eth0, &netlink.Addr{IPNet: &net.IPNet{
+				IP: egress.Addr().AsSlice(), Mask: net.CIDRMask(egress.Bits(), 32),
+			}}); err != nil {
+				return err
+			}
+
+			return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Dst: policyRoute, Table: 100})
 		})
+
+		tableRoutes := func() int {
+			var n int
+			inPod(t, netns, func(eth0 netlink.Link) error {
+				routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4,
+					&netlink.Route{LinkIndex: eth0.Attrs().Index, Table: 100}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_TABLE)
+				n = len(routes)
+
+				return err
+			})
+
+			return n
+		}
+
+		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
 		gt.Expect(err).NotTo(g.HaveOccurred())
 
-		gt.Expect(podAddresses(t, netns)).To(g.ConsistOf(ethernet.prefixes()), "the addresses stay")
-		gt.Expect(adapter.Guest().Addresses).To(g.ConsistOf(ethernet.prefixes()))
+		gt.Expect(adapter.Guest().Addresses).To(g.ContainElement(egress))
+		gt.Expect(podAddresses(t, netns)).To(g.BeEmpty())
 		gt.Expect(adapter.Check()).To(g.Succeed())
 
 		gt.Expect(adapter.Delete()).To(g.Succeed())
-		gt.Expect(podAddresses(t, netns)).To(g.ConsistOf(ethernet.prefixes()))
+		gt.Expect(podAddresses(t, netns)).To(g.ContainElement(egress))
+		gt.Expect(tableRoutes()).To(g.Equal(1), "the route of table 100 is back")
+	})
+
+	t.Run("a wider prefix behind an L3 device", func(t *testing.T) {
+		gt := g.NewWithT(t)
+		cleanup(t)
+
+		netns := newNetns(t)
+		routed.setUp(t, netns)
+
+		wide := netip.MustParsePrefix("10.2.1.5/24")
+		inPod(t, netns, func(eth0 netlink.Link) error {
+			return netlink.AddrAdd(eth0, &netlink.Addr{IPNet: &net.IPNet{
+				IP: wide.Addr().AsSlice(), Mask: net.CIDRMask(wide.Bits(), 32),
+			}})
+		})
+
+		adapter, err := microvmlink.Chain(microvmlink.ChainSpec{Namespace: netnsPath(netns), Device: "eth0"})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+
+		// The guest has no neighbours behind an L3 device: it reaches the
+		// rest of the /24 through the gateway.
+		gt.Expect(adapter.Guest().Addresses).To(g.ContainElement(netip.MustParsePrefix("10.2.1.5/32")))
+
+		gt.Expect(adapter.Delete()).To(g.Succeed())
+		gt.Expect(podAddresses(t, netns)).To(g.ContainElement(wide), "the device gets its prefix back")
 	})
 
 	t.Run("GuestMAC behind an L3 device", func(t *testing.T) {
@@ -556,5 +677,20 @@ func TestChain_checkDetectsChanges(t *testing.T) {
 	})
 	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "a program in front of the adapter")
 	gt.Expect(extra.Close()).To(g.Succeed())
+	gt.Expect(adapter.Check()).To(g.Succeed())
+
+	inPod(func(eth0 netlink.Link) error { return netlink.LinkSetMTU(eth0, 1300) })
+	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "the MTU of the device changed")
+	inPod(func(eth0 netlink.Link) error { return netlink.LinkSetMTU(eth0, 1500) })
+	gt.Expect(adapter.Check()).To(g.Succeed())
+
+	route := &netlink.Route{Dst: &net.IPNet{IP: net.IPv4(10, 9, 0, 0), Mask: net.CIDRMask(24, 32)}, Scope: netlink.SCOPE_LINK}
+	inPod(func(eth0 netlink.Link) error {
+		route.LinkIndex = eth0.Attrs().Index
+
+		return netlink.RouteAdd(route)
+	})
+	gt.Expect(adapter.Check()).To(g.MatchError(microvmlink.ErrCheck), "a route back on the device")
+	inPod(func(netlink.Link) error { return netlink.RouteDel(route) })
 	gt.Expect(adapter.Check()).To(g.Succeed())
 }

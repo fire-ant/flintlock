@@ -110,4 +110,5 @@ var (
 	ErrConflictingRules  = errConflictingRules
 	ErrMetadataAllow     = errMetadataAllow
 	ErrUnsupportedDevice = errUnsupportedDevice
+	ErrNoAddresses       = errNoAddresses
 )
