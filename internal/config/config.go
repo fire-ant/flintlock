@@ -51,6 +51,8 @@ type Config struct {
 	ParentIface string
 	// BridgeName is the name of the Linux bridge to attach tap devices to be default.
 	BridgeName string
+	// RoutedNetworks are the routed networks of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]].
+	RoutedNetworks []string
 	// CtrSnapshotterKernel is the name of the containerd snapshotter to use for kernel images.
 	CtrSnapshotterKernel string
 	// CtrSocketPath is the path to the containerd socket.

@@ -37,6 +37,22 @@ func TestParseNetwork(t *testing.T) {
 	}
 }
 
+func TestParseNetworks(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	networks, err := routed.ParseNetworks([]string{"a=vrf-a", "b=vrf-b,mtu=1450"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(networks).To(g.HaveLen(2))
+	g.Expect(networks[1].RouteMTU).To(g.Equal(1450))
+
+	networks, err = routed.ParseNetworks(nil)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(networks).To(g.BeEmpty())
+
+	_, err = routed.ParseNetworks([]string{"a=vrf-a", "a=vrf-b"})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("network a is given twice")))
+}
+
 func TestParseNetworkRejects(t *testing.T) {
 	for _, value := range []string{
 		"", "infra", "=vrf", "infra=", "infra=vrf,mtu=abc", "infra=vrf,mtu=10", "infra=vrf,size=3",

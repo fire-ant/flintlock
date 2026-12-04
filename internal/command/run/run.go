@@ -28,6 +28,7 @@ import (
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/overlay"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/probe"
 	cmdflags "github.com/liquidmetal-dev/flintlock/internal/command/flags"
@@ -57,6 +58,10 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 
 			if cfg.ParentIface == "" && cfg.BridgeName == "" {
 				return errors.New("you must supply at least one of parent interface, bridge name")
+			}
+
+			if _, err := routed.ParseNetworks(cfg.RoutedNetworks); err != nil {
+				return fmt.Errorf("validating routed networks: %w", err)
 			}
 
 			if err := config.ValidateSocketDir(cfg.SocketDir); err != nil {

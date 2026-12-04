@@ -92,7 +92,7 @@ func (p *microvmCreateOrUpdatePlan) Create(ctx context.Context) ([]planner.Proce
 	}
 
 	// Network interfaces
-	if err := p.addNetworkSteps(ctx, p.vm, ports.NetworkService); err != nil {
+	if err := p.addNetworkSteps(ctx, p.vm, ports, provider); err != nil {
 		return nil, fmt.Errorf("adding network steps: %w", err)
 	}
 
@@ -237,8 +237,13 @@ func (p *microvmCreateOrUpdatePlan) addRootVolumeStep(ctx context.Context,
 
 func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 	vm *models.MicroVM,
-	networkSvc ports.NetworkService,
+	svcs *ports.Collection,
+	provider ports.MicroVMService,
 ) error {
+	if err := checkRouted(vm, svcs, provider); err != nil {
+		return err
+	}
+
 	for i := range vm.Spec.NetworkInterfaces {
 		iface := vm.Spec.NetworkInterfaces[i]
 
@@ -248,7 +253,15 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 			vm.Status.NetworkInterfaces[iface.GuestDeviceName] = status
 		}
 
-		if err := p.addStep(ctx, network.NewNetworkInterface(&vm.ID, &iface, status, networkSvc)); err != nil {
+		if _, routed := iface.RoutedNetwork(); routed {
+			if err := p.addStep(ctx, network.NewRoutedAttach(&vm.ID, &iface, status, svcs.RoutedNetworkService)); err != nil {
+				return fmt.Errorf("adding routed attach step: %w", err)
+			}
+
+			continue
+		}
+
+		if err := p.addStep(ctx, network.NewNetworkInterface(&vm.ID, &iface, status, svcs.NetworkService)); err != nil {
 			return fmt.Errorf("adding create network interface step: %w", err)
 		}
 	}
@@ -268,4 +281,27 @@ func (p *microvmCreateOrUpdatePlan) ensureStatus() {
 	// If we are going through the create/update steps, then switch to pending first.
 	// When all is done and successful it will be put to created.
 	p.vm.Status.State = models.PendingState
+}
+
+// checkRouted fails a microvm with routed interfaces before anything is attached, unless
+// flintlockd has routed networks and the provider can boot on them.
+func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
+	for i := range vm.Spec.NetworkInterfaces {
+		network, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork()
+		if !routed {
+			continue
+		}
+
+		if svcs.RoutedNetworkService == nil {
+			return fmt.Errorf("interface %s on routed network %s: %w",
+				vm.Spec.NetworkInterfaces[i].GuestDeviceName, network, errRoutedServiceMissing)
+		}
+
+		if !provider.Capabilities().Has(models.RoutedNetworkCapability) {
+			return fmt.Errorf("interface %s on routed network %s: %w",
+				vm.Spec.NetworkInterfaces[i].GuestDeviceName, network, errRoutedUnsupported)
+		}
+	}
+
+	return nil
 }

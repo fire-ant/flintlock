@@ -12,10 +12,12 @@ type Collection struct {
 	EventService      EventService
 	IdentifierService IDService
 	NetworkService    NetworkService
-	ImageService      ImageService
-	DiskService       DiskService
-	FileSystem        afero.Fs
-	Clock             func() time.Time
-	VirtioFSService   VirtioFSService
-	VolumeService     VolumeService
+	// RoutedNetworkService is nil when flintlockd has no routed networks.
+	RoutedNetworkService RoutedNetworkService
+	ImageService         ImageService
+	DiskService          DiskService
+	FileSystem           afero.Fs
+	Clock                func() time.Time
+	VirtioFSService      VirtioFSService
+	VolumeService        VolumeService
 }

@@ -81,7 +81,7 @@ func (p *microvmDeletePlan) Create(ctx context.Context) ([]planner.Procedure, er
 	}
 
 	// Network interfaces
-	if err := p.addNetworkSteps(ctx, p.vm, ports.NetworkService); err != nil {
+	if err := p.addNetworkSteps(ctx, p.vm, ports); err != nil {
 		return nil, fmt.Errorf("adding network steps: %w", err)
 	}
 
@@ -165,13 +165,21 @@ func (p *microvmDeletePlan) addVolumeReleaseStep(ctx context.Context,
 func (p *microvmDeletePlan) addNetworkSteps(
 	ctx context.Context,
 	vm *models.MicroVM,
-	networkSvc ports.NetworkService,
+	svcs *ports.Collection,
 ) error {
 	for i := range vm.Spec.NetworkInterfaces {
 		iface := vm.Spec.NetworkInterfaces[i]
 		ifaceStats := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
 
-		step := network.DeleteNetworkInterface(&vm.ID, ifaceStats, networkSvc)
+		step := network.DeleteNetworkInterface(&vm.ID, ifaceStats, svcs.NetworkService)
+
+		if _, routed := iface.RoutedNetwork(); routed {
+			if svcs.RoutedNetworkService == nil {
+				return errRoutedServiceMissing
+			}
+
+			step = network.NewRoutedDetach(&vm.ID, ifaceStats, svcs.RoutedNetworkService)
+		}
 
 		if err := p.addStep(ctx, step); err != nil {
 			return fmt.Errorf("adding delete network interface step: %w", err)

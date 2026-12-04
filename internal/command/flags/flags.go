@@ -15,6 +15,7 @@ const (
 	httpEndpointFlag          = "http-endpoint"
 	parentIfaceFlag           = "parent-iface"
 	bridgeNameFlag            = "bridge-name"
+	routedNetworkFlag         = "routed-network"
 	disableReconcileFlag      = "disable-reconcile"
 	disableAPIFlag            = "disable-api"
 	firecrackerBinFlag        = "firecracker-bin"
@@ -134,6 +135,13 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 		bridgeNameFlag,
 		"",
 		"The name of the Linux bridge to attach tap devices to by default")
+
+	cmd.Flags().StringArrayVar(
+		&cfg.RoutedNetworks,
+		routedNetworkFlag,
+		nil,
+		"A routed network of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]; repeat it for more. "+
+			"A tap interface whose bridge name is network:NAME attaches to it (experimental, needs Linux 6.8)")
 
 	return nil
 }

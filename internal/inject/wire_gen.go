@@ -15,6 +15,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/ulid"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/virtiofs"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/overlay"
@@ -46,6 +47,10 @@ func InitializePorts(cfg *config.Config, volumeCaps microvm.VolumeCapabilities) 
 		return nil, err
 	}
 	idService := ulid.New()
+	portsRoutedNetworkService, err := routedNetworkService(cfg)
+	if err != nil {
+		return nil, err
+	}
 	imageService, err := containerd.NewImageService(containerdConfig)
 	if err != nil {
 		return nil, err
@@ -61,7 +66,7 @@ func InitializePorts(cfg *config.Config, volumeCaps microvm.VolumeCapabilities) 
 	if err != nil {
 		return nil, err
 	}
-	collection := appPorts(microVMRepository, v, eventService, idService, networkService, imageService, fs, diskService, virtioFSService, portsVolumeService)
+	collection := appPorts(microVMRepository, v, eventService, idService, networkService, portsRoutedNetworkService, imageService, fs, diskService, virtioFSService, portsVolumeService)
 	return collection, nil
 }
 
@@ -128,6 +133,20 @@ func networkConfig(cfg *config.Config) *network.Config {
 	}
 }
 
+// routedNetworkService is the service of the routed networks of cfg, or nil if it has none.
+func routedNetworkService(cfg *config.Config) (ports.RoutedNetworkService, error) {
+	networks, err := routed.ParseNetworks(cfg.RoutedNetworks)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(networks) == 0 {
+		return nil, nil
+	}
+
+	return routed.New(&routed.Config{Networks: networks}), nil
+}
+
 func overlayConfig(cfg *config.Config) overlay.Config {
 	return overlay.Config{
 		StateRoot:       cfg.StateRootDir,
@@ -151,19 +170,20 @@ func appConfig(cfg *config.Config) *application.Config {
 	}
 }
 
-func appPorts(repo ports.MicroVMRepository, providers map[string]ports.MicroVMService, es ports.EventService, is ports.IDService, ns ports.NetworkService, ims ports.ImageService, fs afero.Fs, ds ports.DiskService, vfs ports.VirtioFSService, vs ports.VolumeService) *ports.Collection {
+func appPorts(repo ports.MicroVMRepository, providers map[string]ports.MicroVMService, es ports.EventService, is ports.IDService, ns ports.NetworkService, rns ports.RoutedNetworkService, ims ports.ImageService, fs afero.Fs, ds ports.DiskService, vfs ports.VirtioFSService, vs ports.VolumeService) *ports.Collection {
 	return &ports.Collection{
-		Repo:              repo,
-		MicrovmProviders:  providers,
-		EventService:      es,
-		IdentifierService: is,
-		NetworkService:    ns,
-		ImageService:      ims,
-		FileSystem:        fs,
-		Clock:             time.Now,
-		DiskService:       ds,
-		VirtioFSService:   vfs,
-		VolumeService:     vs,
+		Repo:                 repo,
+		MicrovmProviders:     providers,
+		EventService:         es,
+		IdentifierService:    is,
+		NetworkService:       ns,
+		RoutedNetworkService: rns,
+		ImageService:         ims,
+		FileSystem:           fs,
+		Clock:                time.Now,
+		DiskService:          ds,
+		VirtioFSService:      vfs,
+		VolumeService:        vs,
 	}
 }
 

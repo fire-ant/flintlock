@@ -77,6 +77,28 @@ func ParseNetwork(value string) (Network, error) {
 	return network, nil
 }
 
+// ParseNetworks parses routed networks with ParseNetwork. Names must be unique.
+func ParseNetworks(values []string) ([]Network, error) {
+	networks := make([]Network, 0, len(values))
+	seen := map[string]bool{}
+
+	for _, value := range values {
+		network, err := ParseNetwork(value)
+		if err != nil {
+			return nil, err
+		}
+
+		if seen[network.Name] {
+			return nil, fmt.Errorf("%w %q: network %s is given twice", errInvalidNetwork, value, network.Name)
+		}
+
+		seen[network.Name] = true
+		networks = append(networks, network)
+	}
+
+	return networks, nil
+}
+
 func parseMark(value string) (chaindrive.Mark, error) {
 	mark := chaindrive.Mark{Mask: DefaultMarkMask}
 
