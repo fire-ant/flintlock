@@ -1,0 +1,21 @@
+# Each tenant talks only to itself. Cilium enforces this by the identity of
+# the pods, which includes their namespace, also for the guest behind vm-a.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: tenant-isolation, namespace: tenant-a}
+spec:
+  endpointSelector: {}
+  ingress:
+  - fromEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": tenant-a}}]
+  egress:
+  - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": tenant-a}}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: tenant-isolation, namespace: tenant-b}
+spec:
+  endpointSelector: {}
+  ingress:
+  - fromEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": tenant-b}}]
+  egress:
+  - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": tenant-b}}]

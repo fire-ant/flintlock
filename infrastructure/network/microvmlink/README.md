@@ -466,6 +466,148 @@ What it means and what is open:
   with Geneve or WireGuard, other main plugins, a CNI `CHECK` of the main
   plugin after its addresses moved, and a real VMM.
 
+## Kubernetes clusters on flintlock hosts
+
+Cluster API with CAPMVM makes the nodes of a tenant's cluster as microVMs
+on flintlock hosts. Two kinds of cluster can be involved, and they are easy
+to confuse:
+
+- the **tenant cluster**, whose nodes are the microVMs. Its CNI, for
+  example Cilium, runs inside the guests;
+- in chained mode, a **hosting cluster**, whose nodes are the flintlock
+  hosts. Its CNI makes the device of each microVM, and each microVM is a
+  Pod of it.
+
+### Routed links (no hosting cluster)
+
+```mermaid
+flowchart TB
+    capi["Management cluster:<br/>Cluster API and CAPMVM"]
+    subgraph h1["flintlock host 1"]
+        f1["flintlockd"]
+        subgraph a1["VRF tenant-a"]
+            cpa["microVM cp-1 of cluster A<br/>runs the CNI of cluster A"]
+        end
+        subgraph b1["VRF tenant-b"]
+            cpb["microVM cp-1 of cluster B"]
+        end
+        r1["routing agent: BGP"]
+    end
+    subgraph h2["flintlock host 2"]
+        f2["flintlockd"]
+        subgraph a2["VRF tenant-a"]
+            wa["microVM worker-1 of cluster A"]
+        end
+        r2["routing agent: BGP"]
+    end
+    fabric[("routed fabric: BGP, EVPN,<br/>a VNI for each tenant")]
+    bm["bare-metal worker of cluster A"]
+    capi -- "flintlock API" --> f1
+    capi -- "flintlock API" --> f2
+    a1 --- r1
+    b1 --- r1
+    a2 --- r2
+    r1 --- fabric
+    r2 --- fabric
+    fabric --- bm
+```
+
+flintlock wires each microVM into the VRF of its tenant with host routes,
+and the fabric carries the VRFs between hosts and to bare-metal machines.
+The endpoint of a control plane is a VIP that moves by route (kube-vip in
+BGP mode), and the pod network of a node is a routed prefix of its
+microVM.
+
+### Chained mode on a hosting cluster
+
+```mermaid
+flowchart TB
+    capi["Management cluster:<br/>Cluster API and CAPMVM"]
+    subgraph hosting["Hosting cluster: Cilium, netkit"]
+        subgraph n1["flintlock host 1"]
+            p1["Pod tenant-a/cp-1<br/>device by Cilium, adapter by flintlock"]
+            vm1["microVM cp-1 of cluster A<br/>runs the CNI of cluster A"]
+            p2["Pod tenant-b/cp-1"]
+            vm2["microVM cp-1 of cluster B"]
+        end
+        subgraph n2["flintlock host 2"]
+            p3["Pod tenant-a/worker-1"]
+            vm3["microVM worker-1 of cluster A"]
+        end
+        api["Service tenant-a/api:<br/>endpoint of the control plane of cluster A"]
+        overlay(["Cilium: VXLAN overlay, services,<br/>policy by identity, Hubble"])
+    end
+    capi -- "flintlock API, and the Pods" --> hosting
+    p1 --- vm1
+    p2 --- vm2
+    p3 --- vm3
+    p1 <--> overlay
+    p2 <--> overlay
+    p3 <--> overlay
+    api -.-> p1
+```
+
+What it makes easier:
+
+- **Wiring.** The hosting cluster's Cilium gives each microVM an address,
+  routes it between hosts over its overlay, and needs no VRFs, routing
+  agents or fabric configuration on the hosts.
+- **Endpoints.** The endpoint of a tenant's control plane can be a Service
+  of the hosting cluster in front of the control-plane microVMs, instead of
+  a VIP that moves by route.
+- **Policy and visibility.** Policies select microVMs by the labels and
+  namespace of their Pods, and Hubble shows their flows by name.
+
+What it costs:
+
+- **The hosting cluster.** Every flintlock host is a node of it, and
+  something must create a Pod for each microVM and bind the life of the
+  microVM to it, as KubeVirt does with its launcher pods. Neither flintlock
+  nor CAPMVM does that today.
+- **Nesting.** The tenant cluster's CNI runs inside the guests over the
+  hosting cluster's overlay, so its MTU shrinks again. Cilium's source
+  check passes only the address of the microVM, so the tenant's pod
+  traffic must be encapsulated or masqueraded inside the guest; routed
+  prefixes, as in routed links, are not available.
+
+### Does Cilium give tenancy in chained mode?
+
+Partly. Cilium separates tenants by identity: a namespace for each tenant,
+policies that keep each to itself, source checks, and Hubble by tenant. The
+demo in `hack/demo/chained-cilium` shows a guest of one tenant denied by
+the policies of the other. It does not separate their address spaces:
+there is one pod network for the whole hosting cluster, so tenants cannot
+use the same addresses, and there are no VRFs to carry to a fabric. The
+tenant mark of flintlock is not available either, because Cilium uses the
+mark for its own identity.
+
+| | Routed links | Chained, hosting cluster |
+| --- | --- | --- |
+| Hosts | flintlock and a routing agent | nodes of a Kubernetes cluster with Cilium |
+| Identity of a microVM | its VRF and the tenant mark | the labels and namespace of its Pod |
+| Address space of a tenant | its own VRF; may overlap other tenants | one shared pod network; no overlap |
+| Between hosts | routes on the fabric (BGP, EVPN) | Cilium's overlay |
+| Policy | the eBPF policy of flintlock | Cilium policies |
+| Endpoint of a control plane | a VIP routed to its holder | a Service of the hosting cluster |
+| Pod network of the tenant | routed prefixes of the microVMs | encapsulated or masqueraded in the guest |
+| Visibility | counters and host tools | Hubble |
+| State | spike, tested in this package | adapter in this package; one run with Cilium 1.20.5 |
+
+### Cilium without Kubernetes
+
+Cilium can run without Kubernetes: Netreap, from Cosmonic, ran it under
+Nomad, with its state in a key-value store, and a controller that labelled
+endpoints and distributed policies. With flintlock, a controller in that
+role would label each microVM's endpoint by tenant and cluster through the
+API of the Cilium agent, and the hosts would need no hosting cluster.
+
+This is not tested here, and it has moved since Netreap: Netreap targets
+Cilium 1.13 with Consul, and Cilium 1.20 has neither Consul nor host-scope
+IPAM. An agent of 1.20 still has `--enable-k8s=false` and an etcd key-value
+store, and its `delegated-plugin` IPAM would leave addresses to a CNI IPAM
+plugin in the chain. Whether Cilium supports that combination well enough
+is the open question for a spike.
+
 ## Lifecycle of a link
 
 ```mermaid

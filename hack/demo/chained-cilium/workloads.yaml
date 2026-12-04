@@ -1,0 +1,49 @@
+# Two tenants. In tenant-a, the pod vm-a stands for a microVM: the demo
+# chains the adapter to its eth0 and puts a guest behind the tap. peer-a
+# and peer-b are echo servers on the other worker, one in each tenant.
+apiVersion: v1
+kind: Namespace
+metadata: {name: tenant-a}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: tenant-b}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: vm-a, namespace: tenant-a, labels: {app: vm-a}}
+spec:
+  nodeName: chained-demo-worker
+  containers:
+  - {name: sandbox, image: "busybox:1.37", command: ["sleep", "infinity"]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: peer-a, namespace: tenant-a, labels: {app: peer}}
+spec:
+  nodeName: chained-demo-worker2
+  containers:
+  - name: echo
+    image: "busybox:1.37"
+    command: ["/demo/bin/chaindrive", "echo", ":7"]
+    volumeMounts: [{name: demo, mountPath: /demo/bin}]
+  volumes: [{name: demo, hostPath: {path: /demo/bin}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: peer, namespace: tenant-a}
+spec:
+  selector: {app: peer}
+  ports: [{port: 7, targetPort: 7}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: peer-b, namespace: tenant-b, labels: {app: peer}}
+spec:
+  nodeName: chained-demo-worker2
+  containers:
+  - name: echo
+    image: "busybox:1.37"
+    command: ["/demo/bin/chaindrive", "echo", ":7"]
+    volumeMounts: [{name: demo, mountPath: /demo/bin}]
+  volumes: [{name: demo, hostPath: {path: /demo/bin}}]
