@@ -1,0 +1,415 @@
+# microvmlink: the network link of a microVM
+
+This package is a spike of the design in ADRs 1433, 1434, 1436, 1437, 1438
+and 1439 (draft PR #1435). It builds the link of one microVM in a **routed
+segment**: an L3 netkit pair, eBPF programs for the adapter and the policy,
+and host routes in the VRF of the tenant. This page explains the pieces, the
+use cases they serve, and how a routed segment compares with a bridged one.
+
+What the spike covers and what it does not:
+
+| Area | ADR | In this spike |
+| ---- | --- | ------------- |
+| eBPF policy on netkit, one program per direction | 1433, 1439 | yes |
+| netkit pair with drop as the default policy | 1434 | yes, in L3 mode |
+| Routed segment: adapter on the tap, host routes, VIPs as routes, tenant mark | 1437 | yes |
+| Static, shared and routed sources | 1436, 1438 | yes |
+| Egress modes and stateful replies | 1433 | yes |
+| Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
+| Pinning in bpffs and adoption after a restart | 1439 | no (milestone two) |
+| API fields, CAPMVM and `fl` | 1436 | no |
+| A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | no (milestone two); the tests use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
+
+## Kernels and the link device
+
+```mermaid
+flowchart TD
+    start(["flintlockd creates a microVM"]) --> kernel{"Host kernel 6.8 or later?"}
+    kernel -- yes --> netkit["netkit pair<br/>default policy: drop"]
+    kernel -- no --> veth["veth pair"]
+    netkit --> policy{"Does the microVM ask for a policy?"}
+    policy -- yes --> attach["Attach the peer and primary programs<br/>(this package)"]
+    policy -- no --> plain["Plain link"]
+    veth --> asks{"Does the microVM ask for a policy?"}
+    asks -- yes --> fail(["Create fails: the policy is not available"])
+    asks -- no --> plain
+```
+
+Cloud Hypervisor needs a 6.8 host, so every Cloud Hypervisor host gets netkit
+and the policy. Firecracker validates 5.10, 6.1 and 6.18 hosts; only 6.18
+hosts get netkit and the policy. There is no fallback to nftables or tc
+(ADR 1433).
+
+## One link
+
+Each microVM has its own network namespace (ADR 0205, #206). The namespace
+holds the tap of the VMM and the peer of the netkit pair, and has no IP
+configuration. The primary of the pair is on the host, in the VRF of the
+tenant. Every microVM has its own instance of the programs and maps, with
+its configuration frozen in read-only data when the instance is loaded.
+
+```mermaid
+flowchart LR
+    subgraph guest["Guest"]
+        eth0["eth0 (virtio-net)<br/>10.1.0.5/32<br/>default via 169.254.1.1 on-link"]
+    end
+
+    subgraph vmns["Network namespace of the microVM (no addresses)"]
+        vmm["VMM<br/>(Firecracker or Cloud Hypervisor)"]
+        tap["tap0<br/>tcx ingress: tap_in"]
+        peer["nk0<br/>netkit peer"]
+    end
+
+    subgraph host["Host namespace"]
+        primary["nkvm1<br/>netkit primary, L3 mode<br/>peer program: guest_out<br/>primary program: guest_in"]
+        vrf["VRF of the tenant<br/>10.1.0.5/32 dev nkvm1 proto 241"]
+        maps[("maps of this microVM<br/>sources, rules, flows, counters")]
+    end
+
+    eth0 <--> vmm
+    vmm <--> tap
+    tap -- "tap_in redirects IP frames" --> peer
+    peer -- "netkit: guest_out runs" --> primary
+    primary -- "guest_in redirects to the tap" --> tap
+    primary --- vrf
+    primary -.- maps
+```
+
+netkit sets the device of a packet to the other end of the pair before its
+programs run. A `primary` program therefore sees the peer, and its redirect
+to the tap resolves in the namespace of the microVM: no program runs inside
+that namespace on the way in, and only the host can see or change the
+programs of the pair.
+
+### The three programs
+
+| Program | Hook | Job |
+| ------- | ---- | --- |
+| `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1, fe80::1, MAC 02:00:00:00:00:01), drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
+| `guest_out` | netkit `peer` | The policy for what the guest sends: allowed sources, egress rules, stateful replies, and the tenant mark. It ends every packet with pass or drop. |
+| `guest_in` | netkit `primary` | Records the connections that peers open to the guest, writes the MACs of the guest and the gateway, and redirects to the tap. |
+
+The default policy of a netkit pair applies only while no program is
+attached. A chain whose last program returns "next" lets a packet pass, so
+the policy is one program for each direction, not a chain (ADR 1439).
+
+### What the guest sends
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as Guest eth0
+    participant T as tap0 (tap_in)
+    participant P as netkit peer (guest_out)
+    participant H as Host stack, VRF of the tenant
+    participant F as Fabric or peer
+
+    G->>T: ARP who-has 169.254.1.1
+    T-->>G: ARP reply from 02:00:00:00:00:01 (bounced to the tap)
+    G->>T: IP frame to 02:00:00:00:00:01
+    T->>P: dst MAC set to zero, redirect to nk0
+    Note over P: netkit scrubs the mark when crossing namespaces,<br/>then guest_out checks the packet
+    alt allowed
+        P->>H: pass, skb->mark = tenant mark
+        H->>F: routed by the VRF (or by a rule on the mark)
+    else source, destination or protocol not allowed
+        P--xP: drop, with a counter for the reason
+    end
+```
+
+### What the host sends to the guest
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant F as Fabric or peer
+    participant H as Host stack, VRF of the tenant
+    participant N as netkit primary (guest_in)
+    participant T as tap0
+    participant G as Guest eth0
+
+    F->>H: packet to 10.1.0.5
+    H->>N: route 10.1.0.5/32 dev nkvm1
+    Note over N: a TCP SYN, a UDP datagram or an echo request<br/>records a flow for replies
+    N->>T: write guest and gateway MACs, redirect to the tap
+    T->>G: frame from 02:00:00:00:00:01
+```
+
+## The policy for what the guest sends
+
+```mermaid
+flowchart TD
+    pkt(["Packet from the guest"]) --> ip{"IPv4 or IPv6,<br/>well formed?"}
+    ip -- no --> dropp["drop: protocol or malformed"]
+    ip -- yes --> src{"Source in sources?<br/>(addresses, shared addresses, routed prefixes)"}
+    src -- no --> drops["drop: source"]
+    src -- yes --> sr{"IPv4 options, or an IPv6 routing<br/>header with segments left?"}
+    sr -- yes --> dropp
+    sr -- no --> icmp{"ICMP error that quotes a TCP, UDP<br/>or echo packet from its destination?"}
+    icmp -- yes --> quoted["Check it as the answer to the quoted packet:<br/>its destination must be a source of the guest"]
+    quoted -- "not a source" --> drops
+    quoted -- ok --> rule
+    icmp -- no --> rule{"Rule for the destination<br/>(most specific prefix)"}
+    rule -- none --> dropd["drop: denied"]
+    rule -- block --> dropb["drop: blocked (also for replies)"]
+    rule -- "allow, all traffic" --> pass["pass, set the tenant mark"]
+    rule -- "allow, port ranges" --> port{"Port in a range?"}
+    port -- yes --> pass
+    port -- no --> reply
+    rule -- deny --> reply{"Reply to a flow that a peer opened,<br/>not yet expired?"}
+    reply -- yes --> pass
+    reply -- no --> dropd
+```
+
+The guest cannot open a flow itself: only `guest_in` records flows, from what
+the host routes to the guest. Flows expire after 3600 s for TCP, 120 s for
+UDP and 30 s for echo.
+
+### Egress modes
+
+The modes are those of #1329 (`none`, `egress`, `egress-allow-list`). A
+policy compiles to longest-prefix rules in the `rules` trie of the microVM.
+
+| Mode | Rules of the mode | User rules |
+| ---- | ----------------- | ---------- |
+| no policy | allow `0.0.0.0/0` and `::/0`; block the metadata services | none |
+| `EgressNone` | block `0.0.0.0/0` and `::/0` | none |
+| `EgressInternet` (`egress`) | allow `0.0.0.0/0` and `::/0`; deny the IANA ranges that are not globally reachable; block the metadata services | allows (exceptions) and denies |
+| `EgressAllowList` (`egress-allow-list`) | deny `0.0.0.0/0` and `::/0`; block the metadata services | allows and denies |
+
+- A **deny** drops, but passes replies to flows that a peer opened. A
+  **block** drops always, also replies. A user deny is a block.
+- An allow with port ranges passes those ranges, and inherits the ranges of
+  the allows that cover it, back to the nearest deny, block, or allow that
+  replaced a rule of the mode.
+- An allow that covers a metadata service does not open it. Only an allow of
+  its exact prefix with port ranges does, for example `168.63.129.16/32`
+  udp/53 for the DNS of an Azure host.
+
+### Changing the policy while the microVM runs
+
+An update never passes, even briefly, what both the old and the new policy
+drop. The changes are ordered so that every intermediate state of the trie
+is at most as permissive as one of the two:
+
+```mermaid
+flowchart LR
+    old(["Rules of the old policy"]) --> writes["1. Write new and changed rules:<br/>blocks, then denies, then allows,<br/>most specific prefix first"]
+    writes --> removals["2. Remove the old rules that are gone:<br/>least specific prefix first"]
+    removals --> new(["Rules of the new policy"])
+    writes -. "a write fails" .-> rollback["Roll back from the state reached<br/>(same ordering)"]
+    removals -. "a removal fails" .-> rollback
+    rollback --> oldagain(["Old policy, and an error"])
+    rollback -. "the rollback fails too" .-> dirty(["Check fails until an update succeeds"])
+```
+
+## Tenancy on one host
+
+A tenant is an address space: a VRF on each host, carried between hosts by
+the fabric. flintlock attaches the primary of each microVM to the VRF of its
+segment and adds its host routes there. The VRFs, the routing agent and the
+fabric are outside flintlock (ADR 1436).
+
+```mermaid
+flowchart TB
+    subgraph host["Host"]
+        subgraph a["VRF tenant-a (table 10)"]
+            a1["nkvm1<br/>10.1.0.5"]
+            a2["nkvm2<br/>10.1.0.6"]
+        end
+        subgraph b["VRF tenant-b (table 20)"]
+            b1["nkvm3<br/>10.1.0.5 (the same address)"]
+        end
+        agent["Routing agent (outside flintlock)<br/>announces the routes of proto 241,<br/>learns VIPs and pod prefixes over BGP"]
+        uplink["Uplink to the fabric"]
+    end
+    fabric[("Routed fabric<br/>for example BGP with EVPN,<br/>one VNI per tenant")]
+    bm["Bare-metal nodes of tenant-a"]
+
+    a1 --- agent
+    a2 --- agent
+    b1 --- agent
+    agent --- uplink
+    uplink --- fabric
+    fabric --- bm
+```
+
+What separates the tenants on one host:
+
+| Layer | Mechanism |
+| ----- | --------- |
+| Address space | The VRF of the segment. Two tenants can use the same addresses; uniqueness is checked within a VRF only. |
+| Sources | Each microVM sends only from its own addresses, its shared addresses and its routed prefixes. |
+| Destinations | The egress policy of each microVM. |
+| Identity on the host | The tenant mark, set on every packet that passes, in bits of `skb->mark` that flintlock owns. netkit clears the mark when a packet leaves the namespace of the microVM, so the guest side cannot forge it. Routing rules, conntrack, tc and a program on the uplink can match it. |
+| Blast radius | Each microVM has its own program instance and maps, so a fault in the state of one microVM does not reach another. |
+
+## Use cases
+
+### Agent sandbox
+
+A sandbox has one address and no peers that open connections to it, or only
+the host. `EgressNone` cuts it off. `EgressAllowList` lets it reach a model
+API or a package mirror and nothing else, not the host network, other
+sandboxes or the metadata services.
+
+```mermaid
+flowchart LR
+    sb["Sandbox microVM<br/>EgressAllowList:<br/>203.0.113.10/32 tcp/443"] --> out["guest_out"]
+    out -- "tcp/443 to 203.0.113.10" --> api["Model API"]
+    out -. "drop: denied" .-> lan["Host network, other sandboxes"]
+    out -. "drop: blocked" .-> md["169.254.169.254"]
+```
+
+### Kubernetes control plane of a tenant
+
+Control-plane nodes are microVMs; workers can be microVMs or bare-metal
+machines on the fabric of the tenant. The endpoint of the API server is a
+shared address of the group, and each node can have a routed prefix for its
+pods.
+
+```mermaid
+flowchart LR
+    subgraph hostA["Host A, VRF tenant-a"]
+        cp1["cp-1<br/>10.1.0.5<br/>shared 10.1.0.100<br/>routed 10.244.1.0/24"]
+    end
+    subgraph hostB["Host B, VRF tenant-a"]
+        cp2["cp-2<br/>10.1.0.6<br/>shared 10.1.0.100<br/>routed 10.244.2.0/24"]
+    end
+    fabric[("Fabric of tenant-a")]
+    w["Bare-metal worker"]
+
+    cp1 -- "BGP via the routing agent:<br/>10.1.0.100/32 (kube-vip)" --> fabric
+    cp2 -- "BGP via the routing agent:<br/>10.1.0.100/32" --> fabric
+    w -- "API server at 10.1.0.100" --> fabric
+```
+
+- **The virtual IP is a route.** Both nodes may send from `10.1.0.100`. The
+  route of the VIP points at the active node, or has both as next hops, and
+  moves when the agent or the layer above flintlock changes it. kube-vip in
+  ARP mode does not work in a routed segment; kube-vip in BGP mode does.
+- **The source check is a list, not a lookup in the routing table.** A
+  strict reverse-path check would drop the node that the VIP route does not
+  point at.
+- **Mixed clusters.** A bare-metal node reaches the control plane through
+  the fabric of the tenant. Its egress allow list must include the node
+  networks, because `egress` mode denies private ranges.
+
+The VIP moving between two microVMs:
+
+```mermaid
+sequenceDiagram
+    participant A as Routing agent or layer above flintlock
+    participant R as VRF tenant-a
+    participant C as Client
+    participant V1 as cp-1 (nkvm1)
+    participant V2 as cp-2 (nkvm2)
+
+    A->>R: 10.1.0.100/32 dev nkvm1
+    C->>R: connect 10.1.0.100:6443
+    R->>V1: delivered to cp-1, which answers from 10.1.0.100
+    A->>R: replace with 10.1.0.100/32 dev nkvm2
+    C->>R: connect 10.1.0.100:6443
+    R->>V2: delivered to cp-2, which answers from 10.1.0.100
+```
+
+### Guest that routes a prefix
+
+A node with a pod network, or a microVM that acts as a gateway, has a routed
+prefix. The prefix is a host route to its primary and an allowed source, so
+its pods can send through it, and it can answer with ICMP errors such as
+"packet too big" for connections of its pods.
+
+## Routed and bridged segments
+
+ADR 1437 makes a segment either routed (L3) or bridged (L2). This spike
+builds routed links. A bridged segment keeps ADR 1434: the netkit pair is in
+L2 mode, the tap and the peer are joined with tc redirects, the primary
+joins a bridge, and the guard checks MACs, ARP and neighbour discovery and
+can learn addresses (ADR 1438).
+
+```mermaid
+flowchart TB
+    subgraph routed["Routed: this spike"]
+        direction LR
+        rg1["guest 1"] --> rt1["tap + adapter"] --> rp1["netkit L3"] --> rv["VRF<br/>/32 and /128 host routes"]
+        rg2["guest 2"] --> rt2["tap + adapter"] --> rp2["netkit L3"] --> rv
+        rv --> rf["routed fabric"]
+    end
+    subgraph bridged["Bridged: ADR 1434"]
+        direction LR
+        bg1["guest 1"] --> bt1["tap + tc redirect"] --> bp1["netkit L2<br/>guard"] --> br["bridge<br/>one broadcast domain"]
+        bg2["guest 2"] --> bt2["tap + tc redirect"] --> bp2["netkit L2<br/>guard"] --> br
+        br --> bf["VLAN or VNI"]
+    end
+```
+
+| | Routed (L3) | Bridged (L2) |
+| --- | --- | --- |
+| Neighbours of a guest | The host only | Every guest on the bridge |
+| Broadcast, multicast, ARP and ND between guests | Dropped by the adapter | Carried; the guard must police MACs, ARP, ND, MLD, DHCP and VLAN tags |
+| Guest addresses | Static, set by the caller; each is a host route | Static, or learned in single-tenant segments (ADR 1438) |
+| Virtual IPs | Routes, moved by BGP or by the layer above flintlock | Gratuitous ARP within one L2 domain |
+| Across racks | Yes, the fabric carries the routes | Only as far as the L2 domain reaches |
+| Bare-metal nodes in the same cluster | On the routed fabric | On the same VLAN or VNI |
+| DHCP and SLAAC in the guest | No: static address, on-link default route | Possible |
+| Size of the guard | Source list and egress rules | Plus MAC, ARP, ND, DHCP and learning |
+
+## Lifecycle of a link
+
+```mermaid
+stateDiagram-v2
+    [*] --> Creating
+    state Creating {
+        direction LR
+        vrf: Find the VRF
+        pair: Create the pair in L3 mode, drop by default, scrubbing on
+        tap: Create the tap, no IP in the namespace
+        load: Load programs and fill maps
+        attach: Attach tap_in, guest_out, guest_in
+        join: Put the primary in the VRF, up
+        routes: Add host routes, refuse overlaps
+        vrf --> pair
+        pair --> tap
+        tap --> load
+        load --> attach
+        attach --> join
+        join --> routes
+    }
+    Creating --> [*]: a step fails, the steps before it are undone
+    Creating --> Running
+    Running --> Running: UpdateEgress or Check
+    Running --> Closed: Close detaches the programs
+    Closed --> Closed: the pair drops all traffic
+    Running --> [*]: Delete
+    Closed --> [*]: Delete
+```
+
+`Check` reports a link that differs from what `Create` built:
+
+- the pair: its mode, default policy, scrubbing, VRF, or state;
+- a missing route, or a route or next hop of other traffic to the guest;
+- a program on a hook besides ours;
+- the contents of the `sources` and `rules` maps;
+- the namespace of the microVM replaced, or an address in it.
+
+`Delete` finds the devices by index and the namespace by its cookie, so a
+retried delete cannot remove a newer microVM that reuses the names or the
+path of the namespace.
+
+Not yet in the spike (ADR 1439): pinning the maps and links in bpffs,
+adopting them after a restart of flintlockd, and replacing the programs on
+an upgrade without a gap.
+
+## Running the tests
+
+The tests need root, Linux 6.8 or later with netkit and VRF support, and
+skip otherwise. The integration tests run in a child process in its own
+network namespace and change nothing on the host.
+
+```sh
+go test -race ./infrastructure/network/microvmlink/
+```
+
+`make generate-bpf` regenerates the eBPF objects and their Go bindings in a
+pinned container; `make check-generated` checks that they are up to date.
