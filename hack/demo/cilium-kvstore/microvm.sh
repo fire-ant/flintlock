@@ -2,8 +2,9 @@
 # What flintlockd, or the agent beside it, does for a microVM on a host of
 # a Cilium cluster without Kubernetes. Runs in a host container.
 #
-#   microvm.sh add NAME TENANT           make the namespace, run cilium-cni,
-#                                        chain the adapter, label the endpoint
+#   microvm.sh add NAME TENANT [ADDRESS] make the namespace, run cilium-cni,
+#                                        chain the adapter, label the endpoint;
+#                                        with IPAM=cni, at the address given
 #   microvm.sh boot NAME PEER SVC OTHER  boot Cloud Hypervisor in the namespace
 set -eu
 
@@ -24,10 +25,17 @@ add() {
 	ip netns add "$name"
 
 	# The main plugin of the chain. The CNI container ID is the name of the
-	# microVM, which Cilium records as the attachment of the endpoint.
-	printf '{"cniVersion":"1.0.0","name":"cilium","type":"cilium-cni"}' >"$dir/cni.json"
-	CNI_COMMAND=ADD CNI_CONTAINERID="$name" CNI_NETNS="/run/netns/$name" CNI_IFNAME=eth0 CNI_PATH=/opt/cni/bin \
-		/opt/cni/bin/cilium-cni <"$dir/cni.json" >"$dir/cni-result.json"
+	# microVM, which Cilium records as the attachment of the endpoint. With
+	# IPAM=cni, cilium-cni asks the static IPAM plugin for the address that
+	# the caller picked, as flintlockd would pass the address from CAPMVM.
+	if [ "${IPAM:-cilium}" = cni ]; then
+		ipam=',"ipam":{"type":"static","addresses":[{"address":"'"$2"'/32"}]}'
+	else
+		ipam=
+	fi
+	printf '{"cniVersion":"1.0.0","name":"cilium","type":"cilium-cni"%s}' "$ipam" >"$dir/cni.json"
+	CNI_COMMAND=ADD CNI_CONTAINERID="$name" CNI_NETNS="/run/netns/$name" CNI_IFNAME=eth0 \
+		CNI_PATH="/opt/cni/bin:$bin/cni" /opt/cni/bin/cilium-cni <"$dir/cni.json" >"$dir/cni-result.json"
 	grep -o '"address": *"[0-9.]*' "$dir/cni-result.json" | grep -o '[0-9.]*$' | head -1 >"$dir/ip"
 	cilium-dbg endpoint get "cni-attachment-id:$name:eth0" -o jsonpath='{[0].id}' >"$dir/endpoint"
 	echo "$name: address $(cat "$dir/ip"), endpoint $(endpoint), before labels: $(identity)" >"$dir/unlabelled"
@@ -71,7 +79,7 @@ case $command in
 add) add "$@" ;;
 boot) boot "$@" ;;
 *)
-	echo "usage: microvm.sh add NAME TENANT | boot NAME PEER SVC OTHER" >&2
+	echo "usage: microvm.sh add NAME TENANT [ADDRESS] | boot NAME PEER SVC OTHER" >&2
 	exit 1
 	;;
 esac

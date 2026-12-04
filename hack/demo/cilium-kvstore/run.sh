@@ -4,9 +4,15 @@
 # three Cloud Hypervisor microVMs of two tenants chained to Cilium devices.
 # Prints PASS or FAIL for each check, and exits non-zero if any fails.
 #
+# IPAM=cilium (the default) lets Cilium give addresses and carries them
+# over VXLAN; IPAM=cni gives each microVM the address that the caller picked
+# through a CNI IPAM plugin, and the hosts route natively.
+#
 # Runs in Docker in Docker, with the demo directory of the repository at
 # /demo; dind.sh starts it.
 set -eu
+
+IPAM=${IPAM:-cilium}
 
 CILIUM_IMAGE="quay.io/cilium/cilium:v1.20.5"
 ETCD_IMAGE="quay.io/coreos/etcd:v3.7.4"
@@ -35,7 +41,7 @@ check() {
 on() {
 	host=$1
 	shift
-	docker exec "$host" "$@"
+	docker exec -e IPAM="$IPAM" "$host" "$@"
 }
 
 agent_ok() {
@@ -88,11 +94,19 @@ on host1 cilium-dbg status | grep -E 'KVStore|Kubernetes:|Routing|Device Mode'
 check "the hosts find each other through etcd" sh -c \
 	"[ \$(docker exec host1 cilium-dbg node list | grep -c kvstore) -eq 1 ]"
 
-step "microVMs: vm-a1 on host1, vm-a2 and vm-b2 on host2"
+if [ "$IPAM" = cni ]; then
+	# The routing agent of a real host would announce these over BGP.
+	on host1 ip route replace 10.244.2.0/24 via 172.30.0.12
+	on host2 ip route replace 10.244.1.0/24 via 172.30.0.11
+fi
+
+step "microVMs: vm-a1 on host1, vm-a2 and vm-b2 on host2 (IPAM=$IPAM)"
 docker run --rm -v /demo/chained-cilium:/demo "$BUSYBOX_IMAGE" sh /demo/guest/build.sh
-on host1 sh /demo/cilium-kvstore/microvm.sh add vm-a1 a
-on host2 sh /demo/cilium-kvstore/microvm.sh add vm-a2 a
-on host2 sh /demo/cilium-kvstore/microvm.sh add vm-b2 b
+# With IPAM=cni these are the addresses that the caller picked; Cilium's
+# IPAM ignores them.
+on host1 sh /demo/cilium-kvstore/microvm.sh add vm-a1 a 10.244.1.10
+on host2 sh /demo/cilium-kvstore/microvm.sh add vm-a2 a 10.244.2.10
+on host2 sh /demo/cilium-kvstore/microvm.sh add vm-b2 b 10.244.2.20
 a1=$(on host1 cat /tmp/vm-a1/ip)
 a2=$(on host2 cat /tmp/vm-a2/ip)
 b2=$(on host2 cat /tmp/vm-b2/ip)
@@ -102,6 +116,10 @@ on host2 sh /demo/cilium-kvstore/microvm.sh boot vm-a2 "$a1" "$a1" "$b2"
 on host2 sh /demo/cilium-kvstore/microvm.sh boot vm-b2 "$a1" "$a2" "$a1"
 
 step "checks"
+if [ "$IPAM" = cni ]; then
+	check "the microVMs have the addresses that the caller picked" \
+		[ "$a1 $a2 $b2" = "10.244.1.10 10.244.2.10 10.244.2.20" ]
+fi
 check "an endpoint is restricted until it is labelled" sh -c \
 	"docker exec host1 cat /tmp/vm-a1/unlabelled | grep -q 'reserved:init'"
 check "the labels of vm-a1 make its identity" sh -c \
@@ -114,7 +132,8 @@ check "the microVM boots and configures eth0 from the adapter" sh -c \
 	"for i in \$(seq 90); do docker exec host1 grep 'GUEST eth0' /tmp/vm-a1/serial.log && exit; sleep 1; done; exit 1"
 
 round=$(next_round host1 vm-a1 || true)
-check "vm-a1 to vm-a2 on the other host, over VXLAN" has "$round" peer=PASS
+check "vm-a1 to vm-a2 on the other host ($(on host1 cilium-dbg status | sed -n 's/^Routing: *//p'))" \
+	has "$round" peer=PASS
 check "vm-a1 to the other tenant, before isolation" has "$round" other=PASS
 check "a spoofed source from the guest is dropped by Cilium" sh -c \
 	"docker exec host1 cilium-dbg metrics list | grep drop_count_total | grep -q 'Invalid source ip'"

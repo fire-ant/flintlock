@@ -5,6 +5,7 @@
 # 6.8 or later with netkit, and the microVMs need /dev/kvm.
 #
 #   hack/demo/cilium-kvstore/dind.sh            build, start and run the demo
+#   IPAM=cni hack/demo/cilium-kvstore/dind.sh   the same with CNI IPAM and native routing
 #   hack/demo/cilium-kvstore/dind.sh teardown   remove the container and its volume
 set -eu
 
@@ -37,4 +38,4 @@ until docker exec "$NAME" docker info >/dev/null 2>&1; do sleep 1; done
 echo "== fetch Cloud Hypervisor and the guest kernel, checking their checksums"
 docker exec "$NAME" sh /demo/chained-cilium/install-tools.sh vm
 
-docker exec "$NAME" sh /demo/cilium-kvstore/run.sh
+docker exec -e IPAM="${IPAM:-cilium}" "$NAME" sh /demo/cilium-kvstore/run.sh

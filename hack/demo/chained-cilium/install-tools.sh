@@ -4,7 +4,8 @@
 # Cloud Hypervisor and the kernel of the demo microVM into bin/, and checks
 # them against the checksums below.
 #
-# With the argument "vm" it fetches only Cloud Hypervisor and the kernel.
+# With the argument "vm" it fetches only Cloud Hypervisor, the kernel and
+# the CNI plugins.
 set -eu
 
 KIND_VERSION=v0.33.0
@@ -44,3 +45,12 @@ echo "$CH_SHA256  $bin/cloud-hypervisor" | sha256sum -c -
 chmod +x "$bin/cloud-hypervisor"
 wget -q "https://github.com/cloud-hypervisor/linux/releases/download/$KERNEL_RELEASE/vmlinux-x86_64" -O "$bin/vmlinux"
 echo "$KERNEL_SHA256  $bin/vmlinux" | sha256sum -c -
+
+# The IPAM plugins of the CNI project, for addresses that the caller picks.
+CNI_PLUGINS_VERSION=v1.10.0
+CNI_PLUGINS_SHA256=ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853
+archive="cni-plugins-linux-amd64-$CNI_PLUGINS_VERSION.tgz"
+wget -q "https://github.com/containernetworking/plugins/releases/download/$CNI_PLUGINS_VERSION/$archive" -O "/tmp/$archive"
+echo "$CNI_PLUGINS_SHA256  /tmp/$archive" | sha256sum -c -
+mkdir -p "$bin/cni"
+tar -xzf "/tmp/$archive" -C "$bin/cni" ./static ./host-local

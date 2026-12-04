@@ -8,6 +8,14 @@ in `microvm.sh`, and `standin` holds the chained adapter of
 does for pods: identities shared across hosts, a VXLAN overlay between
 them, source checks, policies by tenant, and Hubble.
 
+It has two modes of addressing:
+
+| | `IPAM=cilium` (default) | `IPAM=cni` |
+| --- | --- | --- |
+| Who picks the address of a microVM | Cilium, from a fixed range of its host | the caller, as CAPMVM would, through the `static` CNI IPAM plugin |
+| Between hosts | Cilium's VXLAN overlay | native routing: routes to the range of each host |
+| Routes between hosts | none needed | a routing agent; here static routes stand in for it |
+
 It is the first phase of a larger demo, in which etcd itself runs as
 microVMs on routed links of flintlock, and flintlockd replaces `standin`.
 
@@ -97,9 +105,17 @@ job of flintlockd, or of the agent beside it:
 | Setting | Why |
 | ------- | --- |
 | `--enable-k8s=false`, `--kvstore=etcd`, `--identity-allocation-mode=kvstore` | state in etcd |
-| `--ipam=kubernetes --ipv4-range=RANGE` | the range of the host; the delegated IPAM mode needs a router address, which tunnel mode refuses |
 | `--kube-proxy-replacement=true` | netkit devices require it |
 | `--static-cnp-path=DIR` | policies come from files |
+| `IPAM=cilium`: `--ipam=kubernetes --ipv4-range=RANGE`, tunnel mode | the range of the host |
+| `IPAM=cni`: `--ipam=delegated-plugin --local-router-ipv4=ADDR`, native routing | addresses from a CNI IPAM plugin; tunnel mode refuses the router address that this mode needs |
+| `IPAM=cni`: `--enable-endpoint-health-checking=false` | the health endpoint would need an address from Cilium's IPAM |
+
+With delegated IPAM a host publishes no range in etcd, so Cilium cannot
+route between hosts itself, not even with direct node routes, and its BGP
+control plane, which needs Kubernetes, advertises only ranges of Cilium's
+own IPAM. A routing agent on each host must announce the addresses of its
+microVMs: the same agent as for routed links.
 
 ## Running it
 
@@ -107,6 +123,7 @@ On a Linux host with Docker, KVM and Linux 6.8 or later with netkit:
 
 ```sh
 hack/demo/cilium-kvstore/dind.sh            # build, start Docker in Docker, run the demo
+IPAM=cni hack/demo/cilium-kvstore/dind.sh   # the same with addresses from a CNI IPAM plugin
 hack/demo/cilium-kvstore/dind.sh teardown   # remove the container and its volume
 ```
 
