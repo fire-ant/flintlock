@@ -132,6 +132,55 @@ type NetworkService interface {
 	IfaceDetails(ctx context.Context, name string) (*IfaceDetails, error)
 }
 
+// RoutedNetworkService attaches network interfaces of microVMs to the routed networks of
+// the host (ADR 1440). It makes a network namespace for the microVM and builds the routed
+// link of the interface in it: the tap that the VMM opens, and the netkit pair, eBPF
+// programs and host route that connect it to the VRF of the network.
+type RoutedNetworkService interface {
+	// Attach builds the routed link of an interface.
+	Attach(ctx context.Context, input RoutedAttachInput) (*RoutedAttachment, error)
+	// Detach removes the routed link of an interface and the network namespace of the
+	// microVM. It does nothing for what is already gone.
+	Detach(ctx context.Context, input RoutedDetachInput) error
+	// Exists reports whether the routed link of an interface, or the network namespace of
+	// its microVM, is still on the host.
+	Exists(ctx context.Context, input RoutedDetachInput) (bool, error)
+}
+
+type RoutedAttachInput struct {
+	// VMID is the microVM of the interface.
+	VMID models.VMID
+	// Network is the name of the routed network.
+	Network string
+	// Address is the address of the guest, with the prefix length of the API, which the
+	// link ignores.
+	Address models.IPAddressCIDR
+	// MAC is the MAC address of the guest. Empty means a generated one.
+	MAC string
+}
+
+type RoutedAttachment struct {
+	// HostDeviceName is the name of the netkit primary on the host.
+	HostDeviceName string
+	// Index is the index of the netkit primary on the host.
+	Index int
+	// Namespace is the path of the network namespace of the microVM.
+	Namespace string
+	// TapName is the name of the tap in Namespace.
+	TapName string
+	// MAC is the MAC address of the guest.
+	MAC string
+	// RouteMTU is the MTU of the default route of the guest, or 0 for the MTU of the link.
+	RouteMTU int
+}
+
+type RoutedDetachInput struct {
+	// HostDeviceName is the name of the netkit primary on the host.
+	HostDeviceName string
+	// Namespace is the path of the network namespace of the microVM.
+	Namespace string
+}
+
 type IfaceCreateInput struct {
 	// DeviceName is the name of the network interface to create on the host.
 	DeviceName string

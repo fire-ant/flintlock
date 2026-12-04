@@ -1,0 +1,259 @@
+package routed
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/sirupsen/logrus"
+	"github.com/vishvananda/netlink"
+
+	"github.com/liquidmetal-dev/flintlock/core/ports"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
+	"github.com/liquidmetal-dev/flintlock/pkg/log"
+)
+
+// hostPrefix starts the names of the netkit primaries of flintlock on the host.
+const hostPrefix = "flnk"
+
+var (
+	errUnknownNetwork = errors.New("unknown routed network")
+	errNoAddress      = errors.New("a routed interface needs a static address")
+)
+
+// New returns the service of the routed networks in cfg.
+func New(cfg *Config) ports.RoutedNetworkService {
+	s := &service{
+		networks:     map[string]Network{},
+		namespaceDir: cfg.NamespaceDir,
+		links:        map[string]*chaindrive.Link{},
+	}
+
+	if s.namespaceDir == "" {
+		s.namespaceDir = DefaultNamespaceDir
+	}
+
+	for _, network := range cfg.Networks {
+		s.networks[network.Name] = network
+	}
+
+	return s
+}
+
+type service struct {
+	networks     map[string]Network
+	namespaceDir string
+
+	mu sync.Mutex
+	// links are the links this process built, by the name of their primary. Their programs
+	// stay attached while the service holds them.
+	links map[string]*chaindrive.Link
+}
+
+// Attach builds the routed link of an interface, in a new network namespace of its microVM.
+// A namespace of the microVM that an earlier attach left behind is removed first: it holds
+// no link, since Attach is called only when the link is missing.
+func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
+	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
+		"service": "routed_network",
+		"network": input.Network,
+		"vmid":    input.VMID.String(),
+	})
+
+	network, ok := s.networks[input.Network]
+	if !ok {
+		return nil, fmt.Errorf("%w %q", errUnknownNetwork, input.Network)
+	}
+
+	addr, err := guestAddress(input)
+	if err != nil {
+		return nil, err
+	}
+
+	mac, err := guestMAC(input.MAC)
+	if err != nil {
+		return nil, err
+	}
+
+	hostName, err := newHostName()
+	if err != nil {
+		return nil, err
+	}
+
+	namespace := s.namespacePath(input)
+	if err := removeNamespace(namespace); err != nil {
+		return nil, err
+	}
+
+	if err := createNamespace(namespace); err != nil {
+		return nil, err
+	}
+
+	logger.Debugf("building routed link %s in VRF %s for %s", hostName, network.VRF, addr)
+
+	link, err := chaindrive.Create(chaindrive.Spec{
+		HostName:  hostName,
+		Namespace: namespace,
+		VRF:       network.VRF,
+		GuestMAC:  mac,
+		Addresses: []netip.Addr{addr},
+		Mark:      network.Mark,
+	})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("building the routed link: %w", err), removeNamespace(namespace))
+	}
+
+	primary, err := netlink.LinkByName(hostName)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("finding the netkit primary %s: %w", hostName, err),
+			link.Delete(), removeNamespace(namespace))
+	}
+
+	s.mu.Lock()
+	s.links[hostName] = link
+	s.mu.Unlock()
+
+	return &ports.RoutedAttachment{
+		HostDeviceName: hostName,
+		Index:          primary.Attrs().Index,
+		Namespace:      namespace,
+		TapName:        chaindrive.DefaultTapName,
+		MAC:            mac.String(),
+		RouteMTU:       network.RouteMTU,
+	}, nil
+}
+
+// Detach removes the routed link of an interface and the network namespace of its microVM.
+// A link that the service does not hold, such as one from before a restart, is removed by
+// the name of its primary: its routes go with it, and its peer and tap with the namespace.
+func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error {
+	var errs []error
+
+	if input.HostDeviceName != "" {
+		s.mu.Lock()
+		link, held := s.links[input.HostDeviceName]
+		delete(s.links, input.HostDeviceName)
+		s.mu.Unlock()
+
+		if held {
+			errs = append(errs, link.Delete())
+		}
+
+		errs = append(errs, deleteLinkByName(input.HostDeviceName))
+	}
+
+	if input.Namespace != "" {
+		errs = append(errs, removeNamespace(input.Namespace))
+	}
+
+	return errors.Join(errs...)
+}
+
+// Exists reports whether the primary of the link named in input, or the network namespace
+// named in input, is on the host. Empty fields are not checked.
+func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool, error) {
+	if input.HostDeviceName != "" {
+		_, err := netlink.LinkByName(input.HostDeviceName)
+		if err == nil {
+			return true, nil
+		}
+
+		if !errors.As(err, &netlink.LinkNotFoundError{}) {
+			return false, fmt.Errorf("finding the netkit primary %s: %w", input.HostDeviceName, err)
+		}
+	}
+
+	if input.Namespace != "" {
+		_, err := os.Lstat(input.Namespace)
+		if err == nil {
+			return true, nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("finding network namespace %s: %w", input.Namespace, err)
+		}
+	}
+
+	return false, nil
+}
+
+func (s *service) namespacePath(input ports.RoutedAttachInput) string {
+	return filepath.Join(s.namespaceDir, "flintlock-"+input.VMID.UID())
+}
+
+func deleteLinkByName(name string) error {
+	link, err := netlink.LinkByName(name)
+	if errors.As(err, &netlink.LinkNotFoundError{}) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("finding the netkit primary %s: %w", name, err)
+	}
+
+	if err := netlink.LinkDel(link); err != nil {
+		return fmt.Errorf("deleting the netkit primary %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// guestAddress returns the address of the guest. The prefix length of the API does not
+// apply: the link routes the single address.
+func guestAddress(input ports.RoutedAttachInput) (netip.Addr, error) {
+	if input.Address == "" {
+		return netip.Addr{}, errNoAddress
+	}
+
+	ip, _, err := net.ParseCIDR(string(input.Address))
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("parsing address %s: %w", input.Address, err)
+	}
+
+	addr, _ := netip.AddrFromSlice(ip)
+
+	return addr.Unmap(), nil
+}
+
+// guestMAC parses the MAC of the guest, or generates a locally administered one.
+func guestMAC(value string) (net.HardwareAddr, error) {
+	if value != "" {
+		mac, err := net.ParseMAC(value)
+		if err != nil {
+			return nil, fmt.Errorf("parsing MAC address %s: %w", value, err)
+		}
+
+		return mac, nil
+	}
+
+	mac := make(net.HardwareAddr, 6)
+
+	for {
+		if _, err := rand.Read(mac); err != nil {
+			return nil, fmt.Errorf("generating a MAC address: %w", err)
+		}
+
+		mac[0] = mac[0]&^1 | 2
+
+		if !bytes.Equal(mac, chaindrive.GatewayMAC) {
+			return mac, nil
+		}
+	}
+}
+
+func newHostName() (string, error) {
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", fmt.Errorf("generating the name of the netkit primary: %w", err)
+	}
+
+	return hostPrefix + hex.EncodeToString(suffix), nil
+}

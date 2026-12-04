@@ -1,0 +1,106 @@
+package routed
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
+)
+
+// DefaultNamespaceDir is the directory of the named network namespaces, as iproute2 uses it.
+const DefaultNamespaceDir = "/run/netns"
+
+// DefaultMarkMask is the mask of the tenant mark when a network gives none.
+const DefaultMarkMask = 0x00ff0000
+
+var errInvalidNetwork = errors.New("invalid routed network")
+
+// Config is the configuration of the routed networks of the host.
+type Config struct {
+	// Networks are the routed networks of the host.
+	Networks []Network
+	// NamespaceDir is the directory of the network namespaces of the microVMs. Empty means
+	// DefaultNamespaceDir.
+	NamespaceDir string
+}
+
+// Network is a routed network of the host.
+type Network struct {
+	// Name is the name that the interfaces of microVMs give.
+	Name string
+	// VRF is the VRF device of the network on the host. It must exist.
+	VRF string
+	// RouteMTU is the MTU of the default route of the guests, such as the MTU of the overlay
+	// between hosts. 0 means the MTU of the link.
+	RouteMTU int
+	// Mark is the tenant mark of the network (ADR 1437).
+	Mark chaindrive.Mark
+}
+
+// ParseNetwork parses a routed network from NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]], such as
+// infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000. The mask defaults to DefaultMarkMask and
+// the value to 0.
+func ParseNetwork(value string) (Network, error) {
+	fields := strings.Split(value, ",")
+
+	name, vrf, ok := strings.Cut(fields[0], "=")
+	if !ok || name == "" || vrf == "" {
+		return Network{}, fmt.Errorf("%w %q: want NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]", errInvalidNetwork, value)
+	}
+
+	network := Network{Name: name, VRF: vrf, Mark: chaindrive.Mark{Mask: DefaultMarkMask}}
+
+	for _, field := range fields[1:] {
+		key, val, _ := strings.Cut(field, "=")
+
+		var err error
+
+		switch key {
+		case "mtu":
+			network.RouteMTU, err = strconv.Atoi(val)
+			if err == nil && (network.RouteMTU < 68 || network.RouteMTU > 65535) {
+				err = errors.New("out of range")
+			}
+		case "mark":
+			network.Mark, err = parseMark(val)
+		default:
+			err = errors.New("unknown option")
+		}
+
+		if err != nil {
+			return Network{}, fmt.Errorf("%w %q: %s: %w", errInvalidNetwork, value, field, err)
+		}
+	}
+
+	return network, nil
+}
+
+func parseMark(value string) (chaindrive.Mark, error) {
+	mark := chaindrive.Mark{Mask: DefaultMarkMask}
+
+	text, maskText, hasMask := strings.Cut(value, "/")
+
+	v, err := strconv.ParseUint(text, 0, 32)
+	if err != nil {
+		return mark, err
+	}
+
+	mark.Value = uint32(v)
+
+	if hasMask {
+		m, err := strconv.ParseUint(maskText, 0, 32)
+		if err != nil {
+			return mark, err
+		}
+
+		mark.Mask = uint32(m)
+	}
+
+	if mark.Mask == 0 || mark.Value&^mark.Mask != 0 {
+		return mark, fmt.Errorf("value %#x must fit in a mask %#x that is not empty", mark.Value, mark.Mask)
+	}
+
+	return mark, nil
+}
