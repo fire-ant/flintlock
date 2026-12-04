@@ -107,3 +107,25 @@ func TestSpec_routedOnly(t *testing.T) {
 
 	g.NewWithT(t).Expect(spec.Validate()).To(g.Succeed())
 }
+
+func TestChainSpec_validate(t *testing.T) {
+	valid := microvmlink.ChainSpec{Namespace: "/run/netns/pod", Device: "eth0"}
+	g.NewWithT(t).Expect(valid.Validate()).To(g.Succeed())
+
+	tests := map[string]func(*microvmlink.ChainSpec){
+		"no namespace":          func(s *microvmlink.ChainSpec) { s.Namespace = "" },
+		"no device":             func(s *microvmlink.ChainSpec) { s.Device = "" },
+		"long device name":      func(s *microvmlink.ChainSpec) { s.Device = "a-name-of-16-bytes" },
+		"device and tap alike":  func(s *microvmlink.ChainSpec) { s.TapName = "eth0" },
+		"multicast guest MAC":   func(s *microvmlink.ChainSpec) { s.GuestMAC = net.HardwareAddr{1, 0, 0, 0, 0, 1} },
+		"gateway MAC for guest": func(s *microvmlink.ChainSpec) { s.GuestMAC = microvmlink.GatewayMAC },
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := valid
+			mutate(&spec)
+			g.NewWithT(t).Expect(spec.Validate()).To(g.MatchError(microvmlink.ErrInvalidSpec))
+		})
+	}
+}

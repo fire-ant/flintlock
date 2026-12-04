@@ -81,6 +81,13 @@ func PlanRuleChanges(from, to *EgressPolicy) ([]Change, error) {
 	return out, nil
 }
 
+// Validate validates a chain spec with its defaults set.
+func (s ChainSpec) Validate() error {
+	s.setDefaults()
+
+	return s.validate()
+}
+
 // Validate validates a spec with its defaults set.
 func (s Spec) Validate() error {
 	s.setDefaults()
@@ -102,4 +109,5 @@ var (
 	ErrTooManyRules      = errTooManyRules
 	ErrConflictingRules  = errConflictingRules
 	ErrMetadataAllow     = errMetadataAllow
+	ErrUnsupportedDevice = errUnsupportedDevice
 )

@@ -39,6 +39,8 @@ type linkbpfLinkConfig struct {
 	GatewayIpv6 [16]uint8
 	GuestMac    [6]uint8
 	GatewayMac  [6]uint8
+	OuterL2     uint8
+	_           [3]byte
 }
 
 type linkbpfLpmKey struct {
@@ -70,6 +72,7 @@ const (
 	linkbpfMapFlows     = "flows"
 	linkbpfMapRules     = "rules"
 	linkbpfMapSources   = "sources"
+	linkbpfProgDevIn    = "dev_in"
 	linkbpfProgGuestIn  = "guest_in"
 	linkbpfProgGuestOut = "guest_out"
 	linkbpfProgTapIn    = "tap_in"
@@ -118,6 +121,7 @@ type linkbpfSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfProgramSpecs struct {
+	DevIn    *ebpf.ProgramSpec `ebpf:"dev_in"`
 	GuestIn  *ebpf.ProgramSpec `ebpf:"guest_in"`
 	GuestOut *ebpf.ProgramSpec `ebpf:"guest_out"`
 	TapIn    *ebpf.ProgramSpec `ebpf:"tap_in"`
@@ -186,6 +190,7 @@ type linkbpfVariables struct {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfPrograms struct {
+	DevIn    *ebpf.Program `ebpf:"dev_in"`
 	GuestIn  *ebpf.Program `ebpf:"guest_in"`
 	GuestOut *ebpf.Program `ebpf:"guest_out"`
 	TapIn    *ebpf.Program `ebpf:"tap_in"`
@@ -193,6 +198,7 @@ type linkbpfPrograms struct {
 
 func (p *linkbpfPrograms) Close() error {
 	return _LinkbpfClose(
+		p.DevIn,
 		p.GuestIn,
 		p.GuestOut,
 		p.TapIn,

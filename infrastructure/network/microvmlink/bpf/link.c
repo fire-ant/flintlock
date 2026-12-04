@@ -16,6 +16,12 @@
 //   - guest_in, a netkit primary program, sends what the host routes to the
 //     guest to the tap, and records the connections that peers open.
 //
+// In a chained link, another CNI plugin owns the device in the namespace of
+// the microVM and the policy of its traffic. Only tap_in and dev_in run:
+// dev_in, on the tcx ingress of that device, sends what reaches it to the
+// tap. When the device carries Ethernet to its host side (a veth pair or a
+// netkit pair in L2 mode), both pass frames as they are.
+//
 // guest_out and guest_in end every packet with pass, drop or redirect, never
 // with next: the default policy of a netkit pair applies only while no
 // program is attached, so a chain could fail open.
@@ -117,13 +123,14 @@ enum counter {
 // frozen when the instance is loaded (ADR 1439).
 struct link_config {
 	__u32 tap_ifindex;  // the tap, in the namespace of the microVM
-	__u32 peer_ifindex; // the netkit peer, in the namespace of the microVM
+	__u32 peer_ifindex; // the netkit peer, or the device of a chained link
 	__u32 mark;         // the tenant mark, inside mark_mask
 	__u32 mark_mask;    // the bits of skb->mark that flintlock owns
 	__u32 gateway_ipv4; // network byte order
 	__u8 gateway_ipv6[16];
 	__u8 guest_mac[ETH_ALEN_];
 	__u8 gateway_mac[ETH_ALEN_];
+	__u8 outer_l2; // a chained link whose device carries Ethernet
 };
 
 volatile const struct link_config cfg = {};
@@ -433,6 +440,14 @@ int tap_in(struct __sk_buff *skb)
 
 	if (!equal_config(eth.h_source, cfg.guest_mac, ETH_ALEN_))
 		return tap_drop(COUNTER_TAP_DROP_MAC);
+
+	// The main plugin of the chain owns the neighbours and the policy of a
+	// device that carries Ethernet, so the frames of the guest go to it as
+	// they are.
+	if (cfg.outer_l2) {
+		count(COUNTER_TAP_FORWARD);
+		return bpf_redirect(cfg.peer_ifindex, 0);
+	}
 
 	switch (bpf_ntohs(eth.h_proto)) {
 	case ETH_P_ARP:
@@ -914,6 +929,40 @@ int guest_in(struct __sk_buff *skb)
 
 	// netkit has set the device of the packet to the peer, so the tap
 	// resolves in the namespace of the microVM.
+	return bpf_redirect(cfg.tap_ifindex, 0);
+}
+
+// ---------------------------------------------------------------------------
+// dev_in: what the main plugin of a chained link delivers to its device.
+
+SEC("tcx/ingress")
+int dev_in(struct __sk_buff *skb)
+{
+	struct ethhdr eth;
+
+	if (cfg.outer_l2) {
+		count(COUNTER_IN_FORWARD);
+		return bpf_redirect(cfg.tap_ifindex, 0);
+	}
+
+	// An L3 device carries only IP. The guest knows the gateway by the MAC
+	// that tap_in gives in its answers.
+	if (skb->protocol != bpf_htons(ETH_P_IP) && skb->protocol != bpf_htons(ETH_P_IPV6)) {
+		count(COUNTER_IN_DROP_PROTOCOL);
+		return TC_ACT_SHOT;
+	}
+
+	copy_config(eth.h_dest, cfg.guest_mac, ETH_ALEN_);
+	copy_config(eth.h_source, cfg.gateway_mac, ETH_ALEN_);
+	eth.h_proto = skb->protocol;
+
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0) {
+		count(COUNTER_IN_DROP_MALFORMED);
+		return TC_ACT_SHOT;
+	}
+
+	count(COUNTER_IN_FORWARD);
+
 	return bpf_redirect(cfg.tap_ifindex, 0);
 }
 
