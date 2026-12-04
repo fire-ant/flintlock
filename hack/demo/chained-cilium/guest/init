@@ -1,6 +1,6 @@
 #!/bin/sh
 # The init of the demo microVM. It configures eth0 with standin from the
-# kernel arguments, serves TCP echo on port 7000, sends spoofed datagrams
+# kernel arguments, serves TCP echo on ports 7 and 7000, sends spoofed datagrams
 # once, and then probes the targets in the kernel arguments in rounds,
 # writing one line for each round to the console:
 #
@@ -26,6 +26,9 @@ else
 	echo "GUEST eth0 failed"
 fi
 
+# Port 7 for other microVMs, which probe as the guest does; 7000 for the
+# checks from pods.
+standin echo :7 &
 standin echo :7000 &
 standin spoof - "$(arg spoof)" "$peer" >/dev/null
 

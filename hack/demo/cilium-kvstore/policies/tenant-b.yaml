@@ -1,0 +1,12 @@
+# Tenant b talks only to itself. The controller labels each microVM of the
+# tenant with the namespace tenant-b, so this namespaced policy selects
+# them as it would select pods.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: tenant-isolation, namespace: tenant-b}
+spec:
+  endpointSelector: {}
+  ingress:
+  - fromEndpoints: [{}]
+  egress:
+  - toEndpoints: [{}]

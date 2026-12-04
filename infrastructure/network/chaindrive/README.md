@@ -591,22 +591,24 @@ mark for its own identity.
 | Endpoint of a control plane | a VIP routed to its holder | a Service of the hosting cluster |
 | Pod network of the tenant | routed prefixes of the microVMs | encapsulated or masqueraded in the guest |
 | Visibility | counters and host tools | Hubble |
-| State | spike, tested in this package | adapter in this package; one run with Cilium 1.20.5 |
+| State | spike, tested in this package | adapter in this package; demos with Cilium 1.20.5, with and without Kubernetes |
 
 ### Cilium without Kubernetes
 
-Cilium can run without Kubernetes: Netreap, from Cosmonic, ran it under
-Nomad, with its state in a key-value store, and a controller that labelled
-endpoints and distributed policies. With flintlock, a controller in that
-role would label each microVM's endpoint by tenant and cluster through the
-API of the Cilium agent, and the hosts would need no hosting cluster.
+Cilium runs without Kubernetes too, so the flintlock hosts need not be
+nodes of a hosting cluster. The agent of each host keeps its state in
+etcd, and flintlockd, or an agent beside it, does for each microVM what
+Kubernetes does for a pod: it runs `cilium-cni` with the name of the
+microVM as the container ID, chains the adapter, and labels the endpoint
+through the API of the agent, with the tenant as its namespace.
+Identities are then the same on every host, and namespaced Cilium
+policies, which the hosts load from files, isolate the tenants.
 
-This is not tested here, and it has moved since Netreap: Netreap targets
-Cilium 1.13 with Consul, and Cilium 1.20 has neither Consul nor host-scope
-IPAM. An agent of 1.20 still has `--enable-k8s=false` and an etcd key-value
-store, and its `delegated-plugin` IPAM would leave addresses to a CNI IPAM
-plugin in the chain. Whether Cilium supports that combination well enough
-is the open question for a spike.
+`hack/demo/cilium-kvstore` shows this with Cilium 1.20.5 and Cloud
+Hypervisor microVMs on two hosts, and lists what the controller must do
+and what Cilium needs without Kubernetes. Netreap, from Cosmonic, did the
+same for Nomad with Cilium 1.13 and Consul; Cilium 1.20 has neither Consul
+nor host-scope IPAM, and takes policies only from files.
 
 ## Lifecycle of a link
 

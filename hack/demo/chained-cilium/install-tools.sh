@@ -3,12 +3,15 @@
 # /usr/local/bin, and checks them against the published checksums. Fetches
 # Cloud Hypervisor and the kernel of the demo microVM into bin/, and checks
 # them against the checksums below.
+#
+# With the argument "vm" it fetches only Cloud Hypervisor and the kernel.
 set -eu
 
 KIND_VERSION=v0.33.0
 KUBECTL_VERSION=v1.36.4
 HELM_VERSION=v4.3.2
 
+if [ "${1:-}" != vm ]; then
 cd /usr/local/bin
 
 wget -q "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64" -O kind
@@ -25,6 +28,7 @@ archive="helm-$HELM_VERSION-linux-amd64.tar.gz"
 wget -q "https://get.helm.sh/$archive" -O "/tmp/$archive"
 echo "$(wget -qO- "https://get.helm.sh/$archive.sha256sum" | cut -d' ' -f1)  /tmp/$archive" | sha256sum -c -
 tar -xzf "/tmp/$archive" -C /usr/local/bin --strip-components=1 linux-amd64/helm
+fi
 
 # The VMM and the guest kernel of the demo microVM.
 CH_VERSION=v55.0
