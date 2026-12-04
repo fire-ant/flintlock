@@ -2,6 +2,7 @@ package cloudhypervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/liquidmetal-dev/flintlock/client/cloudinit"
@@ -14,8 +15,21 @@ const (
 	cloudInitDiskSize = "8Mb"
 )
 
+var errRoutedNeedsNetworkConfig = errors.New("add_network_config is off")
+
 func (p *provider) createCloudInitImage(ctx context.Context, vm *models.MicroVM, state State) error {
 	imagePath := state.CloudInitImage()
+
+	// The network of a routed interface is known only to flintlockd, so a network-config
+	// of the caller cannot configure it.
+	if !vm.Spec.Kernel.AddNetworkConfig {
+		for i := range vm.Spec.NetworkInterfaces {
+			if network, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork(); routed {
+				return fmt.Errorf("interface %s is on routed network %s, which needs the network-config of flintlockd: %w",
+					vm.Spec.NetworkInterfaces[i].GuestDeviceName, network, errRoutedNeedsNetworkConfig)
+			}
+		}
+	}
 
 	if vm.Spec.Kernel.AddNetworkConfig {
 		networkConfig, err := shared.GenerateNetworkConfig(vm)

@@ -74,3 +74,114 @@ func TestGenerateNetworkConfig_NoExclude(t *testing.T) {
 	g.Expect(netConf.Ethernet["eth0"].Addresses).To(g.Equal([]string{"169.254.0.1/16"}))
 	g.Expect(netConf.Ethernet).To(g.HaveKey("eth1"))
 }
+
+func vmWithRoutedInterface(address string, routeMTU int) *models.MicroVM {
+	return &models.MicroVM{
+		Spec: models.MicroVMSpec{
+			NetworkInterfaces: []models.NetworkInterface{
+				{
+					GuestDeviceName: "eth0",
+					Type:            models.IfaceTypeTap,
+					BridgeName:      models.RoutedNetworkPrefix + "infra",
+					GuestMAC:        "AA:FF:00:00:00:09",
+					StaticAddress: &models.StaticAddress{
+						Address:     models.IPAddressCIDR(address),
+						Gateway:     ptr(models.IPAddressCIDR("10.100.1.1/24")),
+						Nameservers: []string{"10.100.0.53"},
+					},
+				},
+			},
+		},
+		Status: models.MicroVMStatus{
+			NetworkInterfaces: models.NetworkInterfaceStatuses{
+				"eth0": &models.NetworkInterfaceStatus{
+					HostDeviceName: "nk-0123456789",
+					MACAddress:     "02:00:00:00:00:01",
+					Namespace:      "/run/netns/flintlock-vm",
+					TapName:        "tap0",
+					RouteMTU:       routeMTU,
+				},
+			},
+		},
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func decodeRawNetworkConfig(t *testing.T, encoded string) map[string]any {
+	t.Helper()
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	var netConf map[string]any
+	g.Expect(yaml.Unmarshal(raw, &netConf)).To(g.Succeed())
+
+	return netConf
+}
+
+func TestGenerateNetworkConfig_RoutedIPv4(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("10.100.1.2/24", 1450))
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(string(raw)).To(g.MatchYAML(`
+version: 2
+ethernets:
+  eth0:
+    match:
+      macaddress: "02:00:00:00:00:01"
+    addresses: ["10.100.1.2/32"]
+    dhcp4: false
+    dhcp6: false
+    dhcp-identifier: mac
+    nameservers:
+      addresses: ["10.100.0.53"]
+    routes:
+    - to: 0.0.0.0/0
+      via: 169.254.1.1
+      on-link: true
+      mtu: 1450
+`))
+}
+
+func TestGenerateNetworkConfig_RoutedIPv6WithoutRouteMTU(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("2001:db8::2/64", 0))
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+	g.Expect(eth0["addresses"]).To(g.Equal([]any{"2001:db8::2/128"}))
+	g.Expect(eth0["routes"]).To(g.Equal([]any{map[any]any{"to": "::/0", "via": "fe80::1", "on-link": true}}))
+	g.Expect(eth0).NotTo(g.HaveKey("gateway6"))
+}
+
+func TestGenerateNetworkConfig_RoutedNeedsAddress(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.100.1.2/24", 0)
+	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
+
+	_, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs a static address")))
+}
+
+func TestGenerateNetworkConfig_BridgeUnchanged(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm.Spec.NetworkInterfaces[0].BridgeName = "br0"
+
+	encoded, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+	g.Expect(eth0["addresses"]).To(g.Equal([]any{"10.100.1.2/24"}))
+	g.Expect(eth0["gateway4"]).To(g.Equal("10.100.1.1"))
+	g.Expect(eth0).NotTo(g.HaveKey("routes"))
+	g.Expect(eth0["match"]).To(g.Equal(map[any]any{"macaddress": "AA:FF:00:00:00:09"}))
+}

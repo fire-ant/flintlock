@@ -155,3 +155,18 @@ func TestVmmConfig_MetadataKernelIP(t *testing.T) {
 		})
 	}
 }
+
+func TestVmmConfig_RejectsRoutedInterface(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := &models.MicroVM{Spec: models.MicroVMSpec{
+		NetworkInterfaces: []models.NetworkInterface{{
+			GuestDeviceName: "eth0",
+			Type:            models.IfaceTypeTap,
+			BridgeName:      models.RoutedNetworkPrefix + "infra",
+		}},
+	}}
+
+	_, err := CreateConfig(WithMicroVM(vm))
+	g.Expect(err).To(g.MatchError(errRoutedUnsupported))
+}

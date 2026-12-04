@@ -69,16 +69,44 @@ func (i IPAddressCIDR) IP() (string, error) {
 
 type NetworkInterfaceStatus struct {
 	// HostDeviceName is the name of the network interface used from the host. This will be
-	// a tuntap or macvtap interface.
+	// a tuntap or macvtap interface, or the netkit primary of a routed interface.
 	HostDeviceName string `json:"host_device_name"`
 	// Index is the index of the network interface on the host.
 	Index int `json:"index"`
-	// MACAddress is the MAC address of the host interface.
+	// MACAddress is the MAC address of the host interface. For a routed interface it is
+	// the MAC address of the guest, which the link was built for.
 	MACAddress string `json:"mac_address"`
+	// Namespace is the path of the network namespace of the microVM, which holds the tap
+	// of a routed interface. Empty for other interfaces.
+	Namespace string `json:"namespace,omitempty"`
+	// TapName is the name of the tap of a routed interface, in Namespace.
+	TapName string `json:"tap_name,omitempty"`
+	// RouteMTU is the MTU of the default route of the guest on a routed interface, or 0 for
+	// the MTU of the interface.
+	RouteMTU int `json:"route_mtu,omitempty"`
 }
 
 // NetworkInterfaceStatuses is a collection of network interfaces.
 type NetworkInterfaceStatuses map[string]*NetworkInterfaceStatus
+
+// RoutedNetworkPrefix, at the start of BridgeName, attaches a tap interface to the routed
+// network of that name instead of a bridge (ADR 1440). It is a switch of the spike of that
+// ADR: the API has no field that names a network yet.
+const RoutedNetworkPrefix = "network:"
+
+// RoutedNetwork returns the name of the routed network of the interface, if it has one.
+func (n *NetworkInterface) RoutedNetwork() (string, bool) {
+	if n.Type != IfaceTypeTap {
+		return "", false
+	}
+
+	network, routed := strings.CutPrefix(n.BridgeName, RoutedNetworkPrefix)
+	if !routed {
+		return "", false
+	}
+
+	return network, true
+}
 
 // IfaceType is a type representing the supported network interface types.
 type IfaceType string

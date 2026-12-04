@@ -98,3 +98,29 @@ func TestIPAddressCIDR_IP(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkInterface_RoutedNetwork(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	cases := []struct {
+		Name    string
+		Iface   models.NetworkInterface
+		Network string
+		Routed  bool
+	}{
+		{"tap on a routed network", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "network:infra"}, "infra", true},
+		{"tap on a bridge", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "br0"}, "", false},
+		{"tap without a bridge", models.NetworkInterface{Type: models.IfaceTypeTap}, "", false},
+		{"macvtap never routed", models.NetworkInterface{Type: models.IfaceTypeMacvtap, BridgeName: "network:infra"}, "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			network, routed := tc.Iface.RoutedNetwork()
+			g.Expect(network).To(g.Equal(tc.Network))
+			g.Expect(routed).To(g.Equal(tc.Routed))
+		})
+	}
+}

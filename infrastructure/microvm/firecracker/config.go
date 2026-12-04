@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	stderrors "errors"
 	"fmt"
 	"net"
 	"runtime"
@@ -15,6 +16,8 @@ import (
 const (
 	cloudInitNetVersion = 2 //nolint: unused // TODO: Remove it looks like is not used
 )
+
+var errRoutedUnsupported = stderrors.New("firecracker does not support routed networks")
 
 type ConfigOption func(cfg *VmmConfig) error
 
@@ -70,6 +73,12 @@ func WithMicroVM(vm *models.MicroVM, opts ...MicroVMOption) ConfigOption {
 
 		for i := range vm.Spec.NetworkInterfaces {
 			iface := vm.Spec.NetworkInterfaces[i]
+
+			// A routed interface boots in the network namespace of its link, which only the
+			// Cloud Hypervisor provider does.
+			if network, routed := iface.RoutedNetwork(); routed {
+				return fmt.Errorf("interface %s is on routed network %s: %w", iface.GuestDeviceName, network, errRoutedUnsupported)
+			}
 
 			status, ok := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
 			if !ok {
