@@ -118,8 +118,12 @@ func configurePod(addr netip.Prefix, gateway netip.Addr) error {
 		return err
 	}
 
-	return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: gateway.AsSlice()})
+	// As a main plugin with an overlay does, the default route has room
+	// for the encapsulation.
+	return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: gateway.AsSlice(), MTU: overlayMTU})
 }
+
+const overlayMTU = 1400
 
 // chainedGuest configures a guest stack from the configuration that the
 // adapter reports, and relays its frames to the tap, as a VMM would.
@@ -168,6 +172,8 @@ func chainedGuest(t *testing.T, netns *os.File, tapName string, config microvmli
 			} else {
 				r.Scope = netlink.SCOPE_LINK
 			}
+
+			r.MTU = route.MTU
 
 			if err := netlink.RouteAdd(r); err != nil {
 				return err
@@ -237,6 +243,14 @@ func TestChain(t *testing.T) {
 			config := adapter.Guest()
 			gt.Expect(config.Addresses).To(g.ConsistOf(netip.MustParsePrefix(tc.address + "/32")))
 			gt.Expect(config.MTU).To(g.Equal(tc.mtu))
+
+			var defaultMTU int
+			for _, route := range config.Routes {
+				if route.Destination.Bits() == 0 {
+					defaultMTU = route.MTU
+				}
+			}
+			gt.Expect(defaultMTU).To(g.Equal(overlayMTU), "the default route keeps the MTU of the main plugin")
 
 			eth0MAC := func() net.HardwareAddr {
 				var mac net.HardwareAddr

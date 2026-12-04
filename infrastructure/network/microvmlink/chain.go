@@ -59,6 +59,10 @@ type GuestConfig struct {
 type GuestRoute struct {
 	Destination netip.Prefix
 	Gateway     netip.Addr
+	// MTU is the MTU of the route, or 0 for the MTU of the device. A main
+	// plugin with an overlay lowers the MTU of the default route by the
+	// overhead of its encapsulation, and the guest must do the same.
+	MTU int
 }
 
 func (s *ChainSpec) setDefaults() {

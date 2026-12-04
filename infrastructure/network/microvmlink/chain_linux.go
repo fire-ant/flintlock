@@ -233,13 +233,19 @@ func (a *Adapter) guestRoutes() []GuestRoute {
 		}
 
 		if has(true) {
-			routes = append(routes,
-				GuestRoute{Destination: netip.PrefixFrom(GatewayIPv4, 32)},
-				GuestRoute{Destination: netip.MustParsePrefix("0.0.0.0/0"), Gateway: GatewayIPv4})
+			routes = append(routes, GuestRoute{Destination: netip.PrefixFrom(GatewayIPv4, 32)}, GuestRoute{
+				Destination: netip.MustParsePrefix("0.0.0.0/0"),
+				Gateway:     GatewayIPv4,
+				MTU:         a.defaultRouteMTU(netlink.FAMILY_V4),
+			})
 		}
 
 		if has(false) {
-			routes = append(routes, GuestRoute{Destination: netip.MustParsePrefix("::/0"), Gateway: GatewayIPv6})
+			routes = append(routes, GuestRoute{
+				Destination: netip.MustParsePrefix("::/0"),
+				Gateway:     GatewayIPv6,
+				MTU:         a.defaultRouteMTU(netlink.FAMILY_V6),
+			})
 		}
 
 		return routes
@@ -259,10 +265,22 @@ func (a *Adapter) guestRoutes() []GuestRoute {
 		}
 
 		gateway, _ := netip.AddrFromSlice(route.Gw)
-		routes = append(routes, GuestRoute{Destination: destination, Gateway: gateway.Unmap()})
+		routes = append(routes, GuestRoute{Destination: destination, Gateway: gateway.Unmap(), MTU: route.MTU})
 	}
 
 	return routes
+}
+
+// defaultRouteMTU is the MTU of the default route of the main plugin for a
+// family, or 0.
+func (a *Adapter) defaultRouteMTU(family int) int {
+	for _, route := range a.routes {
+		if route.Family == family && (route.Dst == nil || route.Dst.IP.IsUnspecified()) {
+			return route.MTU
+		}
+	}
+
+	return 0
 }
 
 // createTap creates the tap of the VMM with the MTU of the device.
