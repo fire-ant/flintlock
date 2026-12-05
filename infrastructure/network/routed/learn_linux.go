@@ -1,6 +1,8 @@
 package routed
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"sync"
@@ -28,6 +30,11 @@ const (
 	maxOutstanding = 4
 	// maxTried is how many addresses a learner remembers trying.
 	maxTried = 256
+)
+
+var (
+	errNeverBound    = errors.New("the address is never the address of a guest")
+	errHeldElsewhere = errors.New("another microvm of the network has the address")
 )
 
 // prober is what the learner needs of a link.
@@ -103,14 +110,15 @@ func (l *learner) handle(claim chaindrive.Claim) {
 
 	l.tried[addr] = now
 
+	// A guest may claim many addresses: what it never gets is logged at debug level only.
 	if reason := neverBound(addr, l.prefixes, l.infrastructure); reason != "" {
-		l.log.Warnf("the guest claims %s, which it never gets: %s", addr, reason)
+		l.log.Debugf("the guest claims %s, which it never gets: %s", addr, reason)
 
 		return
 	}
 
 	if l.held(addr) {
-		l.log.Warnf("the guest claims %s, which another microvm of network %s has", addr, l.network)
+		l.log.Debugf("the guest claims %s, which another microvm of network %s has", addr, l.network)
 
 		return
 	}
@@ -130,6 +138,25 @@ func (l *learner) handle(claim chaindrive.Claim) {
 // prefix and the broadcast address of an IPv4 one, and the addresses of the infrastructure of
 // the network, such as its gateway and DNS servers.
 func neverBound(addr netip.Addr, prefixes []netip.Prefix, infrastructure []netip.Addr) string {
+	if reason := specialAddress(addr, prefixes, infrastructure); reason != "" {
+		return reason
+	}
+
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return ""
+		}
+	}
+
+	return "outside the prefixes to learn"
+}
+
+// specialAddress returns why an address is never the address of a guest, static or learned
+// (ADR 1438), or "": the unspecified, loopback, multicast, broadcast and link-local addresses,
+// IPv4-mapped IPv6 addresses, the network address of a prefix of prefixes that holds it and
+// the broadcast address of an IPv4 one, and the addresses of the infrastructure of the
+// network.
+func specialAddress(addr netip.Addr, prefixes []netip.Prefix, infrastructure []netip.Addr) string {
 	switch {
 	case !addr.IsValid(), addr.IsUnspecified():
 		return "the unspecified address"
@@ -159,11 +186,51 @@ func neverBound(addr netip.Addr, prefixes []netip.Prefix, infrastructure []netip
 		if addr.Is4() && prefix.Bits() < 31 && addr == lastAddress(prefix) {
 			return "the broadcast address of " + prefix.String()
 		}
-
-		return ""
 	}
 
-	return "outside the prefixes to learn"
+	return ""
+}
+
+// infrastructureOf is the addresses of the infrastructure of a network and an interface that
+// no guest of it has: the gateway and the DNS servers of the network, and the DNS servers of
+// the interface.
+func infrastructureOf(network Network, nameservers []string) []netip.Addr {
+	infrastructure := slices.Clone(network.DNS)
+	if network.Gateway.IsValid() {
+		infrastructure = append(infrastructure, network.Gateway.Addr())
+	}
+
+	for _, value := range nameservers {
+		if server, err := netip.ParseAddr(value); err == nil {
+			infrastructure = append(infrastructure, server)
+		}
+	}
+
+	return infrastructure
+}
+
+// checkBridgedAddresses refuses the addresses of a guest of a bridged network that are never
+// the address of a guest, static or learned (ADR 1438), and those that another guest of the
+// network has, as its own or learned.
+func (s *service) checkBridgedAddresses(network Network, hostName string, addrs []netip.Addr, guest guest) error {
+	var prefixes []netip.Prefix
+	if network.Gateway.IsValid() {
+		prefixes = append(prefixes, network.Gateway.Masked())
+	}
+
+	infrastructure := infrastructureOf(network, guest.nameservers)
+
+	for _, addr := range slices.Concat(addrs, guest.shared) {
+		if reason := specialAddress(addr, prefixes, infrastructure); reason != "" {
+			return fmt.Errorf("%w: %s is %s", errNeverBound, addr, reason)
+		}
+
+		if s.heldElsewhere(network.Name, hostName, addr) {
+			return fmt.Errorf("%w: %s on network %s", errHeldElsewhere, addr, network.Name)
+		}
+	}
+
+	return nil
 }
 
 // lastAddress is the last address of an IPv4 prefix.
@@ -222,16 +289,7 @@ func (s *service) startLearning(network Network, uid string, addrs []netip.Addr,
 		return err
 	}
 
-	infrastructure := slices.Clone(network.DNS)
-	if network.Gateway.IsValid() {
-		infrastructure = append(infrastructure, network.Gateway.Addr())
-	}
-
-	for _, value := range guest.nameservers {
-		if server, err := netip.ParseAddr(value); err == nil {
-			infrastructure = append(infrastructure, server)
-		}
-	}
+	infrastructure := infrastructureOf(network, guest.nameservers)
 
 	l := &learner{
 		network: network.Name, uid: uid, link: link, prefixes: guest.learn, infrastructure: infrastructure,

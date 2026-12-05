@@ -1429,7 +1429,7 @@ func bridgedService(t *testing.T, h host) ports.RoutedNetworkService {
 	}
 
 	networks, err := routed.ParseAllNetworks(
-		[]string{"infra=" + vrfName + ",mark=0x10000"}, []string{"ci=br-ci,gateway=10.2.0.1/24", "lab=br-ci"})
+		[]string{"infra=" + vrfName + ",mark=0x10000"}, []string{"ci=br-ci,gateway=10.2.0.1/24,dns=10.2.0.53", "lab=br-ci"})
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	return routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: networks})

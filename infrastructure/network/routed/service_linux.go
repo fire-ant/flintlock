@@ -140,6 +140,12 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
+	if network.bridged() {
+		if err := s.checkBridgedAddresses(network, hostNameFor(input.VMID.UID()), guest.addresses(addr), guest); err != nil {
+			return nil, err
+		}
+	}
+
 	egress, masquerade, err := s.outside(network, guest)
 	if err != nil {
 		return nil, err

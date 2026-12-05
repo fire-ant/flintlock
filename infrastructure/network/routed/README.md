@@ -387,6 +387,11 @@ two seconds. It never binds:
 - an address that another microVM of the network on this host has, as its
   own or learned.
 
+The same rules hold for the static and shared addresses of a bridged guest:
+flintlockd refuses a microVM whose address is the gateway or a DNS server of
+the network, the network or broadcast address of its prefix, or an address
+that another guest of the network learned.
+
 A guest learns at most 16 addresses, and flintlockd waits for at most 4
 probes of a guest at once and probes an address again after five seconds, so
 a guest that claims many cannot keep it busy. `GetNetworkState` lists what
@@ -733,14 +738,18 @@ Pinning is split between the two packages:
   that the guest holds an address, not that no other host of the segment
   does, which is for the DHCP server of the segment, or the duplicate
   detection of the guest, to decide. flintlockd checks the other microVMs of
-  the network on this host only. DHCP snooping, which would let learning be
-  used between tenants, is not done. A learned address has no lifetime: the
+  the network on this host only, and those of the links that it holds: right
+  after it starts, until it has adopted every link, it does not check against
+  the links that it has yet to adopt. DHCP snooping, which would let learning
+  be used between tenants, is not done. A learned address has no lifetime: the
   guest keeps it while its link lives, the pins keep it through a restart of
   flintlockd, and a link that is built again learns again. While flintlockd
   is stopped, a guest learns nothing new; privacy addresses that change take
-  one of the 16 places each. Give the
-  bridge a fixed MAC, or it takes the lowest MAC of its ports, which changes
-  as links come and go.
+  one of the 16 places each. A link that another version of flintlockd
+  pinned, with another layout, gets new maps on adoption, and its guest
+  learns again.
+- **Give a bridge a fixed MAC**, or it takes the lowest MAC of its ports,
+  which changes as links come and go.
 - **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not
   hairpin: neither the host nor a guest reaches a forward at the address of
   the masquerade.

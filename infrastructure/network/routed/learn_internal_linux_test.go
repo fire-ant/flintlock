@@ -155,3 +155,19 @@ func TestLearnerKeepsFewProbesWaiting(t *testing.T) {
 
 	g.NewWithT(t).Expect(link.probed).To(g.HaveLen(maxOutstanding))
 }
+
+// TestLearnerRemembersFewAddresses remembers at most maxTried addresses that it tried, so that a
+// guest that claims many cannot grow its memory.
+func TestLearnerRemembersFewAddresses(t *testing.T) {
+	now := time.Unix(1000, 0)
+	link := &fakeProber{}
+	l := testLearner(link, &now)
+	l.prefixes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	l.held = func(netip.Addr) bool { return true }
+
+	for i := range 2 * maxTried {
+		l.handle(chaindrive.Claim{Addr: netip.AddrFrom4([4]byte{10, 2, byte(i / 200), byte(1 + i%200)})})
+	}
+
+	g.NewWithT(t).Expect(len(l.tried)).To(g.Equal(maxTried))
+}
