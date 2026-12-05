@@ -175,9 +175,26 @@ func runSandbox(
 	Eventually(r.FlintlockdOutput, "120s", "2s").Should(ContainSubstring("adopted the pinned routed link " + primary))
 
 	log.Println("TEST STEP: waiting for the guest to reach the server after the restart")
-	waitForProbe(stateDir, provider, stopped.n, "60s")
+	restarted := waitForProbe(stateDir, provider, stopped.n, "60s")
 	Expect(uplinkPrograms(t)).To(HaveLen(1), "the masquerade is taken over, not attached again")
 	server.expectMasqueraded()
+
+	// The policy of the interface changes while the microVM runs, and stays through a restart
+	// of flintlockd.
+	log.Println("TEST STEP: cutting the guest off with UpdateNetworkPolicy")
+	updatePolicy(flintlockClient, uid, &types.EgressPolicy{Mode: types.EgressPolicy_NONE})
+	blocked := waitForFailedProbe(stateDir, provider, restarted.n, "90s")
+
+	r.StopFlintlockd()
+	flintlockClient = r.StartFlintlockd()
+	Eventually(r.FlintlockdOutput, "120s", "2s").Should(ContainSubstring("adopted the pinned routed link " + primary))
+
+	log.Println("TEST STEP: verifying that the guest stays cut off after a restart of flintlockd")
+	blocked = waitForFailedProbe(stateDir, provider, blocked.n, "90s")
+
+	log.Println("TEST STEP: going back to the policy of the network")
+	updatePolicy(flintlockClient, uid, &types.EgressPolicy{Mode: types.EgressPolicy_NETWORK})
+	waitForProbe(stateDir, provider, blocked.n, "90s")
 
 	saveArtefacts(t, stateDir)
 
@@ -207,9 +224,9 @@ func runSandbox(
 func sandboxProbeCommand() string {
 	url := fmt.Sprintf("http://%s:8080", sandboxServer)
 	script := fmt.Sprintf(`n=0; while [ $n -lt 300 ]; do n=$((n+1));`+
-		` code=$(curl -s -m 30 -o /tmp/payload -w '%%{http_code}' %[1]s/payload || echo curl-failed);`+
+		` code=$(curl -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}' %[1]s/payload || echo curl-failed);`+
 		` down=$(sha256sum </tmp/payload | cut -c1-64);`+
-		` up=$(curl -s -m 30 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
+		` up=$(curl -s -m 30 --connect-timeout 5 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
 		` addr=$(ip -4 -o addr show scope global | awk '{print $4}' | head -1);`+
 		` echo "%[2]s n=$n addr=$addr get=$code down=$down up=$up" >/dev/console; rm -f /tmp/payload; sleep 3; done`,
 		url, sandboxMarker)
@@ -220,10 +237,76 @@ func sandboxProbeCommand() string {
 		sandboxMarker, base64.StdEncoding.EncodeToString([]byte(script)))
 }
 
+func updatePolicy(client v1alpha1.MicroVMClient, uid string, policy *types.EgressPolicy) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := client.UpdateNetworkPolicy(ctx, &v1alpha1.UpdateNetworkPolicyRequest{
+		Uid: uid, DeviceId: "eth0", Egress: policy,
+	})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// waitForFailedProbe waits for a line of the probe after the nth that did not reach the
+// server, and returns it.
+func waitForFailedProbe(stateDir string, provider u.Provider, after int, timeout string) probe {
+	var got probe
+
+	Eventually(func(g Gomega) {
+		lines := probeLines(g, stateDir, provider)
+
+		found := false
+
+		for _, p := range lines {
+			if p.n > after && p.code != "200" {
+				got, found = p, true
+
+				break
+			}
+		}
+
+		g.Expect(found).To(BeTrue(), "no probe after %d that failed", after)
+	}, timeout, "3s").Should(Succeed())
+
+	return got
+}
+
 type probe struct {
-	line string
-	n    int
-	addr string
+	line       string
+	n          int
+	addr, code string
+	down, up   string
+}
+
+// probeLines returns the lines of the probe on the console of the guest.
+func probeLines(g Gomega, stateDir string, provider u.Provider) []probe {
+	content, err := os.ReadFile(filepath.Join(stateDir, provider.ConsoleFile))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(string(content)).NotTo(ContainSubstring(sandboxMarker + " curl-missing"))
+
+	var lines []probe
+
+	for _, line := range strings.Split(string(content), "\n") {
+		i := strings.Index(line, sandboxMarker+" n=")
+		if i < 0 {
+			continue
+		}
+
+		var p probe
+
+		text := strings.TrimSpace(line[i+len(sandboxMarker)+1:])
+		if _, err := fmt.Sscanf(text, "n=%d addr=%s get=%s down=%s up=%s", &p.n, &p.addr, &p.code, &p.down, &p.up); err != nil {
+			// A failed probe has no up, and may have no address of the server's answer.
+			if _, err := fmt.Sscanf(text, "n=%d addr=%s get=%s", &p.n, &p.addr, &p.code); err != nil {
+				continue
+			}
+		}
+
+		p.line = strings.TrimSpace(line)
+		lines = append(lines, p)
+	}
+
+	return lines
 }
 
 // waitForProbe waits for a line of the probe after the nth with the payload whole on both
@@ -234,31 +317,11 @@ func waitForProbe(stateDir string, provider u.Provider, after int, timeout strin
 	var got probe
 
 	Eventually(func(g Gomega) {
-		content, err := os.ReadFile(filepath.Join(stateDir, provider.ConsoleFile))
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(string(content)).NotTo(ContainSubstring(sandboxMarker + " curl-missing"))
-
 		found := false
 
-		for _, line := range strings.Split(string(content), "\n") {
-			i := strings.Index(line, sandboxMarker+" n=")
-			if i < 0 {
-				continue
-			}
-
-			var (
-				p                    probe
-				code, down, up, addr string
-			)
-
-			text := strings.TrimSpace(line[i+len(sandboxMarker)+1:])
-			if _, err := fmt.Sscanf(text, "n=%d addr=%s get=%s down=%s up=%s", &p.n, &addr, &code, &down, &up); err != nil {
-				continue
-			}
-
-			if p.n > after && code == "200" && down == want && up == want {
-				p.line, p.addr, found = strings.TrimSpace(line), addr, true
-				got = p
+		for _, p := range probeLines(g, stateDir, provider) {
+			if p.n > after && p.code == "200" && p.down == want && p.up == want {
+				got, found = p, true
 
 				break
 			}

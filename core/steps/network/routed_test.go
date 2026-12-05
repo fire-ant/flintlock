@@ -200,3 +200,52 @@ func TestRoutedAttachPassesSources(t *testing.T) {
 	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
+
+// TestRoutedPolicy puts the policy of the spec in place when the link has another, records
+// it, and does nothing when the link has it or is not attached yet.
+func TestRoutedPolicy(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.Egress = &models.EgressPolicy{Mode: models.EgressNone}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	unattached := network.NewRoutedPolicy(vmid, iface, &models.NetworkInterfaceStatus{}, svc)
+	shouldDo, err := unattached.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeFalse(), "the attach puts the policy in place")
+
+	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", Egress: "internet"}
+	step := network.NewRoutedPolicy(vmid, iface, status, svc)
+
+	shouldDo, err = step.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeTrue())
+
+	svc.EXPECT().UpdateEgress(ctx, ports.RoutedPolicyInput{
+		VMID: *vmid, Network: "infra", HostDeviceName: "flnk00000001", Policy: iface.Egress,
+	}).Return("none", nil)
+
+	_, err = step.Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.Egress).To(g.Equal("none"))
+	g.Expect(status.Policy).To(g.Equal(iface.Egress))
+	g.Expect(status.Policy).NotTo(g.BeIdenticalTo(iface.Egress), "a copy")
+
+	shouldDo, err = step.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeFalse(), "the link has the policy of the spec")
+
+	// Back to the policy of the network.
+	iface.Egress = nil
+	svc.EXPECT().UpdateEgress(ctx, ports.RoutedPolicyInput{
+		VMID: *vmid, Network: "infra", HostDeviceName: "flnk00000001",
+	}).Return("internet", nil)
+
+	_, err = step.Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.Policy).To(g.BeNil())
+	g.Expect(status.Egress).To(g.Equal("internet"))
+}

@@ -132,6 +132,7 @@ func convertNetworkInterfaceToModel(netInt *types.NetworkInterface) *models.Netw
 	converted.Group = netInt.GetGroup()
 	converted.SharedAddresses = append([]string(nil), netInt.SharedAddresses...)
 	converted.RoutedPrefixes = append([]string(nil), netInt.RoutedPrefixes...)
+	converted.Egress = convertEgressPolicyToModel(netInt.Egress)
 
 	switch netInt.Type {
 	case types.NetworkInterface_MACVTAP:
@@ -319,6 +320,98 @@ func convertModelToNetworkInterface(modelNetInt *models.NetworkInterface) *types
 
 	if modelNetInt.Group != "" {
 		converted.Group = &modelNetInt.Group
+	}
+
+	converted.Egress = convertModelToEgressPolicy(modelNetInt.Egress)
+
+	return converted
+}
+
+// egressModes maps the modes of the API to those of the model; NETWORK is a nil policy.
+var egressModes = map[types.EgressPolicy_Mode]string{
+	types.EgressPolicy_NONE:     models.EgressNone,
+	types.EgressPolicy_INTERNET: models.EgressInternet,
+	types.EgressPolicy_ALLOW:    models.EgressAllow,
+}
+
+// convertEgressPolicyToModel converts a policy of the API. Nil and mode NETWORK are the
+// policy of the network, nil. A mode that the API does not know stays unknown, for the
+// validation to refuse.
+func convertEgressPolicyToModel(policy *types.EgressPolicy) *models.EgressPolicy {
+	if policy == nil || policy.Mode == types.EgressPolicy_NETWORK {
+		return nil
+	}
+
+	mode, ok := egressModes[policy.Mode]
+	if !ok {
+		mode = policy.Mode.String()
+	}
+
+	converted := &models.EgressPolicy{Mode: mode, Deny: append([]string(nil), policy.Deny...)}
+
+	for _, rule := range policy.Allow {
+		allow := models.EgressRule{Prefix: rule.GetPrefix()}
+
+		for _, ports := range rule.GetPorts() {
+			protocol := models.ProtocolTCP
+			if ports.GetProtocol() == types.PortRange_UDP {
+				protocol = models.ProtocolUDP
+			}
+
+			last := ports.GetLast()
+			if last == 0 {
+				last = ports.GetFirst()
+			}
+
+			allow.Ports = append(allow.Ports, models.PortRange{
+				Protocol: protocol, First: clampPort(ports.GetFirst()), Last: clampPort(last),
+			})
+		}
+
+		converted.Allow = append(converted.Allow, allow)
+	}
+
+	return converted
+}
+
+// clampPort makes a port of the API, a uint32, a uint16; one too big becomes 0, which the
+// validation refuses.
+func clampPort(port uint32) uint16 {
+	if port > 0xffff {
+		return 0
+	}
+
+	return uint16(port)
+}
+
+func convertModelToEgressPolicy(policy *models.EgressPolicy) *types.EgressPolicy {
+	if policy == nil {
+		return nil
+	}
+
+	converted := &types.EgressPolicy{Deny: append([]string(nil), policy.Deny...)}
+
+	for mode, name := range egressModes {
+		if name == policy.Mode {
+			converted.Mode = mode
+		}
+	}
+
+	for _, rule := range policy.Allow {
+		allow := &types.EgressRule{Prefix: rule.Prefix}
+
+		for _, ports := range rule.Ports {
+			protocol := types.PortRange_TCP
+			if ports.Protocol == models.ProtocolUDP {
+				protocol = types.PortRange_UDP
+			}
+
+			allow.Ports = append(allow.Ports, &types.PortRange{
+				Protocol: protocol, First: uint32(ports.First), Last: uint32(ports.Last),
+			})
+		}
+
+		converted.Allow = append(converted.Allow, allow)
 	}
 
 	return converted

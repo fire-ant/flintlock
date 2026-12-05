@@ -44,6 +44,7 @@ var (
 	errNoFreeAddress   = errors.New("no free address in the prefix of the routed network")
 	errNoMasquerade    = errors.New("the routed network has no masquerade")
 	errInvalidSource   = errors.New("invalid source of the guest")
+	errNotHeld         = errors.New("the service does not hold the routed link")
 	errAllocatedPrefix = errors.New("the network allocates the addresses of this prefix")
 )
 
@@ -437,6 +438,39 @@ func deleteLinkByName(name string) error {
 
 // guestAddress returns the address of the guest. The prefix length of the API does not
 // apply: the link routes the single address.
+// UpdateEgress puts the policy of the spec of an interface in place on its link, or the
+// policy of its network for none, and returns it as the status records it.
+func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput) (string, error) {
+	network, ok := s.networks[input.Network]
+	if !ok {
+		return "", fmt.Errorf("%w %q", errUnknownNetwork, input.Network)
+	}
+
+	egress := network.Egress
+	if input.Policy != nil {
+		egress = egressFromModel(input.Policy).withDNS(network.DNS)
+	}
+
+	policy, err := egress.policy()
+	if err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	link, held := s.links[input.HostDeviceName]
+	s.mu.Unlock()
+
+	if !held {
+		return "", fmt.Errorf("%w: %s", errNotHeld, input.HostDeviceName)
+	}
+
+	if err := link.UpdateEgress(policy); err != nil {
+		return "", fmt.Errorf("updating the egress policy of %s: %w", input.HostDeviceName, err)
+	}
+
+	return egress.String(), nil
+}
+
 // masqueradeOf returns the masquerade of a network, which it builds, or takes over from an
 // earlier flintlockd, the first time.
 func (s *service) masqueradeOf(network Network) (*chaindrive.Masquerade, error) {
@@ -678,6 +712,11 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 		}
 
 		result.egress = egress
+	}
+
+	// The policy of the spec of the interface is the one in place, whatever the link had.
+	if input.Policy != nil {
+		result.egress = egressFromModel(input.Policy).withDNS(network.DNS)
 	}
 
 	// The gateway and the masquerade are IPv4: an IPv6 guest keeps the link-local gateway

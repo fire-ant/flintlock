@@ -9,6 +9,9 @@ import (
 
 var (
 	errUIDRequired                        = errors.New("uid is required")
+	errNoInterface                        = errors.New("the microvm has no such interface")
+	errNotOnANetwork                      = errors.New("the interface is not on a network")
+	errMicroVMDeleted                     = errors.New("the microvm is being deleted")
 	errMacvtapNotSupported                = errors.New("macvtap network interfaces not supported by the microvm provider")
 	errVirtioFSNotSupported               = errors.New("virtiofs not supported by the microvm provider")
 	errGuestAgentNotSupported             = errors.New("guest agent (vsock) not supported by the microvm provider")

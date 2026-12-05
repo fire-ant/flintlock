@@ -46,11 +46,34 @@ service MicroVM {
     };
   }
   rpc ListMicroVMsStream(ListMicroVMsRequest) returns (stream ListMessage);
+  // UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
+  // while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
+  // reconciles the microVM.
+  rpc UpdateNetworkPolicy(UpdateNetworkPolicyRequest) returns (UpdateNetworkPolicyResponse) {
+    option (google.api.http) = {
+      put: "/v1alpha1/microvm/{uid}/interface/{device_id}/egress"
+      body: "egress"
+    };
+  }
   rpc ServerInfo(google.protobuf.Empty) returns (ServerInfoResponse) {
     option (google.api.http) = {
       get: "/v1alpha1/serverinfo"
     };
   }
+}
+
+message UpdateNetworkPolicyRequest {
+  // Uid is the UID of the microVM.
+  string uid = 1;
+  // DeviceId is the device_id of the interface.
+  string device_id = 2;
+  // Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy
+  // of the network.
+  flintlock.types.EgressPolicy egress = 3;
+}
+
+message UpdateNetworkPolicyResponse {
+  flintlock.types.MicroVM microvm = 1;
 }
 
 message CreateMicroVMRequest {

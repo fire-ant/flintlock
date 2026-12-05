@@ -382,3 +382,67 @@ func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM)
 
 	return nil
 }
+
+// UpdateNetworkPolicy changes the egress policy of an interface on a network. The policy is
+// saved first, as the spec of the microVM, so a crash before the link gets it loses nothing:
+// the reconcile of the microVM applies it, and an adoption after a restart puts it in place.
+func (a *app) UpdateNetworkPolicy(
+	ctx context.Context, uid, deviceID string, policy *models.EgressPolicy,
+) (*models.MicroVM, error) {
+	logger := log.GetLogger(ctx).WithField("component", "app")
+	logger.Trace("updating the network policy of a microvm")
+
+	if uid == "" {
+		return nil, errUIDRequired
+	}
+
+	found, err := a.ports.Repo.Get(ctx, ports.RepositoryGetOptions{UID: uid})
+	if err != nil {
+		return nil, fmt.Errorf("getting microvm %s: %w", uid, err)
+	}
+
+	if found == nil {
+		return nil, specNotFoundError{uid: uid}
+	}
+
+	if found.Spec.DeletedAt != 0 {
+		return nil, fmt.Errorf("%w: %s", errMicroVMDeleted, uid)
+	}
+
+	var iface *models.NetworkInterface
+
+	for i := range found.Spec.NetworkInterfaces {
+		if found.Spec.NetworkInterfaces[i].GuestDeviceName == deviceID {
+			iface = &found.Spec.NetworkInterfaces[i]
+		}
+	}
+
+	switch {
+	case iface == nil:
+		return nil, fmt.Errorf("%w: %s of %s", errNoInterface, deviceID, uid)
+	case iface.Network == "":
+		return nil, fmt.Errorf("%w: %s of %s", errNotOnANetwork, deviceID, uid)
+	}
+
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+
+	iface.Egress = policy.Clone()
+	found.Status.Retry = 0
+
+	saved, err := a.ports.Repo.Save(ctx, found)
+	if err != nil {
+		return nil, fmt.Errorf("saving the network policy of microvm %s: %w", uid, err)
+	}
+
+	if err := a.ports.EventService.Publish(ctx, defaults.TopicMicroVMEvents, &events.MicroVMSpecUpdated{
+		ID:        found.ID.Name(),
+		Namespace: found.ID.Namespace(),
+		UID:       found.ID.UID(),
+	}); err != nil {
+		return nil, fmt.Errorf("publishing microvm updated event: %w", err)
+	}
+
+	return saved, nil
+}

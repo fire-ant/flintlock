@@ -117,6 +117,57 @@ groups across hosts. A network that allocates refuses shared addresses and
 routed prefixes in the prefix of its gateway, which it could give to another
 guest.
 
+## The egress policy of an interface
+
+An interface can have an egress policy of its own, in place of the policy of
+its network, and `UpdateNetworkPolicy` changes it while the microVM runs:
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "network": "sandbox",
+  "egress": {
+    "mode": "ALLOW",
+    "allow": [{ "prefix": "203.0.113.10/32", "ports": [{ "protocol": "TCP", "first": 443 }] }]
+  }
+}
+```
+
+```
+PUT /v1alpha1/microvm/{uid}/interface/eth0/egress
+{ "mode": "NONE" }
+```
+
+Mode `NETWORK` goes back to the policy of the network. The DNS servers of the
+network stay reachable on port 53 with any mode but `NONE`.
+
+```mermaid
+sequenceDiagram
+    participant C as caller
+    participant A as flintlockd API
+    participant R as repository
+    participant P as reconcile plan
+    participant S as routed service
+    participant L as link (chaindrive)
+    C->>A: UpdateNetworkPolicy(uid, eth0, policy)
+    A->>A: validate the policy
+    A->>R: save the spec with the policy
+    A-->>C: the microVM, with the new spec
+    A->>P: microVM updated
+    P->>P: the policy of the link differs from the spec
+    P->>S: UpdateEgress(primary, policy)
+    S->>L: UpdateEgress: the rules, in an order that never passes more than both
+    P->>R: record the policy in the status
+```
+
+The policy is saved before the link gets it. A crash after the save, before
+or after the link got it, loses nothing: the next flintlockd adopts the link
+with the policy of the spec, whatever rules the link had. The new policy
+applies to the next packet that the guest sends, on connections that it
+opened before too. Its replies to connections that peers opened to it pass
+with `INTERNET` and `ALLOW`, unless a deny drops them; `NONE` drops them too.
+
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no
@@ -345,7 +396,7 @@ stateDiagram-v2
     Adopt --> Held: completely pinned at this layout, the programs of this version in place
     Adopt --> Replaced: not completely pinned, or another layout
     Replaced --> Held: a new instance, make before break
-    Adopt --> Refused: devices, routes, frozen configuration or maps differ, and its primary is there
+    Adopt --> Refused: devices, routes, frozen configuration or sources differ, and its primary is there
     Adopt --> Build: its primary is gone, and the stale pins go
     Build --> Held: Create, pinned
     Held --> [*]: Detach removes the pins and the link
@@ -363,9 +414,13 @@ Adopt, in chaindrive, has three outcomes:
   old one, pinned beside it, and then takes the place of its pins. The flows
   of the old instance are lost.
 - **Refuse** a link whose devices, routes, frozen configuration (the MAC of
-  the guest, its tenant mark, the indexes of its devices) or maps are not what
-  the microVM needs. It is never removed to recover, since the VMM of a
+  the guest, its tenant mark, the indexes of its devices) or sources are not
+  what the microVM needs. It is never removed to recover, since the VMM of a
   running microVM uses it.
+
+Whichever the outcome, an adopted link gets the egress policy of the spec of
+its interface, from whatever rules it had (see
+[The egress policy of an interface](#the-egress-policy-of-an-interface)).
 
 When flintlockd starts, before its API and controllers run, it lists the
 microVMs in its repository and sweeps the links of those that are not in it:

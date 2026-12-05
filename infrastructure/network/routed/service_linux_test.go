@@ -922,3 +922,53 @@ func TestAttachSources(t *testing.T) {
 		g.Expect(err).To(g.MatchError(g.ContainSubstring("the network allocates the addresses of this prefix")))
 	}
 }
+
+// TestUpdateEgress attaches an interface with a policy of its own, changes it on the held
+// link, goes back to the policy of the network, and adopts the link after a restart with
+// the policy of the spec, which the recorded one does not hold.
+func TestUpdateEgress(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, h := newService(t)
+
+	allow := &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{
+		Prefix: "10.0.0.0/8", Ports: []models.PortRange{{Protocol: models.ProtocolTCP, First: 443, Last: 443}},
+	}}}
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", Policy: &models.EgressPolicy{Mode: models.EgressNone},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(got.Egress).To(g.Equal("none"))
+
+	update := func(svc ports.RoutedNetworkService, policy *models.EgressPolicy) (string, error) {
+		return svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
+			VMID: vmid(t), Network: "infra", HostDeviceName: got.HostDeviceName, Policy: policy,
+		})
+	}
+
+	g.Expect(update(svc, allow)).To(g.Equal("allow;allow=10.0.0.0/8:tcp:443"))
+	g.Expect(update(svc, nil)).To(g.BeEmpty(), "the network has no policy")
+	g.Expect(update(svc, allow)).To(g.Equal("allow;allow=10.0.0.0/8:tcp:443"))
+
+	restarted := h.service()
+	_, err = update(restarted, allow)
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("does not hold")), "nothing is held before an adoption")
+
+	// The link has the allow list, and the spec has none since, which flintlockd saved but
+	// did not put in place before it stopped.
+	again, err := restarted.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", MAC: got.MAC,
+		Recorded: true, MTU: got.RouteMTU, Egress: "allow;allow=10.0.0.0/8:tcp:443",
+		Policy: &models.EgressPolicy{Mode: models.EgressNone},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(again.Index).To(g.Equal(got.Index), "adopted, not built again")
+	g.Expect(again.Egress).To(g.Equal("none"))
+	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
+}

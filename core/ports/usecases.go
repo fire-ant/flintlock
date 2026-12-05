@@ -12,6 +12,9 @@ type MicroVMCommandUseCases interface {
 	CreateMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.MicroVM, error)
 	// DeleteMicroVM is a use case for deleting a microvm.
 	DeleteMicroVM(ctx context.Context, vmid string) error
+	// UpdateNetworkPolicy is a use case for changing the egress policy of an interface of a
+	// microvm on a network while it runs. Nil is the policy of the network.
+	UpdateNetworkPolicy(ctx context.Context, uid, deviceID string, policy *models.EgressPolicy) (*models.MicroVM, error)
 }
 
 // MicroVMQueryUseCases is the interface for uses cases that are queries for microvms.

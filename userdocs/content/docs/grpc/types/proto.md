@@ -10,6 +10,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/types/microv
     - [Balloon](#flintlock-types-Balloon)
     - [CPUConfig](#flintlock-types-CPUConfig)
     - [ContainerVolumeSource](#flintlock-types-ContainerVolumeSource)
+    - [EgressPolicy](#flintlock-types-EgressPolicy)
+    - [EgressRule](#flintlock-types-EgressRule)
     - [Initrd](#flintlock-types-Initrd)
     - [Kernel](#flintlock-types-Kernel)
     - [Kernel.CmdlineEntry](#flintlock-types-Kernel-CmdlineEntry)
@@ -24,15 +26,18 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/types/microv
     - [NetworkInterface](#flintlock-types-NetworkInterface)
     - [NetworkInterfaceStatus](#flintlock-types-NetworkInterfaceStatus)
     - [NetworkOverrides](#flintlock-types-NetworkOverrides)
+    - [PortRange](#flintlock-types-PortRange)
     - [StaticAddress](#flintlock-types-StaticAddress)
     - [VirtioFSVolumeSource](#flintlock-types-VirtioFSVolumeSource)
     - [Volume](#flintlock-types-Volume)
     - [VolumeSource](#flintlock-types-VolumeSource)
     - [VolumeStatus](#flintlock-types-VolumeStatus)
   
+    - [EgressPolicy.Mode](#flintlock-types-EgressPolicy-Mode)
     - [MicroVMStatus.MicroVMState](#flintlock-types-MicroVMStatus-MicroVMState)
     - [Mount.MountType](#flintlock-types-Mount-MountType)
     - [NetworkInterface.IfaceType](#flintlock-types-NetworkInterface-IfaceType)
+    - [PortRange.Protocol](#flintlock-types-PortRange-Protocol)
     - [VolumeMode](#flintlock-types-VolumeMode)
   
 - [Scalar Value Types](#scalar-value-types)
@@ -86,6 +91,41 @@ ContainerVolumeSource represents the details of a volume coming from a OCI image
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | image | [string](#string) |  | Image specifies the conatiner image to use for the volume. |
+
+
+
+
+
+
+<a name="flintlock-types-EgressPolicy"></a>
+
+### EgressPolicy
+EgressPolicy is what a guest may send to (ADR 1433). The DNS servers of the guest stay
+reachable on UDP and TCP port 53 with any mode but NONE, and the metadata services of
+cloud providers are always blocked.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| mode | [EgressPolicy.Mode](#flintlock-types-EgressPolicy-Mode) |  |  |
+| allow | [EgressRule](#flintlock-types-EgressRule) | repeated | Allow are destinations that the guest may reach: the only ones with ALLOW, exceptions to the denied ranges with INTERNET. |
+| deny | [string](#string) | repeated | Deny are prefixes that the guest may not reach, replies included. |
+
+
+
+
+
+
+<a name="flintlock-types-EgressRule"></a>
+
+### EgressRule
+EgressRule is a destination of an egress policy.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| prefix | [string](#string) |  | Prefix is the destination, in CIDR notation. |
+| ports | [PortRange](#flintlock-types-PortRange) | repeated | Ports limit the rule to these ports. None means every protocol and port. |
 
 
 
@@ -310,6 +350,7 @@ Mount represents a volume mount point.
 | group | [string](#string) | optional | Group is the group of microVMs that may share addresses, such as the nodes of one cluster (ADR 1436). A shared address of one group is refused to the microVMs of another group on the same network of the host. |
 | shared_addresses | [string](#string) | repeated | SharedAddresses are virtual IPs that the guest may send from, such as the endpoint of a control plane, which the microVMs of its group share (ADR 1436). Routes to them belong to whoever moves them, such as a routing agent of the host. They need a network and a group. |
 | routed_prefixes | [string](#string) | repeated | RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod network (ADR 1436). The network routes them to the guest. They need a network. |
+| egress | [EgressPolicy](#flintlock-types-EgressPolicy) | optional | Egress is the egress policy of the guest on its network, in place of the policy of the network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
 
 
 
@@ -342,6 +383,23 @@ NetworkOverrides represents override values for a network interface.
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | bridge_name | [string](#string) | optional | BridgeName is the name of the Linux bridge to attach TAP devices to. This overrides any value set at the overall flintlock level. |
+
+
+
+
+
+
+<a name="flintlock-types-PortRange"></a>
+
+### PortRange
+PortRange is a range of ports of a protocol.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| protocol | [PortRange.Protocol](#flintlock-types-PortRange-Protocol) |  |  |
+| first | [uint32](#uint32) |  | First is the first port of the range. |
+| last | [uint32](#uint32) |  | Last is the last port of the range. Zero means first. |
 
 
 
@@ -439,6 +497,20 @@ VolumeSource is the source of a volume. Based loosely on the volumes in Kubernet
  <!-- end messages -->
 
 
+<a name="flintlock-types-EgressPolicy-Mode"></a>
+
+### EgressPolicy.Mode
+
+
+| Name | Number | Description |
+| ---- | ------ | ----------- |
+| NETWORK | 0 | NETWORK is the policy of the network of the interface. |
+| NONE | 1 | NONE drops everything that the guest sends. |
+| INTERNET | 2 | INTERNET passes public destinations and drops ranges that are not globally reachable, but those of allow. |
+| ALLOW | 3 | ALLOW passes the destinations of allow only. |
+
+
+
 <a name="flintlock-types-MicroVMStatus-MicroVMState"></a>
 
 ### MicroVMStatus.MicroVMState
@@ -475,6 +547,18 @@ VolumeSource is the source of a volume. Based loosely on the volumes in Kubernet
 | ---- | ------ | ----------- |
 | MACVTAP | 0 | MACVTAP represents a network interface that is macvtap. |
 | TAP | 1 | TAP represents a network interface that is a tap. |
+
+
+
+<a name="flintlock-types-PortRange-Protocol"></a>
+
+### PortRange.Protocol
+
+
+| Name | Number | Description |
+| ---- | ------ | ----------- |
+| TCP | 0 |  |
+| UDP | 1 |  |
 
 
 

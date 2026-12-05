@@ -20,12 +20,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	MicroVM_CreateMicroVM_FullMethodName      = "/microvm.services.api.v1alpha1.MicroVM/CreateMicroVM"
-	MicroVM_DeleteMicroVM_FullMethodName      = "/microvm.services.api.v1alpha1.MicroVM/DeleteMicroVM"
-	MicroVM_GetMicroVM_FullMethodName         = "/microvm.services.api.v1alpha1.MicroVM/GetMicroVM"
-	MicroVM_ListMicroVMs_FullMethodName       = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMs"
-	MicroVM_ListMicroVMsStream_FullMethodName = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMsStream"
-	MicroVM_ServerInfo_FullMethodName         = "/microvm.services.api.v1alpha1.MicroVM/ServerInfo"
+	MicroVM_CreateMicroVM_FullMethodName       = "/microvm.services.api.v1alpha1.MicroVM/CreateMicroVM"
+	MicroVM_DeleteMicroVM_FullMethodName       = "/microvm.services.api.v1alpha1.MicroVM/DeleteMicroVM"
+	MicroVM_GetMicroVM_FullMethodName          = "/microvm.services.api.v1alpha1.MicroVM/GetMicroVM"
+	MicroVM_ListMicroVMs_FullMethodName        = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMs"
+	MicroVM_ListMicroVMsStream_FullMethodName  = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMsStream"
+	MicroVM_UpdateNetworkPolicy_FullMethodName = "/microvm.services.api.v1alpha1.MicroVM/UpdateNetworkPolicy"
+	MicroVM_ServerInfo_FullMethodName          = "/microvm.services.api.v1alpha1.MicroVM/ServerInfo"
 )
 
 // MicroVMClient is the client API for MicroVM service.
@@ -39,6 +40,10 @@ type MicroVMClient interface {
 	GetMicroVM(ctx context.Context, in *GetMicroVMRequest, opts ...grpc.CallOption) (*GetMicroVMResponse, error)
 	ListMicroVMs(ctx context.Context, in *ListMicroVMsRequest, opts ...grpc.CallOption) (*ListMicroVMsResponse, error)
 	ListMicroVMsStream(ctx context.Context, in *ListMicroVMsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListMessage], error)
+	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
+	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
+	// reconciles the microVM.
+	UpdateNetworkPolicy(ctx context.Context, in *UpdateNetworkPolicyRequest, opts ...grpc.CallOption) (*UpdateNetworkPolicyResponse, error)
 	ServerInfo(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ServerInfoResponse, error)
 }
 
@@ -109,6 +114,16 @@ func (c *microVMClient) ListMicroVMsStream(ctx context.Context, in *ListMicroVMs
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MicroVM_ListMicroVMsStreamClient = grpc.ServerStreamingClient[ListMessage]
 
+func (c *microVMClient) UpdateNetworkPolicy(ctx context.Context, in *UpdateNetworkPolicyRequest, opts ...grpc.CallOption) (*UpdateNetworkPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateNetworkPolicyResponse)
+	err := c.cc.Invoke(ctx, MicroVM_UpdateNetworkPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *microVMClient) ServerInfo(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ServerInfoResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ServerInfoResponse)
@@ -130,6 +145,10 @@ type MicroVMServer interface {
 	GetMicroVM(context.Context, *GetMicroVMRequest) (*GetMicroVMResponse, error)
 	ListMicroVMs(context.Context, *ListMicroVMsRequest) (*ListMicroVMsResponse, error)
 	ListMicroVMsStream(*ListMicroVMsRequest, grpc.ServerStreamingServer[ListMessage]) error
+	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
+	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
+	// reconciles the microVM.
+	UpdateNetworkPolicy(context.Context, *UpdateNetworkPolicyRequest) (*UpdateNetworkPolicyResponse, error)
 	ServerInfo(context.Context, *emptypb.Empty) (*ServerInfoResponse, error)
 }
 
@@ -154,6 +173,9 @@ func (UnimplementedMicroVMServer) ListMicroVMs(context.Context, *ListMicroVMsReq
 }
 func (UnimplementedMicroVMServer) ListMicroVMsStream(*ListMicroVMsRequest, grpc.ServerStreamingServer[ListMessage]) error {
 	return status.Errorf(codes.Unimplemented, "method ListMicroVMsStream not implemented")
+}
+func (UnimplementedMicroVMServer) UpdateNetworkPolicy(context.Context, *UpdateNetworkPolicyRequest) (*UpdateNetworkPolicyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateNetworkPolicy not implemented")
 }
 func (UnimplementedMicroVMServer) ServerInfo(context.Context, *emptypb.Empty) (*ServerInfoResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ServerInfo not implemented")
@@ -261,6 +283,24 @@ func _MicroVM_ListMicroVMsStream_Handler(srv interface{}, stream grpc.ServerStre
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MicroVM_ListMicroVMsStreamServer = grpc.ServerStreamingServer[ListMessage]
 
+func _MicroVM_UpdateNetworkPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateNetworkPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MicroVMServer).UpdateNetworkPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MicroVM_UpdateNetworkPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MicroVMServer).UpdateNetworkPolicy(ctx, req.(*UpdateNetworkPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _MicroVM_ServerInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
@@ -301,6 +341,10 @@ var MicroVM_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListMicroVMs",
 			Handler:    _MicroVM_ListMicroVMs_Handler,
+		},
+		{
+			MethodName: "UpdateNetworkPolicy",
+			Handler:    _MicroVM_UpdateNetworkPolicy_Handler,
 		},
 		{
 			MethodName: "ServerInfo",

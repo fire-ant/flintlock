@@ -267,3 +267,33 @@ func (s *server) ServerInfo(_ context.Context, _ *emptypb.Empty) (*mvmv1.ServerI
 
 	return resp, nil
 }
+
+func (s *server) UpdateNetworkPolicy(
+	ctx context.Context, req *mvmv1.UpdateNetworkPolicyRequest,
+) (*mvmv1.UpdateNetworkPolicyResponse, error) {
+	logger := log.GetLogger(ctx)
+
+	if req == nil || req.Uid == "" || req.DeviceId == "" {
+		logger.Error("invalid update network policy request")
+
+		//nolint:wrapcheck // don't wrap grpc errors when using the status package
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+
+	logger.Infof("updating the network policy of interface %s of microvm %s", req.DeviceId, req.Uid)
+
+	updated, err := s.commandUC.UpdateNetworkPolicy(ctx, req.Uid, req.DeviceId, convertEgressPolicyToModel(req.Egress))
+	if err != nil {
+		logger.Errorf("failed to update the network policy: %s", err)
+
+		return nil, fmt.Errorf("updating the network policy: %w", err)
+	}
+
+	return &mvmv1.UpdateNetworkPolicyResponse{
+		Microvm: &types.MicroVM{
+			Version: int32(updated.Version),
+			Spec:    convertModelToMicroVMSpec(updated),
+			Status:  convertModelToMicroVMStatus(updated),
+		},
+	}, nil
+}

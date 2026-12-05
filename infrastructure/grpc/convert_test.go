@@ -240,3 +240,37 @@ func TestConvert_NetworkRoundTrip(t *testing.T) {
 	g.Expect(plain.BridgeName).To(g.BeEmpty())
 	g.Expect(plain.Network).To(g.BeEmpty())
 }
+
+func TestConvert_EgressPolicyRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	policy := &types.EgressPolicy{
+		Mode: types.EgressPolicy_ALLOW,
+		Allow: []*types.EgressRule{{Prefix: "203.0.113.0/24", Ports: []*types.PortRange{
+			{Protocol: types.PortRange_TCP, First: 443},
+			{Protocol: types.PortRange_UDP, First: 8000, Last: 8100},
+		}}},
+		Deny: []string{"198.51.100.0/24"},
+	}
+
+	model := convertEgressPolicyToModel(policy)
+	g.Expect(model).To(g.Equal(&models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{
+		Prefix: "203.0.113.0/24", Ports: []models.PortRange{
+			{Protocol: models.ProtocolTCP, First: 443, Last: 443},
+			{Protocol: models.ProtocolUDP, First: 8000, Last: 8100},
+		},
+	}}, Deny: []string{"198.51.100.0/24"}}), "a single port has its first port as the last")
+
+	back := convertModelToEgressPolicy(model)
+	g.Expect(back.Mode).To(g.Equal(types.EgressPolicy_ALLOW))
+	g.Expect(back.Allow[0].Ports[1].Last).To(g.Equal(uint32(8100)))
+
+	g.Expect(convertEgressPolicyToModel(&types.EgressPolicy{Mode: types.EgressPolicy_NETWORK})).To(g.BeNil(),
+		"NETWORK is the policy of the network")
+	g.Expect(convertEgressPolicyToModel(nil)).To(g.BeNil())
+
+	tooBig := convertEgressPolicyToModel(&types.EgressPolicy{Mode: types.EgressPolicy_ALLOW, Allow: []*types.EgressRule{{
+		Prefix: "203.0.113.0/24", Ports: []*types.PortRange{{First: 70000}},
+	}}})
+	g.Expect(tooBig.Validate()).To(g.MatchError(models.ErrInvalidEgress), "a port beyond 65535 is refused")
+}

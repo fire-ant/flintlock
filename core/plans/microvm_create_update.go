@@ -260,6 +260,11 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 				return fmt.Errorf("adding routed attach step: %w", err)
 			}
 
+			policy := network.NewRoutedPolicy(&vm.ID, &iface, status, svcs.RoutedNetworkService)
+			if err := p.addStep(ctx, policy); err != nil {
+				return fmt.Errorf("adding routed policy step: %w", err)
+			}
+
 			continue
 		}
 

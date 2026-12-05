@@ -74,3 +74,68 @@ func TestCheckNetworksWithoutSharedAddresses(t *testing.T) {
 	g.Expect(a.checkNetworks(context.Background(), microVMOn("cp", "infra", "cluster-a", "10.1.0.100"))).
 		To(g.MatchError(g.ContainSubstring("containerd is down")))
 }
+
+// TestUpdateNetworkPolicy saves the policy of an interface on a network and publishes an
+// update, and refuses an interface that is not there or not on a network, a policy that is
+// not valid, and a microVM that is being deleted.
+func TestUpdateNetworkPolicy(t *testing.T) {
+	ctx := context.Background()
+	none := &models.EgressPolicy{Mode: models.EgressNone}
+
+	newApp := func(t *testing.T, vm *models.MicroVM) (*app, *mock.MockMicroVMRepository, *mock.MockEventService) {
+		t.Helper()
+
+		ctrl := gomock.NewController(t)
+		repo, events := mock.NewMockMicroVMRepository(ctrl), mock.NewMockEventService(ctrl)
+		repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(vm, nil).AnyTimes()
+
+		return &app{ports: &ports.Collection{Repo: repo, EventService: events}}, repo, events
+	}
+
+	t.Run("saves and publishes", func(t *testing.T) {
+		g.RegisterTestingT(t)
+
+		vm := microVMOn("cp", "infra", "")
+		a, repo, events := newApp(t, vm)
+
+		repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, saved *models.MicroVM) (*models.MicroVM, error) {
+				g.Expect(saved.Spec.NetworkInterfaces[0].Egress).To(g.Equal(none))
+
+				return saved, nil
+			})
+		events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+		updated, err := a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", none)
+		g.Expect(err).NotTo(g.HaveOccurred())
+		g.Expect(updated.Spec.NetworkInterfaces[0].Egress).To(g.Equal(none))
+	})
+
+	for _, tc := range []struct {
+		name   string
+		vm     *models.MicroVM
+		device string
+		policy *models.EgressPolicy
+		err    error
+	}{
+		{"no such interface", microVMOn("cp", "infra", ""), "eth9", none, errNoInterface},
+		{"not on a network", microVMOn("cp", "", ""), "eth0", none, errNotOnANetwork},
+		{"a policy that is not valid", microVMOn("cp", "infra", ""), "eth0", &models.EgressPolicy{Mode: "all"},
+			models.ErrInvalidEgress},
+		{"a microvm being deleted", func() *models.MicroVM {
+			vm := microVMOn("cp", "infra", "")
+			vm.Spec.DeletedAt = 1
+
+			return vm
+		}(), "eth0", none, errMicroVMDeleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			a, _, _ := newApp(t, tc.vm)
+
+			_, err := a.UpdateNetworkPolicy(ctx, "uid-cp", tc.device, tc.policy)
+			g.Expect(err).To(g.MatchError(tc.err))
+		})
+	}
+}

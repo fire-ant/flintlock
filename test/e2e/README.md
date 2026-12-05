@@ -173,6 +173,9 @@ private registry tests use the first of the providers.
   ports outside the local port range of the host. The guest must keep
   reaching the server while flintlockd is stopped and after the next one
   adopts its link, and one program on the uplink must serve both guests.
+  `UpdateNetworkPolicy` then cuts the guest off with mode `NONE`: its probes
+  must fail, also after a restart of flintlockd, until mode `NETWORK` gives
+  it the policy of the network again.
 
 ### What shows that a MicroVM is running
 

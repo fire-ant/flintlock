@@ -168,6 +168,53 @@ message NetworkInterface {
   // RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod
   // network (ADR 1436). The network routes them to the guest. They need a network.
   repeated string routed_prefixes = 10;
+  // Egress is the egress policy of the guest on its network, in place of the policy of the
+  // network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs.
+  optional EgressPolicy egress = 11;
+}
+
+// EgressPolicy is what a guest may send to (ADR 1433). The DNS servers of the guest stay
+// reachable on UDP and TCP port 53 with any mode but NONE, and the metadata services of
+// cloud providers are always blocked.
+message EgressPolicy {
+  enum Mode {
+    // NETWORK is the policy of the network of the interface.
+    NETWORK = 0;
+    // NONE drops everything that the guest sends.
+    NONE = 1;
+    // INTERNET passes public destinations and drops ranges that are not globally
+    // reachable, but those of allow.
+    INTERNET = 2;
+    // ALLOW passes the destinations of allow only.
+    ALLOW = 3;
+  }
+  Mode mode = 1;
+  // Allow are destinations that the guest may reach: the only ones with ALLOW, exceptions
+  // to the denied ranges with INTERNET.
+  repeated EgressRule allow = 2;
+  // Deny are prefixes that the guest may not reach, replies included.
+  repeated string deny = 3;
+}
+
+// EgressRule is a destination of an egress policy.
+message EgressRule {
+  // Prefix is the destination, in CIDR notation.
+  string prefix = 1;
+  // Ports limit the rule to these ports. None means every protocol and port.
+  repeated PortRange ports = 2;
+}
+
+// PortRange is a range of ports of a protocol.
+message PortRange {
+  enum Protocol {
+    TCP = 0;
+    UDP = 1;
+  }
+  Protocol protocol = 1;
+  // First is the first port of the range.
+  uint32 first = 2;
+  // Last is the last port of the range. Zero means first.
+  uint32 last = 3;
 }
 
 // StaticAddress represents a static IPv4 or IPv6 address.

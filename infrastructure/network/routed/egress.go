@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
@@ -45,6 +46,34 @@ func (p egressPolicy) String() string {
 	}
 
 	return strings.Join(parts, ";")
+}
+
+// egressFromModel returns the policy of the spec of an interface in the form of the options of
+// a network.
+func egressFromModel(policy *models.EgressPolicy) egressPolicy {
+	result := egressPolicy{mode: policy.Mode, deny: slices.Clone(policy.Deny)}
+
+	for _, rule := range policy.Allow {
+		text := rule.Prefix
+
+		ports := make([]string, 0, len(rule.Ports))
+		for _, port := range rule.Ports {
+			value := fmt.Sprintf("%s:%d", port.Protocol, port.First)
+			if port.Last != port.First {
+				value += fmt.Sprintf("-%d", port.Last)
+			}
+
+			ports = append(ports, value)
+		}
+
+		if len(ports) > 0 {
+			text += ":" + strings.Join(ports, "+")
+		}
+
+		result.allow = append(result.allow, text)
+	}
+
+	return result
 }
 
 // parseEgressText parses a policy that the status of an interface records.

@@ -1,0 +1,88 @@
+package network
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sirupsen/logrus"
+
+	"github.com/liquidmetal-dev/flintlock/core/errors"
+	"github.com/liquidmetal-dev/flintlock/core/models"
+	"github.com/liquidmetal-dev/flintlock/core/ports"
+	"github.com/liquidmetal-dev/flintlock/pkg/log"
+	"github.com/liquidmetal-dev/flintlock/pkg/planner"
+)
+
+// NewRoutedPolicy returns the step that puts the egress policy of the spec of an interface
+// in place on its routed link, after UpdateNetworkPolicy changed it.
+func NewRoutedPolicy(vmid *models.VMID,
+	iface *models.NetworkInterface,
+	status *models.NetworkInterfaceStatus,
+	svc ports.RoutedNetworkService,
+) planner.Procedure {
+	return &routedPolicy{vmid: vmid, iface: iface, status: status, svc: svc}
+}
+
+type routedPolicy struct {
+	vmid   *models.VMID
+	iface  *models.NetworkInterface
+	status *models.NetworkInterfaceStatus
+
+	svc ports.RoutedNetworkService
+}
+
+// Name is the name of the procedure/operation.
+func (s *routedPolicy) Name() string {
+	return "network_routed_policy"
+}
+
+// ShouldDo is true when the link has another policy than the spec. The link of an interface
+// that is not attached yet gets the policy of the spec when it is attached.
+func (s *routedPolicy) ShouldDo(_ context.Context) (bool, error) {
+	if s.status == nil || s.status.HostDeviceName == "" {
+		return false, nil
+	}
+
+	return !s.status.Policy.Equal(s.iface.Egress), nil
+}
+
+// Do puts the policy in place and records it.
+func (s *routedPolicy) Do(ctx context.Context) ([]planner.Procedure, error) {
+	network, routed := s.iface.RoutedNetwork()
+
+	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
+		"step":    s.Name(),
+		"iface":   s.iface.GuestDeviceName,
+		"network": network,
+	})
+	logger.Debug("running step to update the egress policy of a routed network")
+
+	if s.status == nil {
+		return nil, errors.ErrMissingStatusInfo
+	}
+
+	if !routed {
+		return nil, fmt.Errorf("%w: %s", errNotRouted, s.iface.GuestDeviceName)
+	}
+
+	// An attach of this plan, which adopted the link, may have put the policy in place.
+	if s.status.Policy.Equal(s.iface.Egress) {
+		return nil, nil
+	}
+
+	text, err := s.svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
+		VMID: *s.vmid, Network: network, HostDeviceName: s.status.HostDeviceName, Policy: s.iface.Egress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("updating the egress policy of interface %s: %w", s.iface.GuestDeviceName, err)
+	}
+
+	s.status.Egress = text
+	s.status.Policy = s.iface.Egress.Clone()
+
+	return nil, nil
+}
+
+func (s *routedPolicy) Verify(_ context.Context) error {
+	return nil
+}

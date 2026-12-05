@@ -154,6 +154,21 @@ type RoutedNetworkService interface {
 	// UIDs are not in live. flintlockd sweeps when it starts, before it accepts or reconciles
 	// microVMs, with the UIDs of all the microVMs in its repository.
 	Sweep(ctx context.Context, live []string) error
+	// UpdateEgress puts an egress policy in place on the routed link that the service holds,
+	// and returns it as the status records it.
+	UpdateEgress(ctx context.Context, input RoutedPolicyInput) (string, error)
+}
+
+// RoutedPolicyInput is the egress policy of an interface on a routed network.
+type RoutedPolicyInput struct {
+	// VMID is the microVM of the interface.
+	VMID models.VMID
+	// Network is the name of the routed network.
+	Network string
+	// HostDeviceName is the primary of the link.
+	HostDeviceName string
+	// Policy is the policy of the spec of the interface. Nil is the policy of the network.
+	Policy *models.EgressPolicy
 }
 
 type RoutedAttachInput struct {
@@ -170,6 +185,9 @@ type RoutedAttachInput struct {
 	Shared []string
 	// Routed are prefixes that the guest routes, which the network routes to it.
 	Routed []string
+	// Policy is the egress policy of the spec of the interface, which an adopted link gets
+	// whatever its rules were. Nil is the policy of the network, or the one recorded.
+	Policy *models.EgressPolicy
 	// AddressGateway is the gateway of the address in the API, if it gives one. It must be
 	// the gateway of the network.
 	AddressGateway string

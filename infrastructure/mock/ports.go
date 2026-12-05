@@ -664,6 +664,21 @@ func (mr *MockRoutedNetworkServiceMockRecorder) Sweep(arg0, arg1 interface{}) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Sweep", reflect.TypeOf((*MockRoutedNetworkService)(nil).Sweep), arg0, arg1)
 }
 
+// UpdateEgress mocks base method.
+func (m *MockRoutedNetworkService) UpdateEgress(arg0 context.Context, arg1 ports.RoutedPolicyInput) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateEgress", arg0, arg1)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateEgress indicates an expected call of UpdateEgress.
+func (mr *MockRoutedNetworkServiceMockRecorder) UpdateEgress(arg0, arg1 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateEgress", reflect.TypeOf((*MockRoutedNetworkService)(nil).UpdateEgress), arg0, arg1)
+}
+
 // MockMicroVMCommandUseCases is a mock of MicroVMCommandUseCases interface.
 type MockMicroVMCommandUseCases struct {
 	ctrl     *gomock.Controller
@@ -714,6 +729,21 @@ func (m *MockMicroVMCommandUseCases) DeleteMicroVM(arg0 context.Context, arg1 st
 func (mr *MockMicroVMCommandUseCasesMockRecorder) DeleteMicroVM(arg0, arg1 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteMicroVM", reflect.TypeOf((*MockMicroVMCommandUseCases)(nil).DeleteMicroVM), arg0, arg1)
+}
+
+// UpdateNetworkPolicy mocks base method.
+func (m *MockMicroVMCommandUseCases) UpdateNetworkPolicy(arg0 context.Context, arg1, arg2 string, arg3 *models.EgressPolicy) (*models.MicroVM, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateNetworkPolicy", arg0, arg1, arg2, arg3)
+	ret0, _ := ret[0].(*models.MicroVM)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateNetworkPolicy indicates an expected call of UpdateNetworkPolicy.
+func (mr *MockMicroVMCommandUseCasesMockRecorder) UpdateNetworkPolicy(arg0, arg1, arg2, arg3 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateNetworkPolicy", reflect.TypeOf((*MockMicroVMCommandUseCases)(nil).UpdateNetworkPolicy), arg0, arg1, arg2, arg3)
 }
 
 // MockMicroVMQueryUseCases is a mock of MicroVMQueryUseCases interface.

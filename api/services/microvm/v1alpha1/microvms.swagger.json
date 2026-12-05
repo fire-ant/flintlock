@@ -149,6 +149,54 @@
         ]
       }
     },
+    "/v1alpha1/microvm/{uid}/interface/{deviceId}/egress": {
+      "put": {
+        "summary": "UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network\nwhile it runs. The microVM keeps the new policy, and its link gets it when flintlockd\nreconciles the microVM.",
+        "operationId": "MicroVM_UpdateNetworkPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1alpha1UpdateNetworkPolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uid",
+            "description": "Uid is the UID of the microVM.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "deviceId",
+            "description": "DeviceId is the device_id of the interface.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "egress",
+            "description": "Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy\nof the network.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/typesEgressPolicy"
+            }
+          }
+        ],
+        "tags": [
+          "MicroVM"
+        ]
+      }
+    },
     "/v1alpha1/serverinfo": {
       "get": {
         "operationId": "MicroVM_ServerInfo",
@@ -173,6 +221,17 @@
     }
   },
   "definitions": {
+    "EgressPolicyMode": {
+      "type": "string",
+      "enum": [
+        "NETWORK",
+        "NONE",
+        "INTERNET",
+        "ALLOW"
+      ],
+      "default": "NETWORK",
+      "description": " - NETWORK: NETWORK is the policy of the network of the interface.\n - NONE: NONE drops everything that the guest sends.\n - INTERNET: INTERNET passes public destinations and drops ranges that are not globally\nreachable, but those of allow.\n - ALLOW: ALLOW passes the destinations of allow only."
+    },
     "MicroVMStatusMicroVMState": {
       "type": "string",
       "enum": [
@@ -201,6 +260,14 @@
       ],
       "default": "MACVTAP",
       "description": " - MACVTAP: MACVTAP represents a network interface that is macvtap.\n - TAP: TAP represents a network interface that is a tap."
+    },
+    "PortRangeProtocol": {
+      "type": "string",
+      "enum": [
+        "TCP",
+        "UDP"
+      ],
+      "default": "TCP"
     },
     "protobufAny": {
       "type": "object",
@@ -261,6 +328,48 @@
         }
       },
       "description": "CPUConfig represents CPU feature configuration for a microvm."
+    },
+    "typesEgressPolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/EgressPolicyMode"
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/typesEgressRule"
+          },
+          "description": "Allow are destinations that the guest may reach: the only ones with ALLOW, exceptions\nto the denied ranges with INTERNET."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Deny are prefixes that the guest may not reach, replies included."
+        }
+      },
+      "description": "EgressPolicy is what a guest may send to (ADR 1433). The DNS servers of the guest stay\nreachable on UDP and TCP port 53 with any mode but NONE, and the metadata services of\ncloud providers are always blocked."
+    },
+    "typesEgressRule": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string",
+          "description": "Prefix is the destination, in CIDR notation."
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/typesPortRange"
+          },
+          "description": "Ports limit the rule to these ports. None means every protocol and port."
+        }
+      },
+      "description": "EgressRule is a destination of an egress policy."
     },
     "typesInitrd": {
       "type": "object",
@@ -519,6 +628,10 @@
             "type": "string"
           },
           "description": "RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod\nnetwork (ADR 1436). The network routes them to the guest. They need a network."
+        },
+        "egress": {
+          "$ref": "#/definitions/typesEgressPolicy",
+          "description": "Egress is the egress policy of the guest on its network, in place of the policy of the\nnetwork. It needs a network. UpdateNetworkPolicy changes it while the microVM runs."
         }
       }
     },
@@ -549,6 +662,25 @@
         }
       },
       "description": "NetworkOverrides represents override values for a network interface."
+    },
+    "typesPortRange": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "$ref": "#/definitions/PortRangeProtocol"
+        },
+        "first": {
+          "type": "integer",
+          "format": "int64",
+          "description": "First is the first port of the range."
+        },
+        "last": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Last is the last port of the range. Zero means first."
+        }
+      },
+      "description": "PortRange is a range of ports of a protocol."
     },
     "typesStaticAddress": {
       "type": "object",
@@ -708,6 +840,14 @@
         },
         "sshProxy": {
           "$ref": "#/definitions/v1alpha1GuestAgentServiceInfo"
+        }
+      }
+    },
+    "v1alpha1UpdateNetworkPolicyResponse": {
+      "type": "object",
+      "properties": {
+        "microvm": {
+          "$ref": "#/definitions/typesMicroVM"
         }
       }
     },

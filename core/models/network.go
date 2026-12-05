@@ -39,6 +39,9 @@ type NetworkInterface struct {
 	// RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod
 	// network. The network routes them to the guest.
 	RoutedPrefixes []string `json:"routed_prefixes,omitempty"`
+	// Egress is the egress policy of the guest on its network, in place of the policy of the
+	// network. Nil is the policy of the network.
+	Egress *EgressPolicy `json:"egress,omitempty"`
 }
 
 // StaticAddress specifies a static IP address configuration.
@@ -112,6 +115,9 @@ type NetworkInterfaceStatus struct {
 	// Masquerade is true when the guest on a routed interface reaches the outside through the
 	// masquerade of its network.
 	Masquerade bool `json:"masquerade,omitempty"`
+	// Policy is the egress policy of the spec that the link of a routed interface has, nil
+	// for the policy of the network. The policy of the spec is applied when it differs.
+	Policy *EgressPolicy `json:"policy,omitempty"`
 	// Address is the address of the guest on a routed interface without one in its spec,
 	// which its network allocated, with the prefix of the network.
 	Address string `json:"address,omitempty"`
@@ -136,8 +142,8 @@ func (n *NetworkInterface) RoutedNetwork() (string, bool) {
 // that parse.
 func (n *NetworkInterface) ValidateNetwork() error {
 	if n.Network == "" {
-		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 {
-			return fmt.Errorf("%w: interface %s has a group, shared addresses or routed prefixes",
+		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 || n.Egress != nil {
+			return fmt.Errorf("%w: interface %s has a group, shared addresses, routed prefixes or an egress policy",
 				ErrNetworkRequired, n.GuestDeviceName)
 		}
 
@@ -151,6 +157,10 @@ func (n *NetworkInterface) ValidateNetwork() error {
 		return fmt.Errorf("%w: interface %s has bridge %s", ErrNetworkNeedsTap, n.GuestDeviceName, n.BridgeName)
 	case len(n.SharedAddresses) > 0 && n.Group == "":
 		return fmt.Errorf("%w: interface %s", ErrSharedNeedsGroup, n.GuestDeviceName)
+	}
+
+	if err := n.Egress.Validate(); err != nil {
+		return fmt.Errorf("interface %s: %w", n.GuestDeviceName, err)
 	}
 
 	for _, value := range n.SharedAddresses {
@@ -171,7 +181,7 @@ func (n *NetworkInterface) ValidateNetwork() error {
 
 var (
 	// ErrNetworkRequired is the error of an interface with what only a network gives.
-	ErrNetworkRequired = errors.New("a group, shared addresses and routed prefixes need a network")
+	ErrNetworkRequired = errors.New("a group, shared addresses, routed prefixes and an egress policy need a network")
 	// ErrNetworkNeedsTap is the error of an interface on a network that is not a plain tap.
 	ErrNetworkNeedsTap = errors.New("an interface on a network must be a tap without a bridge")
 	// ErrSharedNeedsGroup is the error of shared addresses without a group.

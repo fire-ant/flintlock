@@ -18,6 +18,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
     - [ListMicroVMsRequest](#microvm-services-api-v1alpha1-ListMicroVMsRequest)
     - [ListMicroVMsResponse](#microvm-services-api-v1alpha1-ListMicroVMsResponse)
     - [ServerInfoResponse](#microvm-services-api-v1alpha1-ServerInfoResponse)
+    - [UpdateNetworkPolicyRequest](#microvm-services-api-v1alpha1-UpdateNetworkPolicyRequest)
+    - [UpdateNetworkPolicyResponse](#microvm-services-api-v1alpha1-UpdateNetworkPolicyResponse)
     - [VersionInfo](#microvm-services-api-v1alpha1-VersionInfo)
   
     - [MicroVM](#microvm-services-api-v1alpha1-MicroVM)
@@ -206,6 +208,38 @@ main API listener. address is only populated when enabled is true.
 
 
 
+<a name="microvm-services-api-v1alpha1-UpdateNetworkPolicyRequest"></a>
+
+### UpdateNetworkPolicyRequest
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| uid | [string](#string) |  | Uid is the UID of the microVM. |
+| device_id | [string](#string) |  | DeviceId is the device_id of the interface. |
+| egress | [flintlock.types.EgressPolicy](#flintlock-types-EgressPolicy) |  | Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy of the network. |
+
+
+
+
+
+
+<a name="microvm-services-api-v1alpha1-UpdateNetworkPolicyResponse"></a>
+
+### UpdateNetworkPolicyResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| microvm | [flintlock.types.MicroVM](#flintlock-types-MicroVM) |  |  |
+
+
+
+
+
+
 <a name="microvm-services-api-v1alpha1-VersionInfo"></a>
 
 ### VersionInfo
@@ -241,6 +275,7 @@ MicroVM providers a service to create and manage the lifecycle of microvms.
 | GetMicroVM | [GetMicroVMRequest](#microvm-services-api-v1alpha1-GetMicroVMRequest) | [GetMicroVMResponse](#microvm-services-api-v1alpha1-GetMicroVMResponse) |  |
 | ListMicroVMs | [ListMicroVMsRequest](#microvm-services-api-v1alpha1-ListMicroVMsRequest) | [ListMicroVMsResponse](#microvm-services-api-v1alpha1-ListMicroVMsResponse) |  |
 | ListMicroVMsStream | [ListMicroVMsRequest](#microvm-services-api-v1alpha1-ListMicroVMsRequest) | [ListMessage](#microvm-services-api-v1alpha1-ListMessage) stream |  |
+| UpdateNetworkPolicy | [UpdateNetworkPolicyRequest](#microvm-services-api-v1alpha1-UpdateNetworkPolicyRequest) | [UpdateNetworkPolicyResponse](#microvm-services-api-v1alpha1-UpdateNetworkPolicyResponse) | UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network while it runs. The microVM keeps the new policy, and its link gets it when flintlockd reconciles the microVM. |
 | ServerInfo | [.google.protobuf.Empty](#google-protobuf-Empty) | [ServerInfoResponse](#microvm-services-api-v1alpha1-ServerInfoResponse) |  |
 
  <!-- end services -->

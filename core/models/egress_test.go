@@ -1,0 +1,68 @@
+package models_test
+
+import (
+	"testing"
+
+	g "github.com/onsi/gomega"
+
+	"github.com/liquidmetal-dev/flintlock/core/models"
+)
+
+func TestEgressPolicy_Validate(t *testing.T) {
+	web := models.EgressRule{Prefix: "203.0.113.0/24", Ports: []models.PortRange{{Protocol: models.ProtocolTCP, First: 443, Last: 443}}}
+
+	for _, tc := range []struct {
+		name   string
+		policy *models.EgressPolicy
+		valid  bool
+	}{
+		{"the policy of the network", nil, true},
+		{"none", &models.EgressPolicy{Mode: models.EgressNone}, true},
+		{"internet with exceptions", &models.EgressPolicy{Mode: models.EgressInternet, Allow: []models.EgressRule{web},
+			Deny: []string{"198.51.100.0/24"}}, true},
+		{"an allow list", &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{web}}, true},
+		{"an unknown mode", &models.EgressPolicy{Mode: "everything"}, false},
+		{"rules with none", &models.EgressPolicy{Mode: models.EgressNone, Allow: []models.EgressRule{web}}, false},
+		{"a prefix with host bits", &models.EgressPolicy{Mode: models.EgressAllow,
+			Allow: []models.EgressRule{{Prefix: "203.0.113.1/24"}}}, false},
+		{"an unknown protocol", &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{
+			Prefix: "203.0.113.0/24", Ports: []models.PortRange{{Protocol: "icmp", First: 1, Last: 1}},
+		}}}, false},
+		{"a range backwards", &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{
+			Prefix: "203.0.113.0/24", Ports: []models.PortRange{{Protocol: models.ProtocolUDP, First: 9, Last: 8}},
+		}}}, false},
+		{"a bad deny", &models.EgressPolicy{Mode: models.EgressInternet, Deny: []string{"nonsense"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			err := tc.policy.Validate()
+			if tc.valid {
+				g.Expect(err).NotTo(g.HaveOccurred())
+			} else {
+				g.Expect(err).To(g.MatchError(models.ErrInvalidEgress))
+			}
+		})
+	}
+}
+
+func TestEgressPolicy_CloneAndEqual(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	policy := &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{
+		Prefix: "203.0.113.0/24", Ports: []models.PortRange{{Protocol: models.ProtocolTCP, First: 443, Last: 443}},
+	}}, Deny: []string{"198.51.100.0/24"}}
+
+	clone := policy.Clone()
+	g.Expect(clone.Equal(policy)).To(g.BeTrue())
+
+	clone.Allow[0].Ports[0].First = 80
+	g.Expect(clone.Equal(policy)).To(g.BeFalse(), "a deep copy")
+	g.Expect(policy.Allow[0].Ports[0].First).To(g.Equal(uint16(443)))
+
+	var none *models.EgressPolicy
+	g.Expect(none.Equal(nil)).To(g.BeTrue())
+	g.Expect(none.Equal(policy)).To(g.BeFalse())
+	g.Expect(policy.Equal(nil)).To(g.BeFalse())
+	g.Expect(none.Clone()).To(g.BeNil())
+}
