@@ -66,6 +66,10 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 				return fmt.Errorf("validating routed and bridged networks: %w", err)
 			}
 
+			if _, err := links.ParseUplinkFilters(cfg.UplinkFilters); err != nil {
+				return fmt.Errorf("validating uplink filters: %w", err)
+			}
+
 			if err := config.ValidateSocketDir(cfg.SocketDir); err != nil {
 				return fmt.Errorf("validating socket dir: %w", err)
 			}
@@ -136,6 +140,19 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		cancel()
 
 		return err
+	}
+
+	// The filters of the uplinks are in place before flintlockd serves; one that cannot be is
+	// an error, rather than a host that runs without the filter it was given.
+	filters, err := links.ParseUplinkFilters(cfg.UplinkFilters)
+	if err == nil {
+		err = links.ReconcileFilters(cfg.LinkPinRoot, filters)
+	}
+
+	if err != nil {
+		cancel()
+
+		return fmt.Errorf("putting the filters of the uplinks in place: %w", err)
 	}
 
 	// Before the API can create a microvm, which would not be in the list yet.

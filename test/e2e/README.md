@@ -185,6 +185,12 @@ private registry tests use the first of the providers.
   runs a web server, which the internet must reach through port 30080 of the
   masquerade, also after the restart, while the guest gets replies only and
   a ping of it fails; the deletion must remove the port forward.
+- `TestE2EUplinkFilter`: starts flintlockd with `--uplink-filter` on a veth
+  `up-filter` to a namespace with two addresses, one of them blocked. The
+  blocked address must not reach a service of the host and the other must;
+  the filter must keep blocking while flintlockd is stopped and after the next
+  one takes it over; flintlock-metrics must count its drops; and a flintlockd
+  started without the flag must remove it.
 - `TestE2EBridgedNetwork`: starts flintlockd with a bridged network on a bridge
   `br-e2e-seg` whose router is the host, at 10.3.0.1. For each provider, the
   guest at 10.3.0.5/24 must get that prefix and the router as its default

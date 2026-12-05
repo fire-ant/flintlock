@@ -437,6 +437,12 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 	errs := make([]error, 0, len(pinned))
 
 	for _, uid := range pinned {
+		// The filters of the uplinks are pinned beside the links too, and ReconcileFilters
+		// owns them.
+		if strings.HasPrefix(uid, FilterPinPrefix) {
+			continue
+		}
+
 		// The masquerades of networks are pinned beside the links, under names that no UID
 		// has. Those of networks that no longer have one go.
 		if network, ok := strings.CutPrefix(uid, MasqueradePinPrefix); ok {

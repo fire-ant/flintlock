@@ -53,6 +53,12 @@ var (
 		"Connections of guests that the masquerade of a network maps.", []string{"network"}, nil)
 	masqueradeCapacityDesc = prometheus.NewDesc("flintlock_masquerade_connections_capacity",
 		"How many connections the masquerade of a network maps before the oldest go.", []string{"network"}, nil)
+
+	filterPacketsDesc = prometheus.NewDesc("flintlock_uplink_filter_packets_total",
+		"Packets that the filter of an uplink passed (pass), passed without parsing them (pass_unparsed), "+
+			"or dropped because their source is blocked (drop_blocked) or over a SYN rate of a source "+
+			"(drop_syn_source) or of a destination (drop_syn_destination).",
+		[]string{"uplink", "counter"}, nil)
 )
 
 type networkCollector struct {
@@ -89,6 +95,35 @@ func (c *networkCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	c.collectMasquerades(ch)
+	c.collectFilters(ch)
+}
+
+func (c *networkCollector) collectFilters(ch chan<- prometheus.Metric) {
+	pinned, err := chaindrive.ListPinned(c.pinRoot)
+	if err != nil {
+		return
+	}
+
+	for _, name := range pinned {
+		uplink, ok := strings.CutPrefix(name, links.FilterPinPrefix)
+		if !ok {
+			continue
+		}
+
+		counters, err := chaindrive.ReadPinnedFilter(filepath.Join(c.pinRoot, name))
+		if err != nil {
+			logrus.Errorf("reading the filter of uplink %s: %s", uplink, err)
+
+			continue
+		}
+
+		for counter, value := range map[string]uint64{
+			"pass": counters.Pass, "pass_unparsed": counters.PassUnparsed, "drop_blocked": counters.DropBlocked,
+			"drop_syn_source": counters.DropSYNSource, "drop_syn_destination": counters.DropSYNDestination,
+		} {
+			ch <- prometheus.MustNewConstMetric(filterPacketsDesc, prometheus.CounterValue, float64(value), uplink, counter)
+		}
+	}
 }
 
 func (c *networkCollector) collectLink(ch chan<- prometheus.Metric, pinDir string, labels []string) {

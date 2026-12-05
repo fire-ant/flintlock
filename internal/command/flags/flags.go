@@ -18,6 +18,7 @@ const (
 	bridgeNameFlag            = "bridge-name"
 	routedNetworkFlag         = "routed-network"
 	bridgedNetworkFlag        = "bridged-network"
+	uplinkFilterFlag          = "uplink-filter"
 	linkPinRootFlag           = "link-pin-root"
 	disableReconcileFlag      = "disable-reconcile"
 	disableAPIFlag            = "disable-api"
@@ -153,6 +154,15 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 		"A bridged network of the host, as NAME=BRIDGE[,gateway=ROUTER/PREFIX][,egress=...]; repeat it for more. "+
 			"A tap interface whose network is NAME is a port of the bridge, behind eBPF that checks its "+
 			"MAC, ARP and neighbour discovery and applies its policy (experimental, needs Linux 6.8)")
+
+	cmd.Flags().StringArrayVar(
+		&cfg.UplinkFilters,
+		uplinkFilterFlag,
+		nil,
+		"An XDP filter of an uplink of the host, as UPLINK[,mode=native|generic][,block=PREFIX...]"+
+			"[,syn-source=RATE][,syn-destination=RATE]; repeat it for more uplinks. It drops what comes from "+
+			"blocked sources and TCP SYNs over a rate, before the stack. It stays while flintlockd is stopped; "+
+			"starting flintlockd without it removes it (experimental)")
 
 	cmd.Flags().StringVar(
 		&cfg.LinkPinRoot,

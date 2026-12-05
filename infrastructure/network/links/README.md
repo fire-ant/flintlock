@@ -411,6 +411,39 @@ the guest learned, as `learned_addresses`, and flintlockd logs each. Prefixes
 to learn need a bridged network: a routed network routes the addresses of its
 guests, and learns none.
 
+## The filter of an uplink
+
+`--uplink-filter` puts an XDP filter on an uplink of the host (see
+[chaindrive](../chaindrive/README.md#the-filter-of-an-uplink)): it drops
+what comes from blocked sources, and TCP SYNs over a rate, before the stack
+and the masquerade see them, such as for a host whose uplink faces the
+internet:
+
+```sh
+flintlockd run \
+  --uplink-filter eth0,block=198.51.100.0/24,block=2001:db8:bad::/48,syn-source=50,syn-destination=2000
+```
+
+- `UPLINK` is the device; `mode=native` (the default) attaches it in its
+  driver, `mode=generic` to any device. flintlockd does not fall back from one
+  to the other: an uplink whose driver has no XDP needs `mode=generic`.
+- `block=PREFIX`, repeated, are the blocked sources.
+- `syn-source=RATE` is the TCP SYNs a second of a source, an IPv4 address or
+  an IPv6 /64; `syn-destination=RATE` the SYNs a second to an address and
+  port of the host, from all sources. Under a flood from spoofed sources, the
+  limit of a destination drops the SYNs of real clients too, as any limit
+  that a spoofed source cannot evade must.
+
+flintlockd puts the filters in place when it starts, before it serves, and
+refuses to start if it cannot, rather than run without the filter it was
+given. The filter is pinned under the pin root as `_filter-UPLINK`, so it
+keeps filtering while flintlockd is stopped; flintlockd started again takes
+it over, and puts the blocklist and limits of its flags in place. Started
+without the flag, flintlockd takes the filter off the uplink. By hand:
+`rm -r /sys/fs/bpf/flintlock/_filter-UPLINK`. flintlockd refuses an uplink
+with an XDP program of another owner. flintlock-metrics counts what it
+passed and dropped, as `flintlock_uplink_filter_packets_total`.
+
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no
@@ -760,6 +793,9 @@ Pinning is split between the two packages:
   one of the 16 places each. A link that another version of flintlockd
   pinned, with another layout, gets new maps on adoption, and its guest
   learns again.
+- **The filter of an uplink is configured by flags**: a change of its
+  blocklist or limits takes a restart of flintlockd, which keeps the filter in
+  place across it. Tested on veth uplinks only, in both modes.
 - **Give a bridge a fixed MAC**, or it takes the lowest MAC of its ports,
   which changes as links come and go.
 - **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not

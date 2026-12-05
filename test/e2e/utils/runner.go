@@ -477,3 +477,8 @@ func (r *Runner) StartMetrics(endpoint string) func() {
 		gm.Eventually(session, "10s").Should(gexec.Exit())
 	}
 }
+
+// SetFlintlockdFlags changes the flags that the next StartFlintlockd gives flintlockd.
+func (r *Runner) SetFlintlockdFlags(flags ...string) {
+	r.flintlockdFlags = flags
+}

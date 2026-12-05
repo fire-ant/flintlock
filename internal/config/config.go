@@ -55,6 +55,8 @@ type Config struct {
 	RoutedNetworks []string
 	// BridgedNetworks are the bridged networks of the host, as NAME=BRIDGE[,OPTION=VALUE...].
 	BridgedNetworks []string
+	// UplinkFilters are the XDP filters of uplinks of the host, as UPLINK[,OPTION=VALUE...].
+	UplinkFilters []string
 	// LinkPinRoot is the directory in a bpffs that the links of interfaces on a network are pinned in.
 	LinkPinRoot string
 	// CtrSnapshotterKernel is the name of the containerd snapshotter to use for kernel images.
