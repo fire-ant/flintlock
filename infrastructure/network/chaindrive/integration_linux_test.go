@@ -478,6 +478,12 @@ func echo(listener net.Listener, greeting string) {
 func roundTrip(conn net.Conn, size int) error {
 	defer conn.Close()
 
+	return exchange(conn, size)
+}
+
+// exchange sends size bytes over an echo connection and checks that they come back, and
+// leaves the connection open.
+func exchange(conn net.Conn, size int) error {
 	data := make([]byte, size)
 	_, _ = rand.Read(data)
 

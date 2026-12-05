@@ -1,10 +1,12 @@
 package chaindrive
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -220,11 +222,133 @@ func Adopt(spec Spec) (*Link, error) {
 		return nil, errors.Join(err, l.close())
 	}
 
+	if err := l.upgrade(); err != nil {
+		return nil, errors.Join(err, l.close())
+	}
+
 	if err := l.check(); err != nil {
 		return nil, errors.Join(fmt.Errorf("%w: %w", errAdopt, err), l.close())
 	}
 
 	return l, nil
+}
+
+// upgrade loads the programs of this version for an adopted link, with its pinned maps, and
+// puts each that differs from the one on its link in its place, atomically. The frozen
+// configuration of the pinned programs must be the one of the spec: the guest, its tenant
+// and its devices do not change while the microVM runs.
+func (l *Link) upgrade() error {
+	spec, err := l.collectionSpec()
+	if err != nil {
+		return err
+	}
+
+	cfg := spec.Variables["cfg"]
+
+	frozen, err := frozenConfig(l.objs.GuestOut, cfg)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errAdopt, err)
+	}
+
+	if !bytes.Equal(frozen, cfg.Value) {
+		return fmt.Errorf("%w: the frozen configuration of its programs is not the one of the spec", errAdopt)
+	}
+
+	var progs linkbpfPrograms
+
+	err = spec.LoadAndAssign(&progs, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
+		"sources": l.objs.Sources, "rules": l.objs.Rules, "flows": l.objs.Flows, "counters": l.objs.Counters,
+	}})
+	if err != nil {
+		return fmt.Errorf("%w: loading the programs of this version with the pinned maps: %w", errLayout, err)
+	}
+
+	_ = progs.DevIn.Close()
+
+	for i, prog := range []struct {
+		running **ebpf.Program
+		next    *ebpf.Program
+	}{
+		{&l.objs.TapIn, progs.TapIn}, {&l.objs.GuestOut, progs.GuestOut}, {&l.objs.GuestIn, progs.GuestIn},
+	} {
+		same, err := sameProgram(*prog.running, prog.next)
+		if err != nil || same {
+			_ = prog.next.Close()
+
+			if err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		if err := l.links[i].Update(prog.next); err != nil {
+			_ = prog.next.Close()
+
+			return fmt.Errorf("replacing the program of link %d: %w", i, err)
+		}
+
+		_ = (*prog.running).Close()
+		*prog.running = prog.next
+	}
+
+	return nil
+}
+
+// frozenConfig reads the variable cfg from the read-only data of a loaded program.
+func frozenConfig(prog *ebpf.Program, cfg *ebpf.VariableSpec) ([]byte, error) {
+	info, err := prog.Info()
+	if err != nil {
+		return nil, fmt.Errorf("reading the program: %w", err)
+	}
+
+	ids, _ := info.MapIDs()
+	for _, id := range ids {
+		m, err := ebpf.NewMapFromID(id)
+		if err != nil {
+			return nil, fmt.Errorf("opening map %d of the program: %w", id, err)
+		}
+
+		mapInfo, err := m.Info()
+		if err != nil || !strings.HasSuffix(mapInfo.Name, cfg.SectionName) {
+			_ = m.Close()
+
+			continue
+		}
+
+		value := make([]byte, mapInfo.ValueSize)
+		err = m.Lookup(uint32(0), &value)
+		_ = m.Close()
+
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", mapInfo.Name, err)
+		}
+
+		end := int(cfg.Offset) + int(cfg.Size())
+		if end > len(value) {
+			return nil, fmt.Errorf("%s has %d bytes, cfg ends at %d", mapInfo.Name, len(value), end)
+		}
+
+		return value[cfg.Offset:end], nil
+	}
+
+	return nil, fmt.Errorf("the program has no %s", cfg.SectionName)
+}
+
+// sameProgram reports whether two loaded programs have the same instructions. The tag of a
+// program leaves out the maps it uses, so a program loaded again has the same tag.
+func sameProgram(a, b *ebpf.Program) (bool, error) {
+	infoA, err := a.Info()
+	if err != nil {
+		return false, fmt.Errorf("reading a program: %w", err)
+	}
+
+	infoB, err := b.Info()
+	if err != nil {
+		return false, fmt.Errorf("reading a program: %w", err)
+	}
+
+	return infoA.Tag == infoB.Tag, nil
 }
 
 // findDevices finds the devices of the link by their names.

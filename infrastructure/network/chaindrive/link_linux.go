@@ -402,10 +402,17 @@ func findDevice(index int, name string) (netlink.Link, error) {
 
 // load loads the programs with the configuration of the link frozen in
 // their read-only data, and fills their maps.
-func (l *Link) load() error {
+// adjustSpec changes the programs of a link before they are loaded. It is nil but in tests,
+// which make programs of another version with it.
+//
+//nolint:gochecknoglobals // a seam for tests
+var adjustSpec func(*ebpf.CollectionSpec)
+
+// collectionSpec returns the programs and maps of the link, with its frozen configuration.
+func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 	spec, err := loadLinkbpf()
 	if err != nil {
-		return fmt.Errorf("loading program spec: %w", err)
+		return nil, fmt.Errorf("loading program spec: %w", err)
 	}
 
 	cfg := linkbpfLinkConfig{
@@ -420,7 +427,20 @@ func (l *Link) load() error {
 	copy(cfg.GatewayMac[:], GatewayMAC)
 
 	if err := spec.Variables["cfg"].Set(cfg); err != nil {
-		return fmt.Errorf("setting the configuration: %w", err)
+		return nil, fmt.Errorf("setting the configuration: %w", err)
+	}
+
+	if adjustSpec != nil {
+		adjustSpec(spec)
+	}
+
+	return spec, nil
+}
+
+func (l *Link) load() error {
+	spec, err := l.collectionSpec()
+	if err != nil {
+		return err
 	}
 
 	if err := spec.LoadAndAssign(&l.objs, nil); err != nil {

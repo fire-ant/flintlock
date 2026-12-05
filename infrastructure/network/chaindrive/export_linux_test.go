@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 )
 
 // Programs are the programs of a link, loaded but not attached, for tests
@@ -235,4 +236,38 @@ func SetLayoutVersion(version uint64) func() {
 	layoutVersion = version
 
 	return func() { layoutVersion = old }
+}
+
+// SetProgramVersion makes the programs of links that are created or adopted after it
+// another version: tap_in, guest_out and guest_in start with an instruction that does
+// nothing, which changes their tags. It returns a function that sets it back.
+func SetProgramVersion() func() {
+	adjustSpec = func(spec *ebpf.CollectionSpec) {
+		for _, name := range []string{"tap_in", "guest_out", "guest_in"} {
+			insns := spec.Programs[name].Instructions
+			first := insns[0]
+			nop := asm.Mov.Reg(asm.R1, asm.R1).WithMetadata(first.Metadata)
+			first.Metadata = asm.Metadata{}
+			spec.Programs[name].Instructions = append(asm.Instructions{nop, first}, insns[1:]...)
+		}
+	}
+
+	return func() { adjustSpec = nil }
+}
+
+// ProgramIDs returns the IDs of the programs of a link: tap_in, guest_out and guest_in.
+func (l *Link) ProgramIDs() ([]ebpf.ProgramID, error) {
+	ids := []ebpf.ProgramID{}
+
+	for _, prog := range []*ebpf.Program{l.objs.TapIn, l.objs.GuestOut, l.objs.GuestIn} {
+		info, err := prog.Info()
+		if err != nil {
+			return nil, err
+		}
+
+		id, _ := info.ID()
+		ids = append(ids, id)
+	}
+
+	return ids, nil
 }

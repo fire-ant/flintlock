@@ -1,6 +1,7 @@
 package chaindrive_test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -175,4 +176,123 @@ func TestLink_adoptChecksTheLayout(t *testing.T) {
 	conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
 	gt.Expect(err).NotTo(g.HaveOccurred(), "a connection after the refused adoptions")
 	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed())
+}
+
+// TestLink_adoptKeepsTheSamePrograms adopts a link that this version pinned: its programs
+// stay, since the same object loaded again has the same instructions.
+func TestLink_adoptKeepsTheSamePrograms(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10)
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+	guest := newVM(t, spec)
+
+	before, err := guest.link.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	spec.Namespace = guest.spec.Namespace
+	adopted, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	after, err := adopted.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(after).To(g.Equal(before))
+	gt.Expect(adopted.Delete()).To(g.Succeed())
+}
+
+// TestLink_adoptUpgradesThePrograms adopts a link that another version of the programs
+// pinned, as after an upgrade of flintlockd: the programs of this version take the place of
+// the old ones on their links, an open connection of the guest survives, and the counters
+// keep counting.
+func TestLink_adoptUpgradesThePrograms(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10, serviceIPv4)
+	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+
+	restore := chaindrive.SetProgramVersion()
+	guest := newVM(t, spec)
+	restore()
+
+	conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(exchange(conn, 1024)).To(g.Succeed())
+
+	before, err := guest.link.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	passed := guest.counters().OutPass
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	spec.Namespace = guest.spec.Namespace
+	adopted, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	after, err := adopted.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	for i := range after {
+		gt.Expect(after[i]).NotTo(g.Equal(before[i]), "program %d is replaced", i)
+	}
+
+	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed(), "the connection opened before the upgrade")
+
+	counters, err := adopted.Counters()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(counters.OutPass).To(g.BeNumerically(">", passed), "the counters of the old programs")
+	gt.Expect(adopted.Check()).To(g.Succeed())
+	gt.Expect(adopted.Delete()).To(g.Succeed())
+}
+
+// TestLink_adoptRefusesAnotherGuest adopts a pinned link with the spec of another guest MAC:
+// the frozen configuration of its programs differs, so Adopt refuses it.
+func TestLink_adoptRefusesAnotherGuest(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10)
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+	guest := newVM(t, spec)
+
+	before, err := guest.link.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	other := spec
+	other.Namespace = guest.spec.Namespace
+	other.GuestMAC = net.HardwareAddr{0x02, 0, 0, 0, 0, 0x42}
+
+	_, err = chaindrive.Adopt(other)
+	gt.Expect(err).To(g.MatchError(g.ContainSubstring("frozen configuration")))
+
+	spec.Namespace = guest.spec.Namespace
+	adopted, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	after, err := adopted.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(after).To(g.Equal(before), "the refused adoption changed nothing")
+	gt.Expect(adopted.Delete()).To(g.Succeed())
 }
