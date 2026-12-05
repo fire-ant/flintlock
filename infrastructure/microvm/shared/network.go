@@ -32,6 +32,7 @@ type networkConfig struct {
 
 type ethernet struct {
 	network.Ethernet `yaml:",inline"`
+	MTU              int     `yaml:"mtu,omitempty"`
 	Routes           []route `yaml:"routes,omitempty"`
 }
 
@@ -132,16 +133,21 @@ func configureStaticEthernet(iface *models.NetworkInterface, eth *network.Ethern
 	return nil
 }
 
-// configureRoutedEthernet configures the guest end of a routed link (ADR 1437): the single
-// address of the guest, and a default route through the link-local gateway of the link, on
-// link and with the MTU of the overlay between hosts. The gateway of the static address does
-// not apply: the link answers for its own gateway.
+// configureRoutedEthernet configures the guest end of a routed link (ADR 1437).
 //
-// Only netplan keeps the on-link flag and the MTU of the route (cloud-init 26.2). The other
-// renderers of cloud-init drop the on-link flag (networkd, NetworkManager) or the MTU
-// (networkd, sysconfig), so an IPv4 guest without netplan gets no default route. A route to
-// the gateway with scope link would fix networkd and NetworkManager, but the eni and
-// sysconfig renderers fail on a route without a gateway.
+// With a gateway in the prefix of the guest (status.Gateway), the guest gets an ordinary
+// configuration, which every renderer of cloud-init and every distribution handles: its
+// address with the prefix of the link, a default route through the gateway, and the MTU of the
+// network on its interface. The link answers ARP for the prefix and DHCP, so the guest sends
+// all its traffic to the host.
+//
+// Without one, an IPv4 guest gets a single address and an on-link default route through the
+// link-local gateway, with the MTU on the route. Of the renderers of cloud-init 26.2, only
+// netplan keeps the on-link flag and the MTU of a route: networkd and NetworkManager drop the
+// flag, and networkd and sysconfig the MTU.
+//
+// An IPv6 guest gets a single address and a default route through fe80::1, which is on its
+// link as any link-local address is, with the MTU on its interface.
 func configureRoutedEthernet(
 	iface *models.NetworkInterface, status *models.NetworkInterfaceStatus, eth *ethernet,
 ) error {
@@ -157,13 +163,25 @@ func configureRoutedEthernet(
 	addr, _ := netip.AddrFromSlice(ip)
 	addr = addr.Unmap()
 
-	gateway, defaultRoute := chaindrive.GatewayIPv4, "0.0.0.0/0"
-	if addr.Is6() {
-		gateway, defaultRoute = chaindrive.GatewayIPv6, "::/0"
+	switch {
+	case addr.Is6():
+		eth.Addresses = []string{netip.PrefixFrom(addr, 128).String()}
+		eth.Routes = []route{{To: "::/0", Via: chaindrive.GatewayIPv6.String()}}
+		eth.MTU = status.RouteMTU
+	case status.Gateway != "":
+		gateway, err := netip.ParsePrefix(status.Gateway)
+		if err != nil {
+			return fmt.Errorf("parsing the gateway %s of the link: %w", status.Gateway, err)
+		}
+
+		eth.Addresses = []string{netip.PrefixFrom(addr, gateway.Bits()).String()}
+		eth.Routes = []route{{To: "0.0.0.0/0", Via: gateway.Addr().String()}}
+		eth.MTU = status.RouteMTU
+	default:
+		eth.Addresses = []string{netip.PrefixFrom(addr, 32).String()}
+		eth.Routes = []route{{To: "0.0.0.0/0", Via: chaindrive.GatewayIPv4.String(), OnLink: true, MTU: status.RouteMTU}}
 	}
 
-	eth.Addresses = []string{netip.PrefixFrom(addr, addr.BitLen()).String()}
-	eth.Routes = []route{{To: defaultRoute, Via: gateway.String(), OnLink: true, MTU: status.RouteMTU}}
 	eth.DHCP4 = firecracker.Bool(false)
 	eth.DHCP6 = firecracker.Bool(false)
 

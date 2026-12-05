@@ -166,6 +166,19 @@ type RoutedAttachInput struct {
 	Address models.IPAddressCIDR
 	// MAC is the MAC address of the guest. Empty means a generated one.
 	MAC string
+	// AddressGateway is the gateway of the address in the API, if it gives one. It must be
+	// the gateway of the network.
+	AddressGateway string
+	// Nameservers are the DNS servers that DHCP gives the guest.
+	Nameservers []string
+	// Gateway and MTU are those that the interface got when it was attached first, which
+	// stay for the life of the microVM. Empty and 0 mean those of the network.
+	Gateway string
+	MTU     int
+	// CallerNetworkConfig is true when flintlockd does not write the network-config of the
+	// guest. The guest must then configure itself with DHCP, which needs a network with a
+	// gateway.
+	CallerNetworkConfig bool
 }
 
 type RoutedAttachment struct {
@@ -179,8 +192,11 @@ type RoutedAttachment struct {
 	TapName string
 	// MAC is the MAC address of the guest.
 	MAC string
-	// RouteMTU is the MTU of the default route of the guest, or 0 for the MTU of the link.
+	// RouteMTU is the MTU of the guest, or 0 for the MTU of the link.
 	RouteMTU int
+	// Gateway is the IPv4 gateway of the guest with the prefix of the link, or empty for the
+	// link-local gateway.
+	Gateway string
 }
 
 type RoutedDetachInput struct {

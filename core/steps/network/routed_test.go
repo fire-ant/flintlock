@@ -32,7 +32,7 @@ func TestRoutedAttach(t *testing.T) {
 	status := &models.NetworkInterfaceStatus{}
 	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
 
-	step := network.NewRoutedAttach(vmid, routedInterface(), status, svc)
+	step := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc)
 
 	shouldDo, err := step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -43,14 +43,14 @@ func TestRoutedAttach(t *testing.T) {
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress,
 	}).Return(&ports.RoutedAttachment{
 		HostDeviceName: "flnk00000001", Index: 7, Namespace: "/run/netns/flintlock-testuid",
-		TapName: "tap0", MAC: defaultMACAddress, RouteMTU: 1450,
+		TapName: "tap0", MAC: defaultMACAddress, RouteMTU: 1450, Gateway: "10.100.1.1/24",
 	}, nil)
 
 	_, err = step.Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(*status).To(g.Equal(models.NetworkInterfaceStatus{
 		HostDeviceName: "flnk00000001", Index: 7, MACAddress: defaultMACAddress,
-		Namespace: "/run/netns/flintlock-testuid", TapName: "tap0", RouteMTU: 1450,
+		Namespace: "/run/netns/flintlock-testuid", TapName: "tap0", RouteMTU: 1450, Gateway: "10.100.1.1/24",
 	}))
 
 	svc.EXPECT().Holds(ctx, "flnk00000001").Return(true)
@@ -68,7 +68,8 @@ func TestRoutedAttach(t *testing.T) {
 }
 
 // TestRoutedAttachKeepsGeneratedMAC builds the link of an interface without a MAC in its
-// spec again, as after a reboot of the host, and checks that it keeps the MAC of the first.
+// spec again, as after a reboot of the host, and checks that it keeps the MAC, gateway and MTU
+// of the first, and passes on that the guest configures itself.
 func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
 	g.RegisterTestingT(t)
 
@@ -76,15 +77,20 @@ func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	iface := routedInterface()
 	iface.GuestMAC = ""
-	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress}
+	status := &models.NetworkInterfaceStatus{
+		HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress, Gateway: "10.100.0.1/16", RouteMTU: 9000,
+	}
 	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
 
 	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
 	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: reverseMACAddress,
-	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: reverseMACAddress}, nil)
+		Gateway: "10.100.0.1/16", MTU: 9000, CallerNetworkConfig: true,
+	}).Return(&ports.RoutedAttachment{
+		HostDeviceName: "flnk00000001", MAC: reverseMACAddress, Gateway: "10.100.0.1/16", RouteMTU: 9000,
+	}, nil)
 
-	step := network.NewRoutedAttach(vmid, iface, status, svc)
+	step := network.NewRoutedAttach(vmid, iface, status, true, svc)
 
 	shouldDo, err := step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -105,14 +111,14 @@ func TestRoutedAttachFails(t *testing.T) {
 
 	svc.EXPECT().Attach(ctx, gomock.Any()).Return(nil, errors.New("no VRF"))
 
-	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, svc).Do(ctx)
+	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("no VRF")))
 	g.Expect(*status).To(g.BeZero())
 
 	bridged := routedInterface()
 	bridged.BridgeName = "br0"
 
-	_, err = network.NewRoutedAttach(vmid, bridged, status, svc).Do(ctx)
+	_, err = network.NewRoutedAttach(vmid, bridged, status, false, svc).Do(ctx)
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("not on a routed network")))
 }
 

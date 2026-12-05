@@ -120,7 +120,43 @@ func decodeRawNetworkConfig(t *testing.T, encoded string) map[string]any {
 	return netConf
 }
 
-func TestGenerateNetworkConfig_RoutedIPv4(t *testing.T) {
+// TestGenerateNetworkConfig_RoutedIPv4WithGateway checks the configuration of a guest whose
+// link has a gateway in its prefix: an ordinary address, prefix and default route, which
+// every renderer of cloud-init handles, and the MTU on the interface.
+func TestGenerateNetworkConfig_RoutedIPv4WithGateway(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm.Status.NetworkInterfaces["eth0"].Gateway = "10.100.1.1/24"
+
+	encoded, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(string(raw)).To(g.MatchYAML(`
+version: 2
+ethernets:
+  eth0:
+    match:
+      macaddress: "02:00:00:00:00:01"
+    addresses: ["10.100.1.2/24"]
+    mtu: 1450
+    dhcp4: false
+    dhcp6: false
+    dhcp-identifier: mac
+    nameservers:
+      addresses: ["10.100.0.53"]
+    routes:
+    - to: 0.0.0.0/0
+      via: 10.100.1.1
+`))
+}
+
+// TestGenerateNetworkConfig_RoutedIPv4LinkLocal checks the configuration of a guest whose
+// link has no gateway in its prefix: an on-link route through the link-local gateway, which
+// only netplan renders whole.
+func TestGenerateNetworkConfig_RoutedIPv4LinkLocal(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("10.100.1.2/24", 1450))
@@ -148,15 +184,18 @@ ethernets:
 `))
 }
 
-func TestGenerateNetworkConfig_RoutedIPv6WithoutRouteMTU(t *testing.T) {
+// TestGenerateNetworkConfig_RoutedIPv6 checks that an IPv6 guest reaches fe80::1 without an
+// on-link flag, since a link-local address is on its link, with the MTU on the interface.
+func TestGenerateNetworkConfig_RoutedIPv6(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("2001:db8::2/64", 0))
+	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("2001:db8::2/64", 1450))
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
 	g.Expect(eth0["addresses"]).To(g.Equal([]any{"2001:db8::2/128"}))
-	g.Expect(eth0["routes"]).To(g.Equal([]any{map[any]any{"to": "::/0", "via": "fe80::1", "on-link": true}}))
+	g.Expect(eth0["routes"]).To(g.Equal([]any{map[any]any{"to": "::/0", "via": "fe80::1"}}))
+	g.Expect(eth0["mtu"]).To(g.Equal(1450))
 	g.Expect(eth0).NotTo(g.HaveKey("gateway6"))
 }
 

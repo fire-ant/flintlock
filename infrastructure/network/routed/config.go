@@ -3,6 +3,7 @@ package routed
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -44,17 +45,24 @@ type Network struct {
 	RouteMTU int
 	// Mark is the tenant mark of the network (ADR 1437).
 	Mark chaindrive.Mark
+	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
+	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
+	// which every distribution can configure, and the link answers their DHCP. Zero means
+	// the link-local gateway, which only guests that render on-link routes reach.
+	Gateway netip.Prefix
 }
 
-// ParseNetwork parses a routed network from NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]], such as
-// infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000. The mask defaults to DefaultMarkMask and
-// the value to 0.
+// ParseNetwork parses a routed network from
+// NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]][,gateway=ADDRESS/PREFIX], such as
+// infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000,gateway=10.100.1.1/24. The mask defaults to
+// DefaultMarkMask and the value to 0.
 func ParseNetwork(value string) (Network, error) {
 	fields := strings.Split(value, ",")
 
 	name, vrf, ok := strings.Cut(fields[0], "=")
 	if !ok || name == "" || vrf == "" {
-		return Network{}, fmt.Errorf("%w %q: want NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]", errInvalidNetwork, value)
+		return Network{}, fmt.Errorf("%w %q: want NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]][,gateway=ADDRESS/PREFIX]",
+			errInvalidNetwork, value)
 	}
 
 	network := Network{Name: name, VRF: vrf, Mark: chaindrive.Mark{Mask: DefaultMarkMask}}
@@ -72,6 +80,8 @@ func ParseNetwork(value string) (Network, error) {
 			}
 		case "mark":
 			network.Mark, err = parseMark(val)
+		case "gateway":
+			network.Gateway, err = parseGateway(val)
 		default:
 			err = errors.New("unknown option")
 		}
@@ -104,6 +114,19 @@ func ParseNetworks(values []string) ([]Network, error) {
 	}
 
 	return networks, nil
+}
+
+func parseGateway(value string) (netip.Prefix, error) {
+	gateway, err := netip.ParsePrefix(value)
+	if err != nil {
+		return gateway, err
+	}
+
+	if !gateway.Addr().Is4() || gateway.Bits() < 1 || gateway.Bits() > 30 || gateway.Addr() == gateway.Masked().Addr() {
+		return gateway, errors.New("want an IPv4 host address with a prefix of 1 to 30 bits")
+	}
+
+	return gateway, nil
 }
 
 func parseMark(value string) (chaindrive.Mark, error) {

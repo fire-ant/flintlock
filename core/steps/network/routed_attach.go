@@ -14,18 +14,21 @@ import (
 )
 
 // NewRoutedAttach returns the step that attaches an interface to its routed network.
+// callerNetworkConfig is true when flintlockd does not write the network-config of the guest.
 func NewRoutedAttach(vmid *models.VMID,
 	iface *models.NetworkInterface,
 	status *models.NetworkInterfaceStatus,
+	callerNetworkConfig bool,
 	svc ports.RoutedNetworkService,
 ) planner.Procedure {
-	return &routedAttach{vmid: vmid, iface: iface, status: status, svc: svc}
+	return &routedAttach{vmid: vmid, iface: iface, status: status, callerNetworkConfig: callerNetworkConfig, svc: svc}
 }
 
 type routedAttach struct {
-	vmid   *models.VMID
-	iface  *models.NetworkInterface
-	status *models.NetworkInterfaceStatus
+	vmid                *models.VMID
+	iface               *models.NetworkInterface
+	status              *models.NetworkInterfaceStatus
+	callerNetworkConfig bool
 
 	svc ports.RoutedNetworkService
 }
@@ -70,12 +73,23 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 
 	// A link that is built again keeps the MAC of the first, which the network-config of
 	// the guest matches: cloud-init applies it on the first boot of the instance only.
-	input := ports.RoutedAttachInput{VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC}
+	input := ports.RoutedAttachInput{
+		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
+		// What the guest saw of its link stays for its life.
+		Gateway: s.status.Gateway, MTU: s.status.RouteMTU,
+		CallerNetworkConfig: s.callerNetworkConfig,
+	}
 	if input.MAC == "" {
 		input.MAC = s.status.MACAddress
 	}
+
 	if s.iface.StaticAddress != nil {
 		input.Address = s.iface.StaticAddress.Address
+		input.Nameservers = s.iface.StaticAddress.Nameservers
+
+		if s.iface.StaticAddress.Gateway != nil {
+			input.AddressGateway = string(*s.iface.StaticAddress.Gateway)
+		}
 	}
 
 	attachment, err := s.svc.Attach(ctx, input)
@@ -89,6 +103,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Namespace = attachment.Namespace
 	s.status.TapName = attachment.TapName
 	s.status.RouteMTU = attachment.RouteMTU
+	s.status.Gateway = attachment.Gateway
 
 	return nil, nil
 }

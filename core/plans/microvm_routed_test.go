@@ -52,6 +52,34 @@ func TestMicroVMCreateOrUpdatePlan_routed(t *testing.T) {
 	Expect(stepNames(steps)).NotTo(ContainElement("network_iface_create"))
 }
 
+// TestMicroVMCreateOrUpdatePlan_routedWithoutNetworkConfig checks that a guest without the
+// network-config of flintlockd is attached: it configures itself with DHCP, which the routed
+// service checks the network for.
+func TestMicroVMCreateOrUpdatePlan_routedWithoutNetworkConfig(t *testing.T) {
+	RegisterTestingT(t)
+
+	mockCtrl := gomock.NewController(t)
+	mList, mockedPorts := fakePorts(mockCtrl)
+	mockedPorts.RoutedNetworkService = mock.NewMockRoutedNetworkService(mockCtrl)
+	ctx := portsctx.WithPorts(context.Background(), mockedPorts)
+
+	mList.MicroVMService.EXPECT().State(gomock.Any(), gomock.Any()).Return(ports.MicroVMStatePending, nil).AnyTimes()
+	mList.MicroVMService.EXPECT().Capabilities().Return(models.Capabilities{models.RoutedNetworkCapability}).AnyTimes()
+	mList.ImageService.EXPECT().PullAndMount(gomock.Any(), gomock.Any()).
+		Return([]models.Mount{{Type: models.MountTypeHostPath}}, nil).AnyTimes()
+
+	vm := routedTestSpec()
+	vm.Spec.Kernel.AddNetworkConfig = false
+
+	plan := plans.MicroVMCreateOrUpdatePlan(&plans.CreateOrUpdatePlanInput{
+		VM: vm, StateDirectory: "/tmp/path/to/vm", SocketDirectory: "/tmp/run",
+	})
+
+	steps, err := plan.Create(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(stepNames(steps)).To(ContainElement("network_routed_attach"))
+}
+
 // TestMicroVMCreateOrUpdatePlan_routedRejected checks that a microvm on a routed network
 // fails before anything is attached when the provider or the host cannot run it.
 func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
@@ -79,10 +107,6 @@ func TestMicroVMCreateOrUpdatePlan_routedRejected(t *testing.T) {
 			change: func(vm *models.MicroVM) {
 				vm.Spec.NetworkInterfaces = append(vm.Spec.NetworkInterfaces, bridged)
 			},
-		},
-		"network-config of the caller": {
-			caps: routedCaps, service: true, err: "needs add_network_config",
-			change: func(vm *models.MicroVM) { vm.Spec.Kernel.AddNetworkConfig = false },
 		},
 	}
 

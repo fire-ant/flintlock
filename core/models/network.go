@@ -81,9 +81,15 @@ type NetworkInterfaceStatus struct {
 	Namespace string `json:"namespace,omitempty"`
 	// TapName is the name of the tap of a routed interface, in Namespace.
 	TapName string `json:"tap_name,omitempty"`
-	// RouteMTU is the MTU of the default route of the guest on a routed interface, or 0 for
-	// the MTU of the interface.
+	// RouteMTU is the MTU of the guest on a routed interface: of its interface, with a
+	// Gateway, or of its default route through the link-local gateway without one. 0 means
+	// the MTU of the link.
 	RouteMTU int `json:"route_mtu,omitempty"`
+	// Gateway is the IPv4 gateway of the guest on a routed interface, with the prefix of the
+	// link, such as 10.100.1.1/24, or empty for the link-local gateway. With a gateway, the
+	// link answers DHCP of the guest. It and RouteMTU stay as they were when the interface
+	// was attached first, for the life of the microVM.
+	Gateway string `json:"gateway,omitempty"`
 }
 
 // NetworkInterfaceStatuses is a collection of network interfaces.

@@ -254,7 +254,9 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 		}
 
 		if _, routed := iface.RoutedNetwork(); routed {
-			if err := p.addStep(ctx, network.NewRoutedAttach(&vm.ID, &iface, status, svcs.RoutedNetworkService)); err != nil {
+			step := network.NewRoutedAttach(&vm.ID, &iface, status, !vm.Spec.Kernel.AddNetworkConfig,
+				svcs.RoutedNetworkService)
+			if err := p.addStep(ctx, step); err != nil {
 				return fmt.Errorf("adding routed attach step: %w", err)
 			}
 
@@ -284,9 +286,10 @@ func (p *microvmCreateOrUpdatePlan) ensureStatus() {
 }
 
 // checkRouted fails a microvm with a routed interface before anything is attached, unless
-// the provider can boot on it and the guest gets the network-config of flintlockd. A microvm
-// on a routed interface has no other interface: the namespace of the microvm holds the link
-// of one, and the taps of other interfaces are in the namespace of the host.
+// the provider can boot on it. A microvm on a routed interface has no other interface: the
+// namespace of the microvm holds the link of one, and the taps of other interfaces are in the
+// namespace of the host. A guest without the network-config of flintlockd must use DHCP,
+// which the routed service checks.
 func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
 	routedCount := 0
 
@@ -301,8 +304,6 @@ func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.Micr
 		return nil
 	case len(vm.Spec.NetworkInterfaces) > 1:
 		return errRoutedNotAlone
-	case !vm.Spec.Kernel.AddNetworkConfig:
-		return errRoutedNeedsNetworkConfig
 	}
 
 	iface := &vm.Spec.NetworkInterfaces[0]

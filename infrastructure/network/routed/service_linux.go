@@ -28,12 +28,16 @@ const (
 	// hostPrefix starts the names of the netkit primaries of flintlock on the host.
 	hostPrefix       = "flnk"
 	maxInterfaceName = 15
+	// maxNameservers is the number of DNS servers that DHCP gives the guest.
+	maxNameservers = 3
 )
 
 var (
 	errUnknownNetwork = errors.New("unknown routed network")
 	errNoAddress      = errors.New("a routed interface needs a static address")
 	errNotOurs        = errors.New("not a netkit primary of flintlock")
+	errNeedsDHCP      = errors.New("a guest that flintlockd does not configure needs DHCP")
+	errNotTheNetwork  = errors.New("the interface does not match its routed network")
 )
 
 // New returns the service of the routed networks in cfg.
@@ -97,6 +101,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
+	guest, err := guestNetwork(network, input, addr)
+	if err != nil {
+		return nil, err
+	}
+
 	uid := input.VMID.UID()
 	hostName := hostNameFor(uid)
 	namespace := s.namespacePath(uid)
@@ -108,6 +117,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Addresses: []netip.Addr{addr},
 		Mark:      network.Mark,
 		PinDir:    s.pinDir(uid),
+		Gateway:   guest.gateway,
+		// A guest with a gateway in its prefix can configure itself with DHCP.
+		DHCP:        guest.gateway.IsValid(),
+		MTU:         guest.mtu,
+		Nameservers: guest.nameservers,
 	}
 
 	attachment := &ports.RoutedAttachment{
@@ -115,7 +129,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Namespace:      namespace,
 		TapName:        chaindrive.DefaultTapName,
 		MAC:            mac.String(),
-		RouteMTU:       network.RouteMTU,
+		RouteMTU:       guest.mtu,
+	}
+
+	if guest.gateway.IsValid() {
+		attachment.Gateway = guest.gateway.String()
 	}
 
 	adopted, err := s.adopt(spec)
@@ -358,6 +376,76 @@ func deleteLinkByName(name string) error {
 
 // guestAddress returns the address of the guest. The prefix length of the API does not
 // apply: the link routes the single address.
+// guest is what the guest of an interface sees of its link.
+type guest struct {
+	gateway     netip.Prefix
+	mtu         int
+	nameservers []netip.Addr
+}
+
+// guestNetwork returns the gateway, MTU and DNS servers of the guest: those it got when the
+// interface was attached first, or those of the network. An address or gateway of the API
+// that disagrees with the gateway is an error, as is a guest that must use DHCP on a network
+// without a gateway.
+func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
+	result := guest{gateway: network.Gateway, mtu: network.RouteMTU}
+
+	if input.Gateway != "" {
+		gateway, err := netip.ParsePrefix(input.Gateway)
+		if err != nil {
+			return result, fmt.Errorf("parsing the gateway %s of the interface: %w", input.Gateway, err)
+		}
+
+		result.gateway = gateway
+	}
+
+	if input.MTU != 0 {
+		result.mtu = input.MTU
+	}
+
+	// The gateway is IPv4: an IPv6 guest keeps the link-local gateway fe80::1.
+	if !addr.Is4() {
+		result.gateway = netip.Prefix{}
+	}
+
+	if !result.gateway.IsValid() {
+		if input.CallerNetworkConfig {
+			return result, fmt.Errorf("%w: network %s has no gateway", errNeedsDHCP, network.Name)
+		}
+
+		return result, nil
+	}
+
+	if _, prefix, err := net.ParseCIDR(string(input.Address)); err == nil {
+		if ones, _ := prefix.Mask.Size(); ones != result.gateway.Bits() {
+			return result, fmt.Errorf("%w: address %s, the prefix of the network is /%d",
+				errNotTheNetwork, input.Address, result.gateway.Bits())
+		}
+	}
+
+	if input.AddressGateway != "" {
+		ip, _, err := net.ParseCIDR(input.AddressGateway)
+		if err != nil {
+			ip = net.ParseIP(input.AddressGateway)
+		}
+
+		gateway, _ := netip.AddrFromSlice(ip)
+		if gateway.Unmap() != result.gateway.Addr() {
+			return result, fmt.Errorf("%w: gateway %s, the gateway of the network is %s",
+				errNotTheNetwork, input.AddressGateway, result.gateway.Addr())
+		}
+	}
+
+	for _, value := range input.Nameservers {
+		ns, err := netip.ParseAddr(value)
+		if err == nil && ns.Is4() && len(result.nameservers) < maxNameservers {
+			result.nameservers = append(result.nameservers, ns)
+		}
+	}
+
+	return result, nil
+}
+
 func guestAddress(input ports.RoutedAttachInput) (netip.Addr, error) {
 	if input.Address == "" {
 		return netip.Addr{}, errNoAddress
