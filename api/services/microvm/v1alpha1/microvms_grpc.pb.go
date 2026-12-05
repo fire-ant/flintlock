@@ -25,6 +25,8 @@ const (
 	MicroVM_GetMicroVM_FullMethodName          = "/microvm.services.api.v1alpha1.MicroVM/GetMicroVM"
 	MicroVM_ListMicroVMs_FullMethodName        = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMs"
 	MicroVM_ListMicroVMsStream_FullMethodName  = "/microvm.services.api.v1alpha1.MicroVM/ListMicroVMsStream"
+	MicroVM_GetNetworkState_FullMethodName     = "/microvm.services.api.v1alpha1.MicroVM/GetNetworkState"
+	MicroVM_WatchNetworkEvents_FullMethodName  = "/microvm.services.api.v1alpha1.MicroVM/WatchNetworkEvents"
 	MicroVM_UpdateNetworkPolicy_FullMethodName = "/microvm.services.api.v1alpha1.MicroVM/UpdateNetworkPolicy"
 	MicroVM_ServerInfo_FullMethodName          = "/microvm.services.api.v1alpha1.MicroVM/ServerInfo"
 )
@@ -43,6 +45,13 @@ type MicroVMClient interface {
 	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
 	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
 	// reconciles the microVM.
+	// GetNetworkState returns what the links of the interfaces of a microVM on networks keep
+	// of their traffic: counters, and the connections that they track.
+	GetNetworkState(ctx context.Context, in *GetNetworkStateRequest, opts ...grpc.CallOption) (*GetNetworkStateResponse, error)
+	// WatchNetworkEvents streams the packets that the links of the interfaces of a microVM on
+	// networks drop, as they drop them. A link sends at most a few hundred events a second;
+	// its counters count the rest.
+	WatchNetworkEvents(ctx context.Context, in *WatchNetworkEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[NetworkEvent], error)
 	UpdateNetworkPolicy(ctx context.Context, in *UpdateNetworkPolicyRequest, opts ...grpc.CallOption) (*UpdateNetworkPolicyResponse, error)
 	ServerInfo(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ServerInfoResponse, error)
 }
@@ -114,6 +123,35 @@ func (c *microVMClient) ListMicroVMsStream(ctx context.Context, in *ListMicroVMs
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MicroVM_ListMicroVMsStreamClient = grpc.ServerStreamingClient[ListMessage]
 
+func (c *microVMClient) GetNetworkState(ctx context.Context, in *GetNetworkStateRequest, opts ...grpc.CallOption) (*GetNetworkStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetNetworkStateResponse)
+	err := c.cc.Invoke(ctx, MicroVM_GetNetworkState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *microVMClient) WatchNetworkEvents(ctx context.Context, in *WatchNetworkEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[NetworkEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &MicroVM_ServiceDesc.Streams[1], MicroVM_WatchNetworkEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchNetworkEventsRequest, NetworkEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MicroVM_WatchNetworkEventsClient = grpc.ServerStreamingClient[NetworkEvent]
+
 func (c *microVMClient) UpdateNetworkPolicy(ctx context.Context, in *UpdateNetworkPolicyRequest, opts ...grpc.CallOption) (*UpdateNetworkPolicyResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateNetworkPolicyResponse)
@@ -148,6 +186,13 @@ type MicroVMServer interface {
 	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
 	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
 	// reconciles the microVM.
+	// GetNetworkState returns what the links of the interfaces of a microVM on networks keep
+	// of their traffic: counters, and the connections that they track.
+	GetNetworkState(context.Context, *GetNetworkStateRequest) (*GetNetworkStateResponse, error)
+	// WatchNetworkEvents streams the packets that the links of the interfaces of a microVM on
+	// networks drop, as they drop them. A link sends at most a few hundred events a second;
+	// its counters count the rest.
+	WatchNetworkEvents(*WatchNetworkEventsRequest, grpc.ServerStreamingServer[NetworkEvent]) error
 	UpdateNetworkPolicy(context.Context, *UpdateNetworkPolicyRequest) (*UpdateNetworkPolicyResponse, error)
 	ServerInfo(context.Context, *emptypb.Empty) (*ServerInfoResponse, error)
 }
@@ -173,6 +218,12 @@ func (UnimplementedMicroVMServer) ListMicroVMs(context.Context, *ListMicroVMsReq
 }
 func (UnimplementedMicroVMServer) ListMicroVMsStream(*ListMicroVMsRequest, grpc.ServerStreamingServer[ListMessage]) error {
 	return status.Errorf(codes.Unimplemented, "method ListMicroVMsStream not implemented")
+}
+func (UnimplementedMicroVMServer) GetNetworkState(context.Context, *GetNetworkStateRequest) (*GetNetworkStateResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetNetworkState not implemented")
+}
+func (UnimplementedMicroVMServer) WatchNetworkEvents(*WatchNetworkEventsRequest, grpc.ServerStreamingServer[NetworkEvent]) error {
+	return status.Errorf(codes.Unimplemented, "method WatchNetworkEvents not implemented")
 }
 func (UnimplementedMicroVMServer) UpdateNetworkPolicy(context.Context, *UpdateNetworkPolicyRequest) (*UpdateNetworkPolicyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateNetworkPolicy not implemented")
@@ -283,6 +334,35 @@ func _MicroVM_ListMicroVMsStream_Handler(srv interface{}, stream grpc.ServerStre
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MicroVM_ListMicroVMsStreamServer = grpc.ServerStreamingServer[ListMessage]
 
+func _MicroVM_GetNetworkState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetNetworkStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MicroVMServer).GetNetworkState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MicroVM_GetNetworkState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MicroVMServer).GetNetworkState(ctx, req.(*GetNetworkStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MicroVM_WatchNetworkEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchNetworkEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(MicroVMServer).WatchNetworkEvents(m, &grpc.GenericServerStream[WatchNetworkEventsRequest, NetworkEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MicroVM_WatchNetworkEventsServer = grpc.ServerStreamingServer[NetworkEvent]
+
 func _MicroVM_UpdateNetworkPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UpdateNetworkPolicyRequest)
 	if err := dec(in); err != nil {
@@ -343,6 +423,10 @@ var MicroVM_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _MicroVM_ListMicroVMs_Handler,
 		},
 		{
+			MethodName: "GetNetworkState",
+			Handler:    _MicroVM_GetNetworkState_Handler,
+		},
+		{
 			MethodName: "UpdateNetworkPolicy",
 			Handler:    _MicroVM_UpdateNetworkPolicy_Handler,
 		},
@@ -355,6 +439,11 @@ var MicroVM_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "ListMicroVMsStream",
 			Handler:       _MicroVM_ListMicroVMsStream_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "WatchNetworkEvents",
+			Handler:       _MicroVM_WatchNetworkEvents_Handler,
 			ServerStreams: true,
 		},
 	},

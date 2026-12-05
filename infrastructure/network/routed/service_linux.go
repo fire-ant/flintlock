@@ -30,9 +30,9 @@ const (
 	maxInterfaceName = 15
 	// maxNameservers is the number of DNS servers that DHCP gives the guest.
 	maxNameservers = 3
-	// masqueradePinPrefix starts the names of the pin directories of masquerades, which no
+	// MasqueradePinPrefix starts the names of the pin directories of masquerades, which no
 	// UID starts with.
-	masqueradePinPrefix = "_masquerade-"
+	MasqueradePinPrefix = "_masquerade-"
 )
 
 var (
@@ -56,6 +56,7 @@ func New(cfg *Config) ports.RoutedNetworkService {
 		pinRoot:      cfg.PinRoot,
 		links:        map[string]*chaindrive.Link{},
 		masquerades:  map[string]*chaindrive.Masquerade{},
+		eventsState:  eventsState{hubs: map[string]*eventHub{}},
 	}
 
 	if s.namespaceDir == "" {
@@ -83,6 +84,8 @@ type service struct {
 
 	masqMu      sync.Mutex
 	masquerades map[string]*chaindrive.Masquerade
+
+	eventsState
 
 	mu sync.Mutex
 	// links are the links this process built, by the name of their primary. Their programs
@@ -347,7 +350,7 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 	for _, uid := range pinned {
 		// The masquerades of networks are pinned beside the links, under names that no UID
 		// has. Those of networks that no longer have one go.
-		if network, ok := strings.CutPrefix(uid, masqueradePinPrefix); ok {
+		if network, ok := strings.CutPrefix(uid, MasqueradePinPrefix); ok {
 			if configured, ok := s.networks[network]; !ok || configured.Masquerade == nil {
 				logger.Infof("removing the masquerade of network %s, which no longer has one", network)
 				errs = append(errs, chaindrive.DeletePinnedMasquerade(filepath.Join(s.pinRoot, uid)))
@@ -510,7 +513,7 @@ func (s *service) masqueradeOf(network Network) (*chaindrive.Masquerade, error) 
 }
 
 func (s *service) masqueradePinDir(network Network) string {
-	return filepath.Join(s.pinRoot, masqueradePinPrefix+network.Name)
+	return filepath.Join(s.pinRoot, MasqueradePinPrefix+network.Name)
 }
 
 // forget makes every pinned masquerade forget the connections of the link with the primary
@@ -525,7 +528,7 @@ func (s *service) forget(index int) error {
 	errs := make([]error, 0, len(pinned))
 
 	for _, name := range pinned {
-		network, ok := strings.CutPrefix(name, masqueradePinPrefix)
+		network, ok := strings.CutPrefix(name, MasqueradePinPrefix)
 		if !ok {
 			continue
 		}

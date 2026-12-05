@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -785,6 +786,12 @@ func TestAttachMasquerades(t *testing.T) {
 	g.Expect(again.Masquerade).To(g.BeTrue())
 	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1), "taken over, not attached twice")
 
+	state, err := restarted.State(ctx, ports.RoutedLinkInput{
+		VMID: vmidN(t, 1), Network: "sandbox", HostDeviceName: again.HostDeviceName, Index: again.Index,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.NATCapacity).To(g.Equal(65536), "the masquerade of the network")
+
 	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
 	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1), "kept by a detach")
 }
@@ -971,4 +978,129 @@ func TestUpdateEgress(t *testing.T) {
 	g.Expect(again.Index).To(g.Equal(got.Index), "adopted, not built again")
 	g.Expect(again.Egress).To(g.Equal("none"))
 	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
+}
+
+// writeFrame writes an Ethernet frame into the tap of a link, as its guest would, from the
+// network namespace of the microVM.
+func writeFrame(t *testing.T, namespace, tap string, frame []byte) {
+	t.Helper()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	own, err := os.Open("/proc/thread-self/ns/net")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	defer own.Close()
+
+	target, err := os.Open(namespace)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	defer target.Close()
+
+	g.Expect(unix.Setns(int(target.Fd()), unix.CLONE_NEWNET)).To(g.Succeed())
+	defer func() { g.Expect(unix.Setns(int(own.Fd()), unix.CLONE_NEWNET)).To(g.Succeed()) }()
+
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR, 0)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	defer unix.Close(fd)
+
+	ifr, err := unix.NewIfreq(tap)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	ifr.SetUint16(unix.IFF_TAP | unix.IFF_NO_PI)
+	g.Expect(unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr)).To(g.Succeed())
+
+	_, err = unix.Write(fd, frame)
+	g.Expect(err).NotTo(g.HaveOccurred())
+}
+
+// TestStateAndEvents reads the counters of a link and watches its drops with two watchers,
+// which share one reader of its events: both get a drop, one goes, the other still gets
+// drops, and a new watcher can start after both went.
+func TestStateAndEvents(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, _ := newService(t)
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmid(t), got)
+
+	input := ports.RoutedLinkInput{VMID: vmid(t), Network: "infra", HostDeviceName: got.HostDeviceName, Index: got.Index}
+
+	// A frame from a MAC that is not the guest's, which the adapter drops.
+	frame := make([]byte, 60)
+	copy(frame, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x08, 0x00})
+	drop := func() { writeFrame(t, got.Namespace, got.TapName, frame) }
+
+	watch := func(ctx context.Context) <-chan ports.RoutedEvent {
+		events := make(chan ports.RoutedEvent, 64)
+
+		go func() {
+			_ = svc.WatchEvents(ctx, input, func(event ports.RoutedEvent) error {
+				events <- event
+
+				return nil
+			})
+		}()
+
+		return events
+	}
+
+	receives := func(events <-chan ports.RoutedEvent) {
+		g.Eventually(func() string {
+			drop()
+
+			select {
+			case event := <-events:
+				g.Expect(event.Direction).To(g.Equal("tap"))
+				g.Expect(event.Source).To(g.BeEmpty(), "a frame has no addresses")
+
+				return event.Reason
+			case <-time.After(100 * time.Millisecond):
+				return ""
+			}
+		}, 5*time.Second).Should(g.Equal("tap_drop_mac"))
+	}
+
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	secondCtx, stopSecond := context.WithCancel(ctx)
+
+	first, second := watch(firstCtx), watch(secondCtx)
+	receives(first)
+	receives(second)
+
+	// One drop reaches both watchers: they share the reader of the link, where two readers
+	// would each take some of the events.
+	time.Sleep(200 * time.Millisecond)
+
+	for _, events := range []<-chan ports.RoutedEvent{first, second} {
+		for len(events) > 0 {
+			<-events
+		}
+	}
+
+	drop()
+
+	for _, events := range []<-chan ports.RoutedEvent{first, second} {
+		g.Eventually(events, 2*time.Second).Should(g.Receive(g.HaveField("Reason", "tap_drop_mac")))
+	}
+
+	stopFirst()
+	receives(second)
+	stopSecond()
+
+	thirdCtx, stopThird := context.WithCancel(ctx)
+	defer stopThird()
+	receives(watch(thirdCtx))
+
+	state, err := svc.State(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Counters["tap_drop_mac"]).To(g.BeNumerically(">=", 3))
+	g.Expect(state.Counters).To(g.HaveKey("out_bytes"))
+	g.Expect(state.FlowCapacity).To(g.BeNumerically(">", 0))
+	g.Expect(state.NATCapacity).To(g.BeZero(), "the network has no masquerade")
 }

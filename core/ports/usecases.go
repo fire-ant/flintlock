@@ -23,6 +23,25 @@ type MicroVMQueryUseCases interface {
 	GetMicroVM(ctx context.Context, vmid string) (*models.MicroVM, error)
 	// GetAllMicroVM is a use case for getting details of all microvms in a given namespace.
 	GetAllMicroVM(ctx context.Context, query models.ListMicroVMQuery) ([]*models.MicroVM, error)
+	// GetNetworkState is a use case for reading what the links of the interfaces of a
+	// microvm on networks keep of their traffic.
+	GetNetworkState(ctx context.Context, uid string) ([]InterfaceNetworkState, error)
+	// WatchNetworkEvents is a use case for following the drops of the links of the
+	// interfaces of a microvm on networks, until ctx is done or send fails.
+	WatchNetworkEvents(ctx context.Context, uid string, send func(InterfaceNetworkEvent) error) error
+}
+
+// InterfaceNetworkState is what the link of an interface on a network keeps of its traffic.
+type InterfaceNetworkState struct {
+	DeviceID string
+	Network  string
+	State    RoutedState
+}
+
+// InterfaceNetworkEvent is a drop of the link of an interface on a network.
+type InterfaceNetworkEvent struct {
+	DeviceID string
+	Event    RoutedEvent
 }
 
 // ReconcileMicroVMsUseCase is the interface for use cases that are related to reconciling microvms.

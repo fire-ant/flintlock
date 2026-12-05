@@ -297,3 +297,88 @@ func (s *server) UpdateNetworkPolicy(
 		},
 	}, nil
 }
+
+func (s *server) GetNetworkState(
+	ctx context.Context, req *mvmv1.GetNetworkStateRequest,
+) (*mvmv1.GetNetworkStateResponse, error) {
+	logger := log.GetLogger(ctx)
+
+	if req == nil || req.Uid == "" {
+		logger.Error("invalid get network state request")
+
+		//nolint:wrapcheck // don't wrap grpc errors when using the status package
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+
+	states, err := s.queryUC.GetNetworkState(ctx, req.Uid)
+	if err != nil {
+		logger.Errorf("failed to get the network state: %s", err)
+
+		return nil, fmt.Errorf("getting the network state: %w", err)
+	}
+
+	resp := &mvmv1.GetNetworkStateResponse{}
+	for _, state := range states {
+		resp.Interfaces = append(resp.Interfaces, convertInterfaceNetworkState(state))
+	}
+
+	return resp, nil
+}
+
+func (s *server) WatchNetworkEvents(
+	req *mvmv1.WatchNetworkEventsRequest, stream mvmv1.MicroVM_WatchNetworkEventsServer,
+) error {
+	ctx := stream.Context()
+	logger := log.GetLogger(ctx)
+
+	if req == nil || req.Uid == "" {
+		logger.Error("invalid watch network events request")
+
+		//nolint:wrapcheck // don't wrap grpc errors when using the status package
+		return status.Error(codes.InvalidArgument, "invalid request")
+	}
+
+	logger.Infof("watching the network events of microvm %s", req.Uid)
+
+	err := s.queryUC.WatchNetworkEvents(ctx, req.Uid, func(event ports.InterfaceNetworkEvent) error {
+		return stream.Send(&mvmv1.NetworkEvent{
+			DeviceId:     event.DeviceID,
+			TimeUnixNano: event.Event.Time.UnixNano(),
+			Reason:       event.Event.Reason,
+			Direction:    event.Event.Direction,
+			Protocol:     event.Event.Protocol,
+			Source:       event.Event.Source,
+			Destination:  event.Event.Destination,
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("watching the network events: %w", err)
+	}
+
+	return nil
+}
+
+func convertInterfaceNetworkState(state ports.InterfaceNetworkState) *mvmv1.InterfaceNetworkState {
+	converted := &mvmv1.InterfaceNetworkState{
+		DeviceId:     state.DeviceID,
+		Network:      state.Network,
+		Counters:     state.State.Counters,
+		FlowCapacity: uint32(state.State.FlowCapacity),
+		NatEntries:   uint32(state.State.NATEntries),
+		NatCapacity:  uint32(state.State.NATCapacity),
+	}
+
+	for _, conn := range state.State.Connections {
+		kind := mvmv1.Connection_INBOUND
+		if conn.Masquerade {
+			kind = mvmv1.Connection_MASQUERADE
+		}
+
+		converted.Connections = append(converted.Connections, &mvmv1.Connection{
+			Kind: kind, Protocol: conn.Protocol, Guest: conn.Guest, Peer: conn.Peer,
+			NatPort: uint32(conn.NATPort), IdleMs: conn.Idle.Milliseconds(),
+		})
+	}
+
+	return converted
+}

@@ -139,3 +139,67 @@ func TestUpdateNetworkPolicy(t *testing.T) {
 		})
 	}
 }
+
+func attachedOn(network string) *models.MicroVM {
+	vm := microVMOn("cp", network, "")
+	vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{
+		"eth0": {HostDeviceName: "flnk00000001", Index: 7},
+	}
+
+	return vm
+}
+
+// TestGetNetworkState reads the state of the link of each attached interface on a network.
+func TestGetNetworkState(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	repo, svc := mock.NewMockMicroVMRepository(ctrl), mock.NewMockRoutedNetworkService(ctrl)
+	vm := attachedOn("infra")
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(vm, nil)
+	svc.EXPECT().State(gomock.Any(), ports.RoutedLinkInput{
+		VMID: vm.ID, Network: "infra", HostDeviceName: "flnk00000001", Index: 7,
+	}).Return(&ports.RoutedState{Counters: map[string]uint64{"out_pass": 3}}, nil)
+
+	a := &app{ports: &ports.Collection{Repo: repo, RoutedNetworkService: svc}}
+
+	states, err := a.GetNetworkState(ctx, "uid-cp")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(states).To(g.Equal([]ports.InterfaceNetworkState{{
+		DeviceID: "eth0", Network: "infra", State: ports.RoutedState{Counters: map[string]uint64{"out_pass": 3}},
+	}}))
+
+	_, err = (&app{ports: &ports.Collection{Repo: repo}}).GetNetworkState(ctx, "uid-cp")
+	g.Expect(err).To(g.MatchError(errNoRoutedService))
+}
+
+// TestWatchNetworkEvents sends the drops of the link with the interface they are of, and
+// refuses a microVM without an attached interface on a network.
+func TestWatchNetworkEvents(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	repo, svc := mock.NewMockMicroVMRepository(ctrl), mock.NewMockRoutedNetworkService(ctrl)
+	a := &app{ports: &ports.Collection{Repo: repo, RoutedNetworkService: svc}}
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(attachedOn("infra"), nil)
+	svc.EXPECT().WatchEvents(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ ports.RoutedLinkInput, send func(ports.RoutedEvent) error) error {
+			return send(ports.RoutedEvent{Reason: "out_drop_denied"})
+		})
+
+	var got []ports.InterfaceNetworkEvent
+
+	g.Expect(a.WatchNetworkEvents(ctx, "uid-cp", func(event ports.InterfaceNetworkEvent) error {
+		got = append(got, event)
+
+		return nil
+	})).To(g.Succeed())
+	g.Expect(got).To(g.Equal([]ports.InterfaceNetworkEvent{{DeviceID: "eth0", Event: ports.RoutedEvent{Reason: "out_drop_denied"}}}))
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(microVMOn("cp", "infra", ""), nil)
+	g.Expect(a.WatchNetworkEvents(ctx, "uid-cp", func(ports.InterfaceNetworkEvent) error { return nil })).
+		To(g.MatchError(errNoRoutedInterface), "not attached yet")
+}

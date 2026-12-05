@@ -157,6 +157,57 @@ type RoutedNetworkService interface {
 	// UpdateEgress puts an egress policy in place on the routed link that the service holds,
 	// and returns it as the status records it.
 	UpdateEgress(ctx context.Context, input RoutedPolicyInput) (string, error)
+	// State reads what the link of an interface keeps of its traffic, from its pins, so it
+	// needs no adoption.
+	State(ctx context.Context, input RoutedLinkInput) (*RoutedState, error)
+	// WatchEvents sends the drops of the link of an interface to send until ctx is done or
+	// send fails. The watchers of a link share one reader of its events, and a watcher that
+	// does not keep up misses events.
+	WatchEvents(ctx context.Context, input RoutedLinkInput, send func(RoutedEvent) error) error
+}
+
+// RoutedLinkInput is the link of an interface on a routed network.
+type RoutedLinkInput struct {
+	VMID           models.VMID
+	Network        string
+	HostDeviceName string
+	// Index is the index of the primary of the link.
+	Index int
+}
+
+// RoutedState is what a routed link keeps of its traffic.
+type RoutedState struct {
+	// Counters are the counters of the link by name, such as out_drop_denied and out_bytes.
+	Counters    map[string]uint64
+	Connections []RoutedConnection
+	// FlowCapacity is how many inbound connections the link tracks before the oldest go.
+	FlowCapacity int
+	// NATEntries and NATCapacity are the connections of the masquerade of the network, of
+	// all its guests, and how many it maps. Zero without one.
+	NATEntries  int
+	NATCapacity int
+}
+
+// RoutedConnection is a connection that a routed link or its masquerade tracks.
+type RoutedConnection struct {
+	// Masquerade is true for a connection of the guest through the masquerade, and false
+	// for one that a peer opened to the guest.
+	Masquerade bool
+	Protocol   string
+	Guest      string
+	Peer       string
+	NATPort    uint16
+	Idle       time.Duration
+}
+
+// RoutedEvent is a packet that a routed link dropped.
+type RoutedEvent struct {
+	Time        time.Time
+	Reason      string
+	Direction   string
+	Protocol    string
+	Source      string
+	Destination string
 }
 
 // RoutedPolicyInput is the egress policy of an interface on a routed network.

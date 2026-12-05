@@ -12,6 +12,7 @@ import (
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
 	"github.com/liquidmetal-dev/flintlock/internal/command/flags"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 	"github.com/liquidmetal-dev/flintlock/internal/inject"
@@ -30,6 +31,7 @@ func serveCommand() *cli.Command {
 		Flags: flags.CLIFlags(
 			flags.WithContainerDFlags(),
 			flags.WithHTTPEndpointFlags(),
+			flags.WithRoutedPinRootFlag(),
 			flags.WithGlobalConfigFlags(),
 		),
 		Action: func(_ *cli.Context) error {
@@ -39,19 +41,28 @@ func serveCommand() *cli.Command {
 }
 
 func serve(cfg *config.Config) error {
+	router := mux.NewRouter()
+
+	// The network metrics read the repository and the pins of the links only, so they need
+	// no microvm provider.
+	repo, err := containerd.NewMicroVMRepo(inject.ContainerdConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("opening the microvm repository: %w", err)
+	}
+
+	router.Handle("/network", networkHandler(repo, cfg.RoutedPinRoot))
+
 	// The metrics server reads microvm state only, so it needs no volume
 	// capabilities.
 	aports, err := inject.InitializePorts(cfg, nil)
 	if err != nil {
-		return fmt.Errorf("initialising ports for application: %w", err)
+		logrus.Warnf("serving no machine metrics: initialising ports for application: %s", err)
+	} else {
+		router.HandleFunc("/machine/uid/{uid}", serveMachineByUID(aports))
+		router.HandleFunc("/machine/{namespace}/{name}", serveMachinesByName(aports))
+		router.HandleFunc("/machine/{namespace}", serveMachinesByNamespace(aports))
+		router.HandleFunc("/machine", serveAllMachines(aports))
 	}
-
-	router := mux.NewRouter()
-
-	router.HandleFunc("/machine/uid/{uid}", serveMachineByUID(aports))
-	router.HandleFunc("/machine/{namespace}/{name}", serveMachinesByName(aports))
-	router.HandleFunc("/machine/{namespace}", serveMachinesByNamespace(aports))
-	router.HandleFunc("/machine", serveAllMachines(aports))
 
 	logrus.Infof("Start listening on %s", cfg.HTTPAPIEndpoint)
 

@@ -452,3 +452,28 @@ func baseDir() string {
 
 	return filepath.Dir(filepath.Dir(wd))
 }
+
+// StartMetrics builds flintlock-metrics and serves it on endpoint, with the containerd of the
+// test and the default pin root of routed links, and returns a function that stops it.
+func (r *Runner) StartMetrics(endpoint string) func() {
+	log.Println("TEST INFO: building flintlock-metrics")
+
+	bin, err := gexec.Build("github.com/liquidmetal-dev/flintlock/cmd/flintlock-metrics")
+	gm.Expect(err).NotTo(gm.HaveOccurred())
+
+	command := exec.Command(bin, "serve",
+		"--containerd-socket", containerdSocket,
+		"--http-endpoint", endpoint,
+		"--routed-pin-root", "/sys/fs/bpf/flintlock",
+	)
+
+	log.Printf("TEST INFO: starting flintlock-metrics on %s", endpoint)
+
+	session, err := gexec.Start(command, gk.GinkgoWriter, gk.GinkgoWriter)
+	gm.Expect(err).NotTo(gm.HaveOccurred())
+
+	return func() {
+		session.Terminate()
+		gm.Eventually(session, "10s").Should(gexec.Exit())
+	}
+}

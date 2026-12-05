@@ -3,6 +3,7 @@ package flags
 import (
 	"github.com/urfave/cli/v2"
 
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
 )
@@ -17,6 +18,20 @@ func CLIFlags(options ...WithFlagsFunc) []cli.Flag {
 	}
 
 	return flags
+}
+
+// WithRoutedPinRootFlag is the pin root of the links of routed interfaces, which the metrics
+// of their traffic read.
+func WithRoutedPinRootFlag() WithFlagsFunc {
+	return func() []cli.Flag {
+		return []cli.Flag{
+			&cli.StringFlag{
+				Name:  routedPinRootFlag,
+				Value: routed.DefaultPinRoot,
+				Usage: "The directory in a bpffs that flintlockd pins the links of routed interfaces in.",
+			},
+		}
+	}
 }
 
 func WithContainerDFlags() WithFlagsFunc {
@@ -79,6 +94,7 @@ func ParseFlags(cfg *config.Config) cli.BeforeFunc {
 		cfg.CtrNamespace = ctx.String(containerdNamespace)
 		cfg.CtrHostsDir = ctx.String(containerdHostsDirFlag)
 
+		cfg.RoutedPinRoot = ctx.String(routedPinRootFlag)
 		cfg.StateRootDir = ctx.String("state-dir")
 		cfg.SocketDir = ctx.String(socketDirFlag)
 

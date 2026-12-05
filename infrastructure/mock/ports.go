@@ -650,6 +650,21 @@ func (mr *MockRoutedNetworkServiceMockRecorder) Holds(arg0, arg1 interface{}) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Holds", reflect.TypeOf((*MockRoutedNetworkService)(nil).Holds), arg0, arg1)
 }
 
+// State mocks base method.
+func (m *MockRoutedNetworkService) State(arg0 context.Context, arg1 ports.RoutedLinkInput) (*ports.RoutedState, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "State", arg0, arg1)
+	ret0, _ := ret[0].(*ports.RoutedState)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// State indicates an expected call of State.
+func (mr *MockRoutedNetworkServiceMockRecorder) State(arg0, arg1 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "State", reflect.TypeOf((*MockRoutedNetworkService)(nil).State), arg0, arg1)
+}
+
 // Sweep mocks base method.
 func (m *MockRoutedNetworkService) Sweep(arg0 context.Context, arg1 []string) error {
 	m.ctrl.T.Helper()
@@ -677,6 +692,20 @@ func (m *MockRoutedNetworkService) UpdateEgress(arg0 context.Context, arg1 ports
 func (mr *MockRoutedNetworkServiceMockRecorder) UpdateEgress(arg0, arg1 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateEgress", reflect.TypeOf((*MockRoutedNetworkService)(nil).UpdateEgress), arg0, arg1)
+}
+
+// WatchEvents mocks base method.
+func (m *MockRoutedNetworkService) WatchEvents(arg0 context.Context, arg1 ports.RoutedLinkInput, arg2 func(ports.RoutedEvent) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WatchEvents", arg0, arg1, arg2)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WatchEvents indicates an expected call of WatchEvents.
+func (mr *MockRoutedNetworkServiceMockRecorder) WatchEvents(arg0, arg1, arg2 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WatchEvents", reflect.TypeOf((*MockRoutedNetworkService)(nil).WatchEvents), arg0, arg1, arg2)
 }
 
 // MockMicroVMCommandUseCases is a mock of MicroVMCommandUseCases interface.
@@ -797,6 +826,35 @@ func (m *MockMicroVMQueryUseCases) GetMicroVM(arg0 context.Context, arg1 string)
 func (mr *MockMicroVMQueryUseCasesMockRecorder) GetMicroVM(arg0, arg1 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetMicroVM", reflect.TypeOf((*MockMicroVMQueryUseCases)(nil).GetMicroVM), arg0, arg1)
+}
+
+// GetNetworkState mocks base method.
+func (m *MockMicroVMQueryUseCases) GetNetworkState(arg0 context.Context, arg1 string) ([]ports.InterfaceNetworkState, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetNetworkState", arg0, arg1)
+	ret0, _ := ret[0].([]ports.InterfaceNetworkState)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetNetworkState indicates an expected call of GetNetworkState.
+func (mr *MockMicroVMQueryUseCasesMockRecorder) GetNetworkState(arg0, arg1 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkState", reflect.TypeOf((*MockMicroVMQueryUseCases)(nil).GetNetworkState), arg0, arg1)
+}
+
+// WatchNetworkEvents mocks base method.
+func (m *MockMicroVMQueryUseCases) WatchNetworkEvents(arg0 context.Context, arg1 string, arg2 func(ports.InterfaceNetworkEvent) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WatchNetworkEvents", arg0, arg1, arg2)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WatchNetworkEvents indicates an expected call of WatchNetworkEvents.
+func (mr *MockMicroVMQueryUseCasesMockRecorder) WatchNetworkEvents(arg0, arg1, arg2 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WatchNetworkEvents", reflect.TypeOf((*MockMicroVMQueryUseCases)(nil).WatchNetworkEvents), arg0, arg1, arg2)
 }
 
 // MockVolumeService is a mock of VolumeService interface.

@@ -168,6 +168,42 @@ applies to the next packet that the guest sends, on connections that it
 opened before too. Its replies to connections that peers opened to it pass
 with `INTERNET` and `ALLOW`, unless a deny drops them; `NONE` drops them too.
 
+## Observing the traffic of a microVM
+
+What the links and masquerades keep of their traffic (see
+[chaindrive](../chaindrive/README.md#observing-a-link)) is read from their
+pins, so it needs no adoption and keeps coming while flintlockd is stopped.
+
+**Metrics.** `flintlock-metrics serve --routed-pin-root DIR` serves Prometheus
+metrics at `/network`, with the labels `uid`, `namespace`, `name`,
+`interface` and `network`:
+
+| Metric | What |
+| ------ | ---- |
+| `flintlock_network_packets_total{counter}` | packets and frames by counter, such as `out_pass`, `out_drop_denied`, `in_forward` |
+| `flintlock_network_bytes_total{direction}` | bytes that the guest sent (`out`) and got (`in`) |
+| `flintlock_network_flows`, `flintlock_network_flows_capacity` | connections that peers opened to the guest, and how many the link tracks before the oldest go |
+| `flintlock_network_events_missed_total{outcome}` | drop events that the budget left out (`skipped`) or a full buffer lost (`lost`) |
+| `flintlock_masquerade_connections`, `flintlock_masquerade_connections_capacity` | by `network`: the connections that the masquerade maps, and how many before the oldest go |
+| `flintlock_masquerade_packets_total{counter}` | by `network`: replies sent back to guests (`nat_in`), and packets for its address that no connection matched (`nat_in_miss`) |
+
+A table near its capacity drops the state of its oldest connections, so its
+fill is the alert to watch before connections break.
+
+**Connection state.** `GetNetworkState` (`GET /v1alpha1/microvm/{uid}/network`)
+returns the counters of the link of each interface, and the connections it
+tracks: those that peers opened (`INBOUND`) and those of the guest through
+the masquerade (`MASQUERADE`, with the port of the masquerade), each with the
+time since its last packet.
+
+**Drops.** `WatchNetworkEvents` streams each drop as it happens: the reason
+(the name of its counter), the direction, the protocol and the addresses. A
+link sends at most 256 a second; the rest are counted.
+
+```
+reason=out_drop_blocked direction=out protocol=tcp source=100.64.0.2:41000 destination=9.9.9.9:8080
+```
+
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no
@@ -473,15 +509,16 @@ Pinning is split between the two packages:
 
 | Test | What it shows |
 | ---- | ------------- |
-| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; in a network and mount namespace of their own, with a bpffs of their own |
+| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; shared addresses and routed prefixes; the egress policy of the spec on attach, update and adoption; the state of a link and its drops, to two watchers that share one reader; in a network and mount namespace of their own, with a bpffs of their own |
+| `chaindrive/observe_integration_linux_test.go` | drop events with their reason and addresses, flows, bytes either way, the budget of events under a flood, and the connections of a guest through the masquerade with their idle times, all read from the pins |
 | `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, and destinations that the VRF routes staying in it |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
 | `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
 | `guest_linux_test.go` | the gateway, MTU and DNS servers of a guest, kept for its life, and the refusals of an address or gateway of the API that disagree with the network, and of a guest that needs DHCP on a network without a gateway |
-| `core/steps/network/routed_test.go` | the attach and detach steps, the MAC, gateway and MTU kept for a link built again |
+| `core/steps/network/routed_test.go` | the attach, policy and detach steps, the MAC, gateway and MTU kept for a link built again |
 | `chaindrive/gateway_*_test.go` | the ARP and DHCP answers of the adapter, frame by frame; two guests of one prefix on one host; udhcpc and dhcpcd in guests without addresses |
 | `hack/demo/routed-renderers` | the network-config of a guest, rendered and applied with the tools of six distributions |
 | `core/plans/microvm_routed_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
 | `infrastructure/microvm/*/routed_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
-| `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link |
+| `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link. `GetNetworkState` shows the bytes and the connection through the masquerade, flintlock-metrics serves the bytes also while flintlockd is stopped, and `WatchNetworkEvents` shows the drops of a guest that `UpdateNetworkPolicy` cut off |
 | `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |

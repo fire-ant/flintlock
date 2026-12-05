@@ -52,6 +52,8 @@ const (
 	sandboxMarker = "flintlock-e2e sandbox"
 	// sandboxPayloadSize is big enough for segmentation offload on both ways.
 	sandboxPayloadSize = 8 << 20
+	// sandboxMetrics is where flintlock-metrics serves.
+	sandboxMetrics = "127.0.0.1:9109"
 )
 
 // TestE2ERoutedSandbox boots a microvm on a sandbox network with each of the providers: a
@@ -88,6 +90,9 @@ func TestE2ERoutedSandbox(t *testing.T) {
 	}()
 	log.Println("TEST STEP: performing setup, starting flintlockd server with a sandbox network")
 	flintlockClient := r.Setup()
+
+	stopMetrics := r.StartMetrics(sandboxMetrics)
+	defer stopMetrics()
 
 	for _, provider := range params.Providers {
 		t.Run(provider.Name, func(t *testing.T) {
@@ -161,6 +166,14 @@ func runSandbox(
 	log.Println("TEST STEP: verifying that the server saw the address of the uplink only, at ports of the masquerade")
 	server.expectMasqueraded()
 
+	log.Println("TEST STEP: reading the network state of the guest with GetNetworkState")
+	expectNetworkState(flintlockClient, uid)
+
+	log.Println("TEST STEP: reading the network metrics of the guest from flintlock-metrics")
+	Eventually(func() float64 { return scrapeBytes(uid, "out") }, "30s", "2s").
+		Should(BeNumerically(">=", sandboxPayloadSize))
+	Expect(scrapeMetrics()).To(ContainSubstring(`flintlock_masquerade_connections_capacity{network="sandbox"} 65536`))
+
 	// The masquerade and the link of the guest are pinned, so the guest keeps reaching the
 	// server while flintlockd is stopped, and the next flintlockd takes them over.
 	r.StopFlintlockd()
@@ -168,6 +181,10 @@ func runSandbox(
 	log.Println("TEST STEP: waiting for the guest to reach the server while flintlockd is stopped")
 	stopped := waitForProbe(stateDir, provider, first.n, "60s")
 	Expect(u.PidRunning(vmmPid)).To(BeTrue())
+
+	log.Println("TEST STEP: verifying that the metrics keep coming while flintlockd is stopped")
+	before := scrapeBytes(uid, "out")
+	Eventually(func() float64 { return scrapeBytes(uid, "out") }, "30s", "2s").Should(BeNumerically(">", before))
 
 	flintlockClient = r.StartFlintlockd()
 
@@ -181,9 +198,16 @@ func runSandbox(
 
 	// The policy of the interface changes while the microVM runs, and stays through a restart
 	// of flintlockd.
-	log.Println("TEST STEP: cutting the guest off with UpdateNetworkPolicy")
+	log.Println("TEST STEP: cutting the guest off with UpdateNetworkPolicy, and watching its drops")
+	drops := watchDrops(flintlockClient, uid)
 	updatePolicy(flintlockClient, uid, &types.EgressPolicy{Mode: types.EgressPolicy_NONE})
 	blocked := waitForFailedProbe(stateDir, provider, restarted.n, "90s")
+	Eventually(drops.events, "30s").Should(Receive(And(
+		HaveField("Reason", "out_drop_blocked"),
+		HaveField("Direction", "out"),
+		HaveField("Destination", sandboxServer+":8080"),
+	)), "a drop of the guest's connection to the server")
+	drops.stop()
 
 	r.StopFlintlockd()
 	flintlockClient = r.StartFlintlockd()
@@ -269,6 +293,90 @@ func waitForFailedProbe(stateDir string, provider u.Provider, after int, timeout
 	}, timeout, "3s").Should(Succeed())
 
 	return got
+}
+
+func expectNetworkState(client v1alpha1.MicroVMClient, uid string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	state, err := client.GetNetworkState(ctx, &v1alpha1.GetNetworkStateRequest{Uid: uid})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(state.Interfaces).To(HaveLen(1))
+
+	iface := state.Interfaces[0]
+	log.Printf("TEST INFO: the link counts %v, and tracks %d connections", iface.Counters, len(iface.Connections))
+
+	Expect(iface.DeviceId).To(Equal("eth0"))
+	Expect(iface.Network).To(Equal(sandboxNetwork))
+	Expect(iface.Counters["out_bytes"]).To(BeNumerically(">=", sandboxPayloadSize), "the upload")
+	Expect(iface.Counters["in_bytes"]).To(BeNumerically(">=", sandboxPayloadSize), "the download")
+	Expect(iface.NatCapacity).To(Equal(uint32(65536)))
+	Expect(iface.Connections).To(ContainElement(And(
+		HaveField("Kind", v1alpha1.Connection_MASQUERADE),
+		HaveField("Protocol", "tcp"),
+		HaveField("Peer", sandboxServer+":8080"),
+	)), "a connection of the guest through the masquerade")
+}
+
+type dropWatch struct {
+	events chan *v1alpha1.NetworkEvent
+	stop   func()
+}
+
+// watchDrops streams the drops of the links of a microvm until stop.
+func watchDrops(client v1alpha1.MicroVMClient, uid string) dropWatch {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	stream, err := client.WatchNetworkEvents(ctx, &v1alpha1.WatchNetworkEventsRequest{Uid: uid})
+	Expect(err).NotTo(HaveOccurred())
+
+	events := make(chan *v1alpha1.NetworkEvent, 1024)
+
+	go func() {
+		for {
+			event, err := stream.Recv()
+			if err != nil {
+				return
+			}
+
+			select {
+			case events <- event:
+			default:
+			}
+		}
+	}()
+
+	return dropWatch{events: events, stop: cancel}
+}
+
+func scrapeMetrics() string {
+	resp, err := http.Get("http://" + sandboxMetrics + "/network") //nolint:noctx // a test
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+
+	return string(body)
+}
+
+// scrapeBytes returns the bytes that the guest of a microvm sent (out) or got (in), as
+// flintlock-metrics serves them, or -1.
+func scrapeBytes(uid, direction string) float64 {
+	for _, line := range strings.Split(scrapeMetrics(), "\n") {
+		if strings.HasPrefix(line, "flintlock_network_bytes_total{") && strings.Contains(line, `uid="`+uid+`"`) &&
+			strings.Contains(line, `direction="`+direction+`"`) {
+			var value float64
+
+			fields := strings.Fields(line)
+			if _, err := fmt.Sscanf(fields[len(fields)-1], "%g", &value); err == nil {
+				return value
+			}
+		}
+	}
+
+	return -1
 }
 
 type probe struct {
