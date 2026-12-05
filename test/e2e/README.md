@@ -459,6 +459,15 @@ To run the tests on a host which only has Firecracker:
 
 All the flags can be found at [`params.go`](/test/e2e/utils/params.go).
 
+Two environment variables run flintlockd and flintlock-metrics with only some
+capabilities, as `hack/systemd` does: `E2E_FLINTLOCKD_CAPS` and
+`E2E_METRICS_CAPS`, lists such as
+`sys_admin,net_admin,net_raw,bpf,setgid,sys_chroot,setpcap,chown,dac_override,fowner,fsetid,setuid,mknod,setfcap`
+and `bpf`, or `none`. The tests start them with `setpriv`, with only those
+capabilities in their bounding set, none inheritable and no new privileges,
+and check from `/proc` that flintlockd, a VMM and flintlock-metrics run with
+no other.
+
 The `skip.delete` and `skip.teardown` flags leave the environment of a test
 running, so the tests which come after it are skipped. Use `-run` to choose the
 test to debug:

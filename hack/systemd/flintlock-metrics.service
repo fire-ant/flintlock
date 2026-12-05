@@ -1,0 +1,35 @@
+# Copyright The Flintlock Authors
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#     http://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# flintlock-metrics reads the pinned maps of the links of microVMs and of the filters of the
+# uplinks, and serves their metrics. The pins and the socket of containerd are root's, which it
+# opens as root without CAP_DAC_OVERRIDE. Since Linux 6.5, kernel.unprivileged_bpf_disabled
+# only limits loading programs and creating maps, so opening a pin needs no capability: the
+# sandbox and uplink filter e2e pass with none on Linux 7.2. An older kernel checks it for every
+# BPF command, so the unit keeps CAP_BPF.
+[Unit]
+Description=flintlock metrics service
+Documentation=https://www.liquidmetal.dev
+After=containerd.service
+
+[Service]
+ExecStart=/usr/local/bin/flintlock-metrics serve
+Restart=always
+RestartSec=5
+User=root
+CapabilityBoundingSet=CAP_BPF
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

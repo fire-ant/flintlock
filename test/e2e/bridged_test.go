@@ -188,6 +188,8 @@ func runBridgedNetwork(
 		return nil
 	}, "120s").Should(Succeed())
 
+	expectCapabilities(vmmPid, u.FlintlockdCapsEnv, "the VMM of "+provider.Name)
+
 	log.Printf("TEST STEP: verifying that %s is a port of %s, with no route", primary, bridgedBridge)
 	Expect(output(t, "ip", "-d", "link", "show", primary)).To(And(ContainSubstring("netkit"),
 		ContainSubstring("master "+bridgedBridge)))

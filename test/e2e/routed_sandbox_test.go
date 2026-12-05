@@ -131,6 +131,7 @@ func TestE2ERoutedSandbox(t *testing.T) {
 
 	stopMetrics := r.StartMetrics(sandboxMetrics)
 	defer stopMetrics()
+	expectCapabilities(r.MetricsPid(), u.MetricsCapsEnv, "flintlock-metrics")
 
 	for _, provider := range params.Providers {
 		t.Run(provider.Name, func(t *testing.T) {

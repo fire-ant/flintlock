@@ -57,6 +57,7 @@ func TestE2E(t *testing.T) {
 	}()
 	log.Println("TEST STEP: performing setup, starting flintlockd server")
 	flintlockClient := r.Setup()
+	expectCapabilities(r.FlintlockdPid(), u.FlintlockdCapsEnv, "flintlockd")
 
 	for _, provider := range params.Providers {
 		t.Run(provider.Name, func(subT *testing.T) {

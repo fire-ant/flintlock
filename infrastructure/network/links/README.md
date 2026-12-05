@@ -444,6 +444,54 @@ without the flag, flintlockd takes the filter off the uplink. By hand:
 with an XDP program of another owner. flintlock-metrics counts what it
 passed and dropped, as `flintlock_uplink_filter_packets_total`.
 
+## Privileges
+
+flintlockd runs as root, and `flintlockd.service` gives it every
+capability. [`hack/systemd/flintlockd.service.d/capabilities.conf`](../../../hack/systemd/flintlockd.service.d/capabilities.conf)
+is an opt-in drop-in that bounds it, and the VMMs and helpers that it starts,
+which inherit the bound, to:
+
+| Capability | For |
+| --- | --- |
+| `CAP_SYS_ADMIN` | mounts, the network namespaces of the microVMs, and the pins of their links in bpffs |
+| `CAP_NET_ADMIN` | netlink, the netkit pairs and taps, and attaching tcx and XDP programs |
+| `CAP_NET_RAW` | the packet socket of the probes of learned addresses |
+| `CAP_BPF` | loading the programs and maps |
+| `CAP_SETGID` | dropping the supplementary groups of the VMMs that it starts |
+
+and, on a host with virtiofs volumes, to those of virtiofsd, which it starts
+for them:
+
+| Capability | For |
+| --- | --- |
+| `CAP_SYS_CHROOT` | the chroot of virtiofsd into the share |
+| `CAP_SETPCAP` | setting the bounding set of virtiofsd |
+| `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_SETUID`, `CAP_MKNOD`, `CAP_SETFCAP` | the defaults of virtiofsd, to serve the files of the share as their owners |
+
+flintlockd keeps `CAP_SYS_ADMIN`, so the drop-in bounds what it can do rather
+than make it least-privileged. The set comes from a trace of the capability
+checks of flintlockd and its children during the e2e suite, and the suite
+passes under exactly that set, with `NoNewPrivileges`, for every test but the
+overlay boot, which runs mkfs.erofs and was not run. Each part is needed:
+without `CAP_SETGID`, no VMM starts; without `CAP_SYS_CHROOT`, `CAP_SETPCAP`
+or the defaults of virtiofsd, virtiofsd exits and the microVM with it.
+`CAP_PERFMON` and `CAP_SYSLOG` are checked but not needed.
+
+[`hack/systemd/flintlock-metrics.service`](../../../hack/systemd/flintlock-metrics.service)
+runs flintlock-metrics as root with `CAP_BPF` alone. On Linux 6.5 and later it
+needs no capability at all: opening a pin is a check of the permissions of
+the file, which root owns, and `kernel.unprivileged_bpf_disabled` only limits
+loading programs and creating maps. The e2e pass with flintlock-metrics
+without any capability on Linux 7.2. An older kernel checks that setting for
+every BPF command, which is what `CAP_BPF` is kept for.
+
+The eBPF objects are embedded in the binaries of flintlockd, so they are as
+trusted as the binaries. A recent kernel can check a signature of a BPF loader
+(Linux 7.2 has the fields; a BPF LSM policy has to require it), but that
+loader is a light skeleton of libbpf, and cilium/ebpf, which flintlockd loads its
+programs with, has no way to load signed programs: the objects are not
+signed.
+
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no

@@ -58,6 +58,7 @@ type Runner struct {
 	flintlockdBin     string
 	containerdSession *gexec.Session
 	flintlockdSession *gexec.Session
+	metricsSession    *gexec.Session
 	flintlockdConn    *grpc.ClientConn
 	flintlockdFlags   []string
 }
@@ -368,7 +369,7 @@ func (r *Runner) startFlintlockd() {
 	args = append(args, r.flintlockdFlags...)
 
 	//nolint: gosec // We know what we're doing.
-	flCmd := exec.Command(r.flintlockdBin, args...)
+	flCmd := restricted(exec.Command(r.flintlockdBin, args...), os.Getenv(FlintlockdCapsEnv))
 
 	log.Printf("TEST INFO: starting flintlockd with arguments: %s", strings.Join(flCmd.Args[1:], " "))
 
@@ -461,21 +462,63 @@ func (r *Runner) StartMetrics(endpoint string) func() {
 	bin, err := gexec.Build("github.com/liquidmetal-dev/flintlock/cmd/flintlock-metrics")
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 
-	command := exec.Command(bin, "serve",
+	command := restricted(exec.Command(bin, "serve",
 		"--containerd-socket", containerdSocket,
 		"--http-endpoint", endpoint,
 		"--link-pin-root", "/sys/fs/bpf/flintlock",
-	)
+	), os.Getenv(MetricsCapsEnv))
 
 	log.Printf("TEST INFO: starting flintlock-metrics on %s", endpoint)
 
 	session, err := gexec.Start(command, gk.GinkgoWriter, gk.GinkgoWriter)
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 
+	r.metricsSession = session
+
 	return func() {
 		session.Terminate()
 		gm.Eventually(session, "10s").Should(gexec.Exit())
 	}
+}
+
+// The capabilities that flintlockd and flintlock-metrics run with, as a list such as
+// "sys_admin,net_admin": the test starts them with setpriv, with only those in their bounding
+// set, none inheritable and no new privileges, as a systemd unit with CapabilityBoundingSet
+// and NoNewPrivileges would. Unset runs them with every capability.
+const (
+	FlintlockdCapsEnv = "E2E_FLINTLOCKD_CAPS"
+	MetricsCapsEnv    = "E2E_METRICS_CAPS"
+)
+
+// restricted wraps a command in setpriv with only caps in its bounding set, or returns it as it
+// is for none.
+func restricted(command *exec.Cmd, caps string) *exec.Cmd {
+	if caps == "" {
+		return command
+	}
+
+	bounding := "-all"
+	if caps != "none" {
+		for _, capability := range strings.Split(caps, ",") {
+			bounding += ",+" + strings.TrimSpace(capability)
+		}
+	}
+
+	args := append([]string{"--bounding-set", bounding, "--inh-caps", "-all", "--no-new-privs", "--"}, command.Args...)
+	wrapped := exec.Command("setpriv", args...)
+	wrapped.Env = command.Env
+
+	return wrapped
+}
+
+// FlintlockdPid is the process of flintlockd, which setpriv execs.
+func (r *Runner) FlintlockdPid() int {
+	return r.flintlockdSession.Command.Process.Pid
+}
+
+// MetricsPid is the process of flintlock-metrics, once StartMetrics started it.
+func (r *Runner) MetricsPid() int {
+	return r.metricsSession.Command.Process.Pid
 }
 
 // SetFlintlockdFlags changes the flags that the next StartFlintlockd gives flintlockd.

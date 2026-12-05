@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -456,4 +457,64 @@ func rssMiB(statusFile string) (int, error) {
 	}
 
 	return 0, fmt.Errorf("%s has no VmRSS line", statusFile)
+}
+
+// Capabilities returns the effective and bounding capability sets of a process, from
+// /proc/PID/status.
+func Capabilities(pid int) (effective, bounding uint64, err error) {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for _, line := range strings.Split(string(status), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+
+		switch key {
+		case "CapEff":
+			effective, err = strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+		case "CapBnd":
+			bounding, err = strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+		}
+
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+
+	return effective, bounding, nil
+}
+
+// capabilityBits are the numbers of the capabilities that a list of E2E_FLINTLOCKD_CAPS names.
+//
+//nolint:gochecknoglobals // a table of constants
+var capabilityBits = map[string]uint{
+	"chown": 0, "dac_override": 1, "dac_read_search": 2, "fowner": 3, "fsetid": 4, "kill": 5, "setgid": 6,
+	"setuid": 7, "setpcap": 8, "net_bind_service": 10, "net_admin": 12, "net_raw": 13, "ipc_lock": 14,
+	"sys_module": 16, "sys_rawio": 17, "sys_chroot": 18, "sys_ptrace": 19, "sys_admin": 21, "sys_nice": 23,
+	"sys_resource": 24, "mknod": 27, "setfcap": 31, "syslog": 34, "perfmon": 38, "bpf": 39,
+}
+
+// CapabilityMask is the mask of a list of capabilities, such as "sys_admin,net_admin", or of
+// none for "none".
+func CapabilityMask(list string) (uint64, error) {
+	var mask uint64
+
+	if list == "none" {
+		return 0, nil
+	}
+
+	for _, name := range strings.Split(list, ",") {
+		bit, ok := capabilityBits[strings.TrimSpace(name)]
+		if !ok {
+			return 0, fmt.Errorf("unknown capability %q", name)
+		}
+
+		mask |= 1 << bit
+	}
+
+	return mask, nil
 }
