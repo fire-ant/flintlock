@@ -150,6 +150,10 @@ type RoutedNetworkService interface {
 	// that it can check and change it. After a restart of flintlockd it holds no link until
 	// Attach adopts it.
 	Holds(ctx context.Context, hostDeviceName string) bool
+	// Sweep removes the routed links, their pins and the network namespaces of microVMs whose
+	// UIDs are not in live. flintlockd sweeps when it starts, before it accepts or reconciles
+	// microVMs, with the UIDs of all the microVMs in its repository.
+	Sweep(ctx context.Context, live []string) error
 }
 
 type RoutedAttachInput struct {

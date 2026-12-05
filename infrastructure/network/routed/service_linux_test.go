@@ -475,3 +475,45 @@ func TestAttachRejects(t *testing.T) {
 	g.Expect(entries).To(g.BeEmpty())
 	g.Expect(pinsOf(t, h)).To(g.BeEmpty())
 }
+
+// TestSweepRemovesTheLinksOfMicroVMsThatAreGone sweeps with one of two attached microVMs
+// live: the link, pins and namespace of the other go, and the live one keeps its link.
+func TestSweepRemovesTheLinksOfMicroVMsThatAreGone(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, h := newService(t)
+
+	live, err := models.NewVMID("live", "ns", "01J0000000000000000000LIVE")
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	gone, err := models.NewVMID("gone", "ns", "01J0000000000000000000GONE")
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	kept, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: *live, Network: "infra", Address: "10.100.1.2/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	swept, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: *gone, Network: "infra", Address: "10.100.1.3/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	g.Expect(svc.Sweep(ctx, []string{live.UID()})).To(g.Succeed())
+
+	_, err = netlink.LinkByName(swept.HostDeviceName)
+	g.Expect(err).To(g.BeAssignableToTypeOf(netlink.LinkNotFoundError{}))
+	g.Expect(filepath.Join(h.pinRoot, gone.UID())).NotTo(g.BeAnExistingFile())
+	g.Expect(swept.Namespace).NotTo(g.BeAnExistingFile())
+
+	_, err = netlink.LinkByName(kept.HostDeviceName)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(filepath.Join(h.pinRoot, live.UID(), "layout")).To(g.BeAnExistingFile())
+	g.Expect(svc.Holds(ctx, kept.HostDeviceName)).To(g.BeTrue())
+
+	g.Expect(svc.Sweep(ctx, []string{live.UID()})).To(g.Succeed(), "sweeping again")
+	g.Expect(svc.Detach(ctx, ports.RoutedDetachInput{
+		VMID: *live, HostDeviceName: kept.HostDeviceName, Namespace: kept.Namespace,
+	})).To(g.Succeed())
+}

@@ -12,13 +12,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
-	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
@@ -97,8 +97,9 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
-	hostName := hostNameFor(input.VMID)
-	namespace := s.namespacePath(input.VMID)
+	uid := input.VMID.UID()
+	hostName := hostNameFor(uid)
+	namespace := s.namespacePath(uid)
 	spec := chaindrive.Spec{
 		HostName:  hostName,
 		Namespace: namespace,
@@ -106,7 +107,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		GuestMAC:  mac,
 		Addresses: []netip.Addr{addr},
 		Mark:      network.Mark,
-		PinDir:    s.pinDir(input.VMID),
+		PinDir:    s.pinDir(uid),
 	}
 
 	attachment := &ports.RoutedAttachment{
@@ -128,7 +129,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return attachment, s.setIndex(attachment)
 	}
 
-	if err := s.removeLink(input.VMID, hostName); err != nil {
+	if err := s.removeLink(uid, hostName); err != nil {
 		return nil, err
 	}
 
@@ -150,7 +151,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	s.hold(hostName, link)
 
 	if err := s.setIndex(attachment); err != nil {
-		return nil, errors.Join(err, s.removeLink(input.VMID, hostName), removeNamespace(namespace))
+		return nil, errors.Join(err, s.removeLink(uid, hostName), removeNamespace(namespace))
 	}
 
 	return attachment, nil
@@ -222,7 +223,7 @@ func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error
 	var errs []error
 
 	if input.HostDeviceName != "" {
-		errs = append(errs, s.removeLink(input.VMID, input.HostDeviceName))
+		errs = append(errs, s.removeLink(input.VMID.UID(), input.HostDeviceName))
 	}
 
 	if input.Namespace != "" {
@@ -247,7 +248,7 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 		}
 	}
 
-	if dir := s.pinDir(input.VMID); dir != "" {
+	if dir := s.pinDir(input.VMID.UID()); dir != "" {
 		entries, err := os.ReadDir(dir)
 		if err == nil && len(entries) > 0 {
 			return true, nil
@@ -268,10 +269,37 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 	return false, nil
 }
 
+// Sweep removes the links of microVMs that no longer exist: for each pin directory of a
+// microVM whose UID is not in live, the link, its pins and the namespace of the microVM.
+// The caller lists live from the repository of the microVMs, with those marked deleted, before
+// any microVM can be created, and does not sweep if the list fails.
+func (s *service) Sweep(ctx context.Context, live []string) error {
+	logger := log.GetLogger(ctx).WithField("service", "routed_network")
+
+	pinned, err := chaindrive.ListPinned(s.pinRoot)
+	if err != nil {
+		return err
+	}
+
+	errs := make([]error, 0, len(pinned))
+
+	for _, uid := range pinned {
+		if slices.Contains(live, uid) {
+			continue
+		}
+
+		logger.Infof("removing the routed link of microvm %s, which no longer exists", uid)
+
+		errs = append(errs, s.removeLink(uid, hostNameFor(uid)), removeNamespace(s.namespacePath(uid)))
+	}
+
+	return errors.Join(errs...)
+}
+
 // removeLink removes the link of a microVM whose primary has name: the link that the
 // service holds, the pins of one that it does not hold, and a primary of flintlock by that
 // name. The pins go first, so the pair drops the traffic of the microVM until it is gone.
-func (s *service) removeLink(vmid models.VMID, name string) error {
+func (s *service) removeLink(uid, name string) error {
 	s.mu.Lock()
 	link, held := s.links[name]
 	delete(s.links, name)
@@ -282,7 +310,7 @@ func (s *service) removeLink(vmid models.VMID, name string) error {
 		errs = append(errs, link.Delete())
 	}
 
-	if dir := s.pinDir(vmid); dir != "" {
+	if dir := s.pinDir(uid); dir != "" {
 		if err := os.RemoveAll(dir); err != nil {
 			errs = append(errs, fmt.Errorf("removing pin directory %s: %w", dir, err))
 		}
@@ -291,18 +319,18 @@ func (s *service) removeLink(vmid models.VMID, name string) error {
 	return errors.Join(append(errs, deleteLinkByName(name))...)
 }
 
-func (s *service) namespacePath(vmid models.VMID) string {
-	return filepath.Join(s.namespaceDir, "flintlock-"+vmid.UID())
+func (s *service) namespacePath(uid string) string {
+	return filepath.Join(s.namespaceDir, "flintlock-"+uid)
 }
 
 // pinDir is the directory of the pins of the link of a microVM, or "" without a UID, so that
 // no caller can take the pin root for the directory of one microVM.
-func (s *service) pinDir(vmid models.VMID) string {
-	if vmid.UID() == "" {
+func (s *service) pinDir(uid string) string {
+	if uid == "" {
 		return ""
 	}
 
-	return filepath.Join(s.pinRoot, vmid.UID())
+	return filepath.Join(s.pinRoot, uid)
 }
 
 // deleteLinkByName deletes the netkit primary of flintlock with name, if there is one. It
@@ -374,8 +402,8 @@ func guestMAC(value string) (net.HardwareAddr, error) {
 // hostNameFor returns the name of the netkit primary of a microVM, from a hash of its UID,
 // so that an attach finds the primary of an earlier one. The 44 bits of the hash make a
 // collision of two microVMs of a host unlikely.
-func hostNameFor(vmid models.VMID) string {
-	sum := sha256.Sum256([]byte(vmid.UID()))
+func hostNameFor(uid string) string {
+	sum := sha256.Sum256([]byte(uid))
 
 	return hostPrefix + hex.EncodeToString(sum[:])[:maxInterfaceName-len(hostPrefix)]
 }

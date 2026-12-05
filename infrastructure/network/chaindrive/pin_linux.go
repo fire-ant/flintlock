@@ -63,6 +63,29 @@ func pinNames() []string {
 	return []string{pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinLayout}
 }
 
+// ListPinned returns the names of the pin directories in root, one for each pinned link, as
+// a caller of Create made them. A root that does not exist has none.
+func ListPinned(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("reading pin root %s: %w", root, err)
+	}
+
+	names := []string{}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+
+	return names, nil
+}
+
 // pinnedMaps are the maps of a link with the names of their pins.
 func (l *Link) pinnedMaps() map[string]**ebpf.Map {
 	return map[string]**ebpf.Map{

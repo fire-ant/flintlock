@@ -26,6 +26,8 @@ import (
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
+	"github.com/liquidmetal-dev/flintlock/core/models"
+	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
@@ -135,6 +137,9 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 
 		return err
 	}
+
+	// Before the API can create a microvm, which would not be in the list yet.
+	sweepRoutedLinks(ctx, cfg, volumeCaps)
 
 	if cfg.DebugEndpoint != "" {
 		wg.Add(1)
@@ -414,4 +419,43 @@ func serveHTTP(ctx context.Context, cfg *config.Config) error {
 	}
 
 	return nil
+}
+
+// sweepRoutedLinks removes the routed links of microvms that no longer exist, such as one
+// whose delete stopped before it ended. A failure is logged and does not stop flintlockd.
+func sweepRoutedLinks(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities) {
+	logger := log.GetLogger(ctx)
+
+	collection, err := inject.InitializePorts(cfg, volumeCaps)
+	if err != nil {
+		logger.Errorf("not sweeping routed links: initialising ports: %v", err)
+
+		return
+	}
+
+	if err := sweep(ctx, collection); err != nil {
+		logger.Errorf("sweeping routed links: %v", err)
+	}
+}
+
+// sweep removes the routed links of the microvms that are not in the repository. Only a
+// list that the repository returned without an error is used: a wrong empty list would cut
+// off every running microvm.
+func sweep(ctx context.Context, collection *ports.Collection) error {
+	if collection.RoutedNetworkService == nil {
+		return nil
+	}
+
+	vms, err := collection.Repo.GetAll(ctx, models.ListMicroVMQuery{})
+	if err != nil {
+		return fmt.Errorf("not sweeping: listing the microvms: %w", err)
+	}
+
+	// A microvm that is marked deleted is still live: its delete detaches its link.
+	live := make([]string, 0, len(vms))
+	for _, vm := range vms {
+		live = append(live, vm.ID.UID())
+	}
+
+	return collection.RoutedNetworkService.Sweep(ctx, live)
 }
