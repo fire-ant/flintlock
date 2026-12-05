@@ -19,7 +19,7 @@ What the spike covers and what it does not:
 | Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes; run once with Cilium over IPv4 |
 | Pinning in bpffs and adoption after a restart | 1439 | yes, for routed links (`Spec.PinDir`, `Adopt`); not for chained adapters, upgrades or make-before-break |
 | API fields, CAPMVM and `fl` | 1436 | no |
-| A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | no (milestone two); the tests use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
+| A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | yes, through flintlockd: the routed provider ([`../routed`](../routed/README.md)) and its e2e boot both on Linux 7.2. The tests of this package use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
 
 ## Kernels and the link device
 
@@ -358,10 +358,10 @@ flowchart TB
 
 ## Chained mode: another CNI owns the link
 
-The CNI plugin that #14 proposes for flintlock would have three modes. In
-routed and bridged mode it makes the link and enforces the policy, as
-above; only routed is built. In **chained** mode another plugin of the
-chain, the main plugin, makes the device in the
+ADR 1440 gives flintlockd a network provider for each mode of a network.
+In routed and bridged mode flintlock makes the link and enforces the
+policy, as above; only routed is built, as the routed provider of
+flintlockd. In **chained** mode a CNI main plugin makes the device in the
 namespace of the microVM and owns everything about the link: its
 addresses, its routes, the host side, the overlay, and the policy, which
 it enforces with its own mechanisms. flintlock adds only the tap of the
@@ -419,12 +419,32 @@ leaves routing, and so the overlay, to the plugin before it. So in chained
 mode the main plugin makes the device and comes first in the chain, and
 flintlock works with whatever it makes.
 
-The adapter is in the package; the CNI plugin is not built yet. Its
-programs stay attached only while the process that called `Chain` holds
-their links, so a CNI plugin binary, which exits after ADD, needs the
-links pinned in bpffs (ADR 1439), or flintlockd must run the adapter
-itself. Routed links can be pinned with `Spec.PinDir` and taken over after
-a restart with `Adopt`; adapters cannot be pinned yet.
+The adapter is in the package; the chained provider of flintlockd is not
+built yet. The programs of an adapter stay attached only while the process
+that called `Chain` holds their links: adapters cannot be pinned yet, as
+routed links can (see [Lifecycle of a link](#lifecycle-of-a-link)).
+
+### Compared with tc-redirect-tap
+
+The Go SDK of Firecracker networks a microVM with a CNI chain that ends in
+the `tc-redirect-tap` plugin: it makes a tap next to the device of the main
+plugin and joins them with classic tc redirect filters. Firecracker itself
+has no CNI support, and flintlock does not use that path of the SDK. The
+adapter of this package does the same job for the chained mode of
+flintlockd, for Firecracker and Cloud Hypervisor alike:
+
+| | tc-redirect-tap | `Chain` |
+| --- | --- | --- |
+| Runs as | a CNI plugin in a chain for each microVM | a library in flintlockd, no plugin binary |
+| Frames between the tap and the device | mirrored at L2 | redirected; on an L3 device the adapter answers for the gateway and writes the MACs |
+| The guest | the MAC of the device, its address from the caller | one address and an on-link default route through 169.254.1.1, as on a routed link |
+| What the guest gets told | each caller passes it its own way | `GuestConfig`, the same as for a routed link, so flintlockd writes one network-config for every mode |
+| Checks | none | `Check`, VLAN and foreign MAC drops |
+| After the process exits | tc filters stay without a holder | programs stay only when pinned (not yet for adapters) |
+| Kernel | any with tc | 6.8 or later, as ADR 1433 requires |
+
+The one place tc-redirect-tap is ahead, a link that outlives its process,
+is what pinning the adapter closes, as it does for routed links.
 
 ### Tested with Cilium
 
@@ -615,7 +635,8 @@ nor host-scope IPAM, and takes policies only from files.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Creating
+    [*] --> Creating: Create
+    [*] --> Adopting: Adopt
     state Creating {
         direction LR
         vrf: Find the VRF
@@ -625,19 +646,36 @@ stateDiagram-v2
         attach: Attach tap_in, guest_out, guest_in
         join: Put the primary in the VRF, up
         routes: Add host routes, refuse overlaps
+        pin: Pin the links and maps, with a PinDir
         vrf --> pair
         pair --> tap
         tap --> load
         load --> attach
         attach --> join
         join --> routes
+        routes --> pin
+    }
+    state Adopting {
+        direction LR
+        find: Find the devices by name
+        loadpins: Load the pinned maps and links
+        hooks: Each link still on its device and hook
+        checked: Check against the spec
+        find --> loadpins
+        loadpins --> hooks
+        hooks --> checked
     }
     Creating --> [*]: a step fails, the steps before it are undone
+    Adopting --> [*]: the link does not match, it is left as it is
     Creating --> Running
+    Adopting --> Running
     Running --> Running: UpdateEgress or Check
-    Running --> Closed: Close detaches the programs
+    Running --> Released: Close of a pinned link, or the process exits
+    Released --> Released: the programs keep enforcing, with their state
+    Released --> Adopting: Adopt
+    Running --> Closed: Close of a link that is not pinned
     Closed --> Closed: the pair drops all traffic
-    Running --> [*]: Delete
+    Running --> [*]: Delete removes the pins, the programs and the devices
     Closed --> [*]: Delete
 ```
 
@@ -653,9 +691,40 @@ stateDiagram-v2
 retried delete cannot remove a newer microVM that reuses the names or the
 path of the namespace.
 
-Not yet in the spike (ADR 1439): pinning the maps and links in bpffs,
-adopting them after a restart of flintlockd, and replacing the programs on
-an upgrade without a gap.
+### Pinning and adoption
+
+With a `PinDir` in its spec, `Create` pins the three links of the programs
+and the four maps of the link there (ADR 1439):
+
+| Pin | Object |
+| --- | ------ |
+| `link_tap_in` | the tcx link of `tap_in` on the tap |
+| `link_guest_out` | the netkit link of `guest_out` on the peer |
+| `link_guest_in` | the netkit link of `guest_in` on the primary |
+| `map_sources` | the sources the guest can send from |
+| `map_rules` | the egress rules |
+| `map_flows` | the flows the guest started, for the replies |
+| `map_counters` | the counters |
+
+A pinned link stays attached when the process that built it closes it or
+exits: the guest keeps its traffic, a spoofed source is still dropped, and
+the maps keep their state. `Create` refuses a pin directory that is not in a
+bpffs, or that holds a link already.
+
+`Adopt` takes over a pinned link with the spec it was built for. It finds the
+devices by name, loads the maps and links from their pins, checks that each
+link is still on its device and hook, and runs the checks of `Check`. The
+link of the `peer` program names the peer, in the namespace of the microVM,
+not the primary. A link that does not match is left as it is: `Adopt` never
+removes or replaces it. `Delete` removes the pins before the devices.
+
+The caller chooses the pin directory and decides when to adopt; flintlockd
+does that in its [routed provider](../routed/README.md#restarts-and-pinning).
+
+Not yet in the spike (ADR 1439): pinning adapters, recording the layout of
+the maps in the pin directory, replacing the programs of an adopted link on
+an upgrade without a gap, and building a new instance before removing one
+that does not match.
 
 ## Running the tests
 
