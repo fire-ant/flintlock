@@ -3,7 +3,6 @@ package cloudhypervisor
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -97,7 +96,7 @@ func (p *provider) startCloudHypervisor(_ context.Context,
 	if err != nil {
 		return nil, err
 	}
-	namespace, err := routedNamespace(vm)
+	namespace, err := shared.RoutedNamespace(vm)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +209,7 @@ func (p *provider) buildArgs(vm *models.MicroVM, state State, _ *logrus.Entry) (
 				return nil, fmt.Errorf("creating macvtap interface: %w", err)
 			}
 			args = append(args, arg)
-		case isRouted(&iface):
+		case shared.IsRouted(&iface):
 			// The tap of a routed link is in the network namespace of the microVM, and the
 			// link was built for the MAC in the status.
 			args = append(args, fmt.Sprintf("tap=%s,mac=%s", status.TapName, status.MACAddress))
@@ -412,47 +411,4 @@ func (p *provider) ensureState(vmState State) error {
 	logFile.Close()
 
 	return nil
-}
-
-var errRoutedNamespace = errors.New("a microvm on a routed network needs one routed interface and no other")
-
-func isRouted(iface *models.NetworkInterface) bool {
-	_, routed := iface.RoutedNetwork()
-
-	return routed
-}
-
-// routedNamespace returns the network namespace that a microvm on a routed interface boots
-// in, or "" for a microvm on none. The namespace holds the link of one interface, and the
-// taps of other interfaces are in the namespace of the host, so a microvm on a routed
-// interface has no other.
-func routedNamespace(vm *models.MicroVM) (string, error) {
-	namespace, routed, other := "", 0, 0
-
-	for i := range vm.Spec.NetworkInterfaces {
-		iface := &vm.Spec.NetworkInterfaces[i]
-		if !isRouted(iface) {
-			other++
-
-			continue
-		}
-
-		routed++
-
-		status, ok := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
-		if !ok || status.Namespace == "" {
-			return "", fmt.Errorf("%w: interface %s has no network namespace", errRoutedNamespace, iface.GuestDeviceName)
-		}
-
-		namespace = status.Namespace
-	}
-
-	switch {
-	case routed > 1:
-		return "", fmt.Errorf("%w: it has %d routed interfaces", errRoutedNamespace, routed)
-	case routed > 0 && other > 0:
-		return "", fmt.Errorf("%w: it also has interfaces that are not routed", errRoutedNamespace)
-	}
-
-	return namespace, nil
 }

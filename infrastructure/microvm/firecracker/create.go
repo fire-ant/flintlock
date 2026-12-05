@@ -57,7 +57,12 @@ func (p *fcProvider) Create(ctx context.Context, vm *models.MicroVM) error {
 		return err
 	}
 
-	proc, err := p.startFirecracker(p.command(vm, vmState), vmState, p.config.RunDetached)
+	namespace, err := shared.RoutedNamespace(vm)
+	if err != nil {
+		return err
+	}
+
+	proc, err := p.startFirecracker(p.command(vm, vmState), vmState, namespace, p.config.RunDetached)
 	if err != nil {
 		return fmt.Errorf("starting firecracker process: %w", err)
 	}
@@ -96,7 +101,11 @@ func (p *fcProvider) command(vm *models.MicroVM, vmState State) *exec.Cmd {
 	return cmd
 }
 
-func (p *fcProvider) startFirecracker(cmd *exec.Cmd, vmState State, detached bool) (*os.Process, error) {
+// startFirecracker starts firecracker, in the network namespace of a routed link if
+// namespace is not empty.
+func (p *fcProvider) startFirecracker(
+	cmd *exec.Cmd, vmState State, namespace string, detached bool,
+) (*os.Process, error) {
 	stdOutFile, err := p.fs.OpenFile(vmState.StdoutPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, defaults.DataFilePerm)
 	if err != nil {
 		return nil, fmt.Errorf("opening stdout file %s: %w", vmState.StdoutPath(), err)
@@ -111,12 +120,17 @@ func (p *fcProvider) startFirecracker(cmd *exec.Cmd, vmState State, detached boo
 	cmd.Stdout = stdOutFile
 	cmd.Stdin = &bytes.Buffer{}
 
+	start := cmd.Start
+	if detached {
+		start = func() error { return process.DetachedStart(cmd) }
+	}
+
 	var startErr error
 
-	if detached {
-		startErr = process.DetachedStart(cmd)
+	if namespace != "" {
+		startErr = process.InNetns(namespace, start)
 	} else {
-		startErr = cmd.Start()
+		startErr = start()
 	}
 
 	if startErr != nil {

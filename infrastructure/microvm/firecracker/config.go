@@ -1,7 +1,6 @@
 package firecracker
 
 import (
-	stderrors "errors"
 	"fmt"
 	"net"
 	"runtime"
@@ -16,8 +15,6 @@ import (
 const (
 	cloudInitNetVersion = 2 //nolint: unused // TODO: Remove it looks like is not used
 )
-
-var errRoutedUnsupported = stderrors.New("firecracker does not support routed networks")
 
 type ConfigOption func(cfg *VmmConfig) error
 
@@ -73,12 +70,6 @@ func WithMicroVM(vm *models.MicroVM, opts ...MicroVMOption) ConfigOption {
 
 		for i := range vm.Spec.NetworkInterfaces {
 			iface := vm.Spec.NetworkInterfaces[i]
-
-			// A routed interface boots in the network namespace of its link, which only the
-			// Cloud Hypervisor provider does.
-			if network, routed := iface.RoutedNetwork(); routed {
-				return fmt.Errorf("interface %s is on routed network %s: %w", iface.GuestDeviceName, network, errRoutedUnsupported)
-			}
 
 			status, ok := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
 			if !ok {
@@ -315,7 +306,8 @@ func setNetworkConfig(vm *models.MicroVM, kernelCmdLine config.KernelCmdLine, op
 func metadataKernelIP(vm *models.MicroVM) (device string, param string, ok bool) {
 	for i := range vm.Spec.NetworkInterfaces {
 		iface := vm.Spec.NetworkInterfaces[i]
-		if !iface.AllowMetadataRequests || iface.StaticAddress == nil {
+		// The guest of a routed interface gets its address and route from network-config.
+		if !iface.AllowMetadataRequests || iface.StaticAddress == nil || shared.IsRouted(&iface) {
 			continue
 		}
 
@@ -372,6 +364,13 @@ func WithState(vmState State) ConfigOption {
 func createNetworkIface(iface *models.NetworkInterface, status *models.NetworkInterfaceStatus) *NetworkInterfaceConfig {
 	macAddr := iface.GuestMAC
 	hostDevName := status.HostDeviceName
+
+	// The tap of a routed link is in the network namespace of the microvm, and the link was
+	// built for the MAC in the status.
+	if shared.IsRouted(iface) {
+		hostDevName = status.TapName
+		macAddr = status.MACAddress
+	}
 
 	if iface.Type == models.IfaceTypeMacvtap {
 		hostDevName = fmt.Sprintf("/dev/tap%d", status.Index)

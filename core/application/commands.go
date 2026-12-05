@@ -290,6 +290,16 @@ func (a *app) addInstanceData(vm *models.MicroVM, logger *logrus.Entry) error {
 }
 
 func (a *app) addMetadataInterface(mvm *models.MicroVM) {
+	// A microvm on a routed interface has no other interface, so the routed interface takes
+	// the requests to the metadata service, which the VMM answers before they reach the link.
+	for i := range mvm.Spec.NetworkInterfaces {
+		if _, routed := mvm.Spec.NetworkInterfaces[i].RoutedNetwork(); routed {
+			mvm.Spec.NetworkInterfaces[i].AllowMetadataRequests = true
+
+			return
+		}
+	}
+
 	for i := range mvm.Spec.NetworkInterfaces {
 		netInt := mvm.Spec.NetworkInterfaces[i]
 		if netInt.GuestDeviceName == MetadataInterfaceName {
