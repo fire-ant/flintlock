@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -246,4 +247,54 @@ func TestLink_claimsWithinTheirBudget(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	gt.Expect(len(got)).To(g.BeNumerically("<=", 2*64), "at most the budget of two seconds")
 	gt.Expect(len(got)).To(g.BeNumerically(">=", 32))
+}
+
+// TestLink_bridgedLayoutReplacement adopts a bridged link that another version pinned: the
+// replacement keeps it a port of its bridge with the programs of a bridged link, and gives it
+// new maps, so the guest learns its addresses again.
+func TestLink_bridgedLayoutReplacement(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	newSegment(t, 1500)
+
+	spec := bridgedGuest("nkvm1", guestMAC, "10.2.0.5")
+	spec.LearnPrefixes = []netip.Prefix{netip.MustParsePrefix("10.2.0.0/24")}
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+
+	restore := chaindrive.SetLayoutVersion(99)
+	guest := newVM(t, spec)
+	restore()
+
+	gt.Expect(guest.link.Bind(netip.MustParseAddr("10.2.0.7"))).To(g.Succeed())
+	gt.Eventually(func() error { return guest.reaches(segmentRouter + ":7") }, 5*time.Second).Should(g.Succeed())
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	spec.Namespace = guest.spec.Namespace
+	adopted, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = adopted.Delete() })
+
+	learned, err := adopted.LearnedSources()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(learned).To(g.BeEmpty(), "new maps: the guest learns again")
+
+	ids, err := adopted.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	for i, name := range []string{"tap_in", "guest_out_l2", "guest_in_l2"} {
+		prog, err := ebpf.NewProgramFromID(ids[i])
+		gt.Expect(err).NotTo(g.HaveOccurred())
+
+		info, err := prog.Info()
+		gt.Expect(err).NotTo(g.HaveOccurred())
+		gt.Expect(info.Name).To(g.Equal(name))
+		_ = prog.Close()
+	}
+
+	gt.Expect(guest.reaches(segmentRouter+":7")).To(g.Succeed(), "from its static address")
 }

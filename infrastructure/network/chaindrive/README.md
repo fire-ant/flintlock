@@ -673,7 +673,9 @@ sequenceDiagram
 - **Sources.** `Bind` adds the address to `sources` as learned, up to 16 for
   each guest; `LearnedSources` and `ReadPinnedLink` list them. They are pinned
   with the link, so an adoption keeps them, and checks that they are in the
-  prefixes to learn of the spec, which must be those of the link.
+  prefixes to learn of the spec, which must be those of the link. An
+  adoption of a link that another version pinned, with another layout,
+  builds new maps: the guest learns its addresses again.
 
 What the probe shows is that the guest holds the address, not that no other
 host of the segment does: the DHCP server of the segment, or the duplicate
