@@ -129,6 +129,12 @@ func Create(spec Spec) (*Link, error) {
 
 	l := &Link{spec: spec, rules: rules}
 
+	if spec.PinDir != "" {
+		if err := checkPinDir(spec.PinDir); err != nil {
+			return nil, err
+		}
+	}
+
 	var undo []func() error
 
 	ok := false
@@ -186,6 +192,12 @@ func Create(spec Spec) (*Link, error) {
 
 	if err := l.addRoutes(); err != nil {
 		return nil, err
+	}
+
+	if spec.PinDir != "" {
+		if err := l.pin(); err != nil {
+			return nil, err
+		}
 	}
 
 	ok = true
@@ -688,8 +700,10 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 	}, nil
 }
 
-// Close detaches the programs and releases them. The netkit pair then drops
-// all traffic of the microVM until the link is created again.
+// Close releases the programs and maps of the link. The programs of a link
+// that is not pinned are detached, and the netkit pair then drops all traffic
+// of the microVM until the link is created again. A pinned link stays as it
+// is, for Adopt.
 func (l *Link) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -707,13 +721,13 @@ func (l *Link) close() error {
 	return errors.Join(l.detach(), l.objs.Close())
 }
 
-// Delete closes the link and removes its devices. Its routes go with the
-// primary.
+// Delete removes the pins of the link, closes it and removes its devices. Its
+// routes go with the primary.
 func (l *Link) Delete() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return errors.Join(l.close(), l.deletePair(), l.deleteTap())
+	return errors.Join(l.unpin(), l.close(), l.deletePair(), l.deleteTap())
 }
 
 // Check verifies that the link is as Create built it: the devices, their
@@ -723,6 +737,10 @@ func (l *Link) Check() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	return l.check()
+}
+
+func (l *Link) check() error {
 	if l.closed {
 		return errClosed
 	}

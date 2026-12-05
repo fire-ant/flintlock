@@ -44,11 +44,15 @@ const (
 
 // inOwnNetns reruns the test in a child process in a new network namespace,
 // and reports true in the child. The link and the tests use goroutines that
-// can run on any thread, so the whole process must be in the namespace.
+// can run on any thread, so the whole process must be in the namespace. The
+// child has a mount namespace of its own as well, for the bpffs that links
+// are pinned in.
 func inOwnNetns(t *testing.T) bool {
 	t.Helper()
 
 	if os.Getenv(childEnv) == "1" {
+		g.NewWithT(t).Expect(unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")).To(g.Succeed())
+
 		return true
 	}
 
@@ -58,7 +62,7 @@ func inOwnNetns(t *testing.T) bool {
 
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), childEnv+"=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWNS}
 
 	output, err := cmd.CombinedOutput()
 	if errors.Is(err, syscall.EPERM) {

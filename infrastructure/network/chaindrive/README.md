@@ -17,7 +17,7 @@ What the spike covers and what it does not:
 | Egress modes and stateful replies | 1433 | yes |
 | Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
 | Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes; run once with Cilium over IPv4 |
-| Pinning in bpffs and adoption after a restart | 1439 | no (milestone two) |
+| Pinning in bpffs and adoption after a restart | 1439 | yes, for routed links (`Spec.PinDir`, `Adopt`); not for chained adapters, upgrades or make-before-break |
 | API fields, CAPMVM and `fl` | 1436 | no |
 | A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | no (milestone two); the tests use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
 
@@ -422,8 +422,9 @@ flintlock works with whatever it makes.
 The adapter is in the package; the CNI plugin is not built yet. Its
 programs stay attached only while the process that called `Chain` holds
 their links, so a CNI plugin binary, which exits after ADD, needs the
-links pinned in bpffs (ADR 1439, milestone two), or flintlockd must run
-the adapter itself. The same holds for routed links.
+links pinned in bpffs (ADR 1439), or flintlockd must run the adapter
+itself. Routed links can be pinned with `Spec.PinDir` and taken over after
+a restart with `Adopt`; adapters cannot be pinned yet.
 
 ### Tested with Cilium
 

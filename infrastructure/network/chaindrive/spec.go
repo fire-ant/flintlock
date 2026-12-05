@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -56,6 +57,12 @@ type Spec struct {
 	// Egress is the egress policy. Nil allows every destination except the
 	// metadata services of cloud providers.
 	Egress *EgressPolicy
+	// PinDir is a directory in a bpffs that the link pins its programs and
+	// maps in, one for each microVM, so that they stay attached and keep
+	// their state when the process exits, and Adopt can take them over
+	// (ADR 1439). Empty means the link is not pinned: its programs are
+	// detached when the process exits.
+	PinDir string
 }
 
 func (s *Spec) setDefaults() {
@@ -84,6 +91,10 @@ func (s *Spec) validate() error {
 
 	if s.Namespace == "" {
 		return fmt.Errorf("%w: Namespace is required", errInvalidSpec)
+	}
+
+	if s.PinDir != "" && !filepath.IsAbs(s.PinDir) {
+		return fmt.Errorf("%w: PinDir %q is not an absolute path", errInvalidSpec, s.PinDir)
 	}
 
 	if len(s.GuestMAC) != 6 || s.GuestMAC[0]&1 != 0 || slices.Equal(s.GuestMAC, make(net.HardwareAddr, 6)) ||
