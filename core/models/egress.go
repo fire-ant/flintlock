@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // The egress modes of a policy.
@@ -39,10 +40,14 @@ type EgressPolicy struct {
 	Deny []string `json:"deny,omitempty"`
 }
 
-// EgressRule is a destination of an egress policy.
+// EgressRule is a destination of an egress policy: a prefix, or a name.
 type EgressRule struct {
 	// Prefix is the destination, in CIDR notation.
-	Prefix string `json:"prefix"`
+	Prefix string `json:"prefix,omitempty"`
+	// FQDN is the destination by name, such as api.example.com, or *.example.com for the
+	// names under it. The guest reaches the addresses that it resolves the name to, through
+	// the DNS proxy of its network, until their time to live runs out.
+	FQDN string `json:"fqdn,omitempty"`
 	// Ports limit the rule to these ports. None means every protocol and port.
 	Ports []PortRange `json:"ports,omitempty"`
 }
@@ -73,8 +78,17 @@ func (p *EgressPolicy) Validate() error {
 	}
 
 	for _, rule := range p.Allow {
-		if err := validPrefix(rule.Prefix); err != nil {
-			return err
+		switch {
+		case rule.FQDN != "" && rule.Prefix != "":
+			return fmt.Errorf("%w: a rule has a prefix or a name, not both: %s %s", ErrInvalidEgress, rule.Prefix, rule.FQDN)
+		case rule.FQDN != "":
+			if !ValidFQDN(rule.FQDN) {
+				return fmt.Errorf("%w: name %q", ErrInvalidEgress, rule.FQDN)
+			}
+		default:
+			if err := validPrefix(rule.Prefix); err != nil {
+				return err
+			}
 		}
 
 		for _, ports := range rule.Ports {
@@ -97,6 +111,33 @@ func (p *EgressPolicy) Validate() error {
 	return nil
 }
 
+// ValidFQDN reports whether a name of an egress rule is valid: lower-case labels of letters,
+// digits and hyphens, the first of which may be *, for the names under the rest.
+func ValidFQDN(name string) bool {
+	labels := strings.Split(strings.TrimSuffix(name, "."), ".")
+	if len(name) > 253 || len(labels) < 2 {
+		return false
+	}
+
+	for i, label := range labels {
+		if i == 0 && label == "*" {
+			continue
+		}
+
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
 func validPrefix(value string) error {
 	prefix, err := netip.ParsePrefix(value)
 	if err != nil || prefix != prefix.Masked() {
@@ -114,7 +155,7 @@ func (p *EgressPolicy) Clone() *EgressPolicy {
 
 	clone := &EgressPolicy{Mode: p.Mode, Deny: slices.Clone(p.Deny)}
 	for _, rule := range p.Allow {
-		clone.Allow = append(clone.Allow, EgressRule{Prefix: rule.Prefix, Ports: slices.Clone(rule.Ports)})
+		clone.Allow = append(clone.Allow, EgressRule{Prefix: rule.Prefix, FQDN: rule.FQDN, Ports: slices.Clone(rule.Ports)})
 	}
 
 	return clone
@@ -128,7 +169,7 @@ func (p *EgressPolicy) Equal(other *EgressPolicy) bool {
 
 	return p.Mode == other.Mode && slices.Equal(p.Deny, other.Deny) &&
 		slices.EqualFunc(p.Allow, other.Allow, func(a, b EgressRule) bool {
-			return a.Prefix == b.Prefix && slices.Equal(a.Ports, b.Ports)
+			return a.Prefix == b.Prefix && a.FQDN == b.FQDN && slices.Equal(a.Ports, b.Ports)
 		})
 }
 

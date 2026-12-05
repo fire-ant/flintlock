@@ -56,6 +56,7 @@ func New(cfg *Config) ports.RoutedNetworkService {
 		pinRoot:      cfg.PinRoot,
 		links:        map[string]*chaindrive.Link{},
 		masquerades:  map[string]*chaindrive.Masquerade{},
+		proxies:      map[string]*dnsProxy{},
 		eventsState:  eventsState{hubs: map[string]*eventHub{}},
 	}
 
@@ -84,6 +85,9 @@ type service struct {
 
 	masqMu      sync.Mutex
 	masquerades map[string]*chaindrive.Masquerade
+
+	proxiesMu sync.Mutex
+	proxies   map[string]*dnsProxy
 
 	eventsState
 
@@ -166,35 +170,70 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	if adopted {
 		logger.Infof("adopted the pinned routed link %s", hostName)
 
-		return attachment, s.setIndex(attachment)
+		return attachment, errors.Join(s.setIndex(attachment), s.useProxy(network, uid, spec.Addresses, guest.egress))
 	}
 
-	if err := s.removeLink(uid, hostName); err != nil {
+	if err := s.build(spec, uid, attachment); err != nil {
 		return nil, err
+	}
+
+	return attachment, s.useProxy(network, uid, spec.Addresses, guest.egress)
+}
+
+// build builds the link of spec in a new namespace, for a microVM whose link was not pinned.
+func (s *service) build(spec chaindrive.Spec, uid string, attachment *ports.RoutedAttachment) error {
+	hostName, namespace := spec.HostName, spec.Namespace
+
+	if err := s.removeLink(uid, hostName); err != nil {
+		return err
 	}
 
 	if err := removeNamespace(namespace); err != nil {
-		return nil, err
+		return err
 	}
 
 	if err := createNamespace(namespace); err != nil {
-		return nil, err
+		return err
 	}
-
-	logger.Debugf("building routed link %s in VRF %s for %s", hostName, network.VRF, addr)
 
 	link, err := chaindrive.Create(spec)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("building the routed link: %w", err), removeNamespace(namespace))
+		return errors.Join(fmt.Errorf("building the routed link: %w", err), removeNamespace(namespace))
 	}
 
 	s.hold(hostName, link)
 
 	if err := s.setIndex(attachment); err != nil {
-		return nil, errors.Join(err, s.removeLink(uid, hostName), removeNamespace(namespace))
+		return errors.Join(err, s.removeLink(uid, hostName), removeNamespace(namespace))
 	}
 
-	return attachment, nil
+	return nil
+}
+
+// useProxy lets the guest of a microVM use the DNS proxy of its network, with the rules by
+// name of its policy.
+func (s *service) useProxy(network Network, uid string, addrs []netip.Addr, egress egressPolicy) error {
+	if !network.DNSProxy.IsValid() {
+		return nil
+	}
+
+	rules, err := egress.names()
+	if err != nil {
+		return err
+	}
+
+	proxy, err := s.proxyOf(network)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	link := s.links[hostNameFor(uid)]
+	s.mu.Unlock()
+
+	proxy.register(uid, addrs, link, rules)
+
+	return nil
 }
 
 // outside returns how the guest reaches the outside: its egress policy, and the masquerade
@@ -364,6 +403,12 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 // service holds, the pins of one that it does not hold, and a primary of flintlock by that
 // name. The pins go first, so the pair drops the traffic of the microVM until it is gone.
 func (s *service) removeLink(uid, name string) error {
+	s.proxiesMu.Lock()
+	for _, proxy := range s.proxies {
+		proxy.unregister(uid)
+	}
+	s.proxiesMu.Unlock()
+
 	// The masquerades forget the connections of the link first, so that a late reply cannot
 	// reach a guest that gets its address later.
 	if primary, err := netlink.LinkByName(name); err == nil {
@@ -440,7 +485,7 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 
 	egress := network.Egress
 	if input.Policy != nil {
-		egress = egressFromModel(input.Policy).withDNS(network.DNS).withOwnPrefixes(network)
+		egress = egressFromModel(input.Policy).withDNS(network.resolvers()).withOwnPrefixes(network)
 	}
 
 	policy, err := egress.policy()
@@ -458,6 +503,20 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 
 	if err := link.UpdateEgress(policy); err != nil {
 		return "", fmt.Errorf("updating the egress policy of %s: %w", input.HostDeviceName, err)
+	}
+
+	if network.DNSProxy.IsValid() {
+		rules, err := egress.names()
+		if err != nil {
+			return "", err
+		}
+
+		proxy, err := s.proxyOf(network)
+		if err != nil {
+			return "", err
+		}
+
+		proxy.setRules(input.VMID.UID(), rules)
 	}
 
 	return egress.String(), nil
@@ -837,7 +896,7 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 	}
 
 	if len(result.nameservers) == 0 && !input.Recorded {
-		for _, server := range network.DNS {
+		for _, server := range network.resolvers() {
 			result.nameservers = append(result.nameservers, server.String())
 		}
 	}
@@ -865,7 +924,7 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 
 	// The policy of the spec of the interface is the one in place, whatever the link had.
 	if input.Policy != nil {
-		result.egress = egressFromModel(input.Policy).withDNS(network.DNS).withOwnPrefixes(network)
+		result.egress = egressFromModel(input.Policy).withDNS(network.resolvers()).withOwnPrefixes(network)
 	}
 
 	// The gateway and the masquerade are IPv4: an IPv6 guest keeps the link-local gateway

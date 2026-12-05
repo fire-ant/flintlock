@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	. "github.com/onsi/gomega"
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
@@ -63,6 +65,15 @@ const (
 	sandboxPrefix6           = "2a01:4f8:ffff:1:ff::/80"
 	sandboxServer6           = "2a01:4f8:ffff:9::9"
 	sandboxUnreachableMetric = "4278198272"
+	// The names of the internet, which a resolver of the test answers for the DNS proxy of
+	// flintlockd: the server of the payload, and a server that rules by name keep out.
+	sandboxName        = "payload.flintlock-e2e.dev"
+	sandboxBlockedName = "blocked.flintlock-e2e.dev"
+	sandboxBlocked     = "9.9.9.10"
+	// sandboxDNSProxy is where flintlockd serves DNS for the guests, an address of the VRF,
+	// and sandboxUpstream the resolver of the test that it asks.
+	sandboxDNSProxy = "100.64.1.53"
+	sandboxUpstream = "127.0.0.1:5353"
 )
 
 // TestE2ERoutedSandbox boots a microvm on a sandbox network with each of the providers: a
@@ -95,9 +106,17 @@ func TestE2ERoutedSandbox(t *testing.T) {
 	server := newInternet(t)
 	defer server.close()
 
+	log.Printf("TEST STEP: serving the names of the internet at %s, for the DNS proxy at %s", sandboxUpstream, sandboxDNSProxy)
+	run(t, "ip", "addr", "add", sandboxDNSProxy+"/32", "dev", sandboxVRF)
+	stopResolver := serveNames(t, map[string][]string{
+		sandboxName + ".":        {sandboxServer, sandboxServer6},
+		sandboxBlockedName + ".": {sandboxBlocked},
+	})
+	defer stopResolver()
+
 	r := u.NewRunner(params, "--routed-network", fmt.Sprintf(
-		"%s=%s,gateway=%s,allocate,prefix6=%s,egress=internet,ingress=replies,masquerade=%s",
-		sandboxNetwork, sandboxVRF, sandboxGateway, sandboxPrefix6, sandboxUplink))
+		"%s=%s,gateway=%s,allocate,prefix6=%s,egress=internet,ingress=replies,masquerade=%s,dnsproxy=%s,upstream=%s",
+		sandboxNetwork, sandboxVRF, sandboxGateway, sandboxPrefix6, sandboxUplink, sandboxDNSProxy, sandboxUpstream))
 	defer func() {
 		log.Println("TEST STEP: cleaning up running processes")
 		r.Teardown()
@@ -250,6 +269,16 @@ func runSandbox(
 	updateRateLimit(flintlockClient, uid, &types.RateLimit{})
 	lifted := waitForProbeThat(stateDir, provider, limited.n, "120s", func(p probe) bool { return p.seconds < 2 })
 	log.Printf("TEST INFO: the guest downloads in %.1fs without it", lifted.seconds)
+	Expect(lifted.blocked).To(Equal("200"), "the internet allows the other server")
+
+	// An allow list by name: the guest reaches the addresses that it resolves payload.test
+	// to, through the DNS proxy, and not those of blocked.test.
+	log.Printf("TEST STEP: allowing %s only, by name, with UpdateNetworkPolicy", sandboxName)
+	updatePolicy(flintlockClient, uid, &types.EgressPolicy{Mode: types.EgressPolicy_ALLOW, Allow: []*types.EgressRule{{
+		Fqdn: sandboxName, Ports: []*types.PortRange{{Protocol: types.PortRange_TCP, First: 8080}},
+	}}})
+	byName := waitForProbeThat(stateDir, provider, lifted.n, "120s", func(p probe) bool { return p.blocked != "200" })
+	log.Printf("TEST INFO: with the allow list by name, the guest reports %s", byName.line)
 
 	saveArtefacts(t, stateDir)
 
@@ -277,19 +306,24 @@ func runSandbox(
 // guest, the HTTP status of the download, and the SHA-256 of the payload that it downloaded
 // and that the server got.
 func sandboxProbeCommand() string {
-	url := fmt.Sprintf("http://%s:8080", sandboxServer)
-	url6 := fmt.Sprintf("http://[%s]:8080", sandboxServer6)
-	script := fmt.Sprintf(`n=0; while [ $n -lt 300 ]; do n=$((n+1));`+
-		` code=$(curl -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}:%%{time_total}' %[1]s/payload || echo curl-failed);`+
+	url := fmt.Sprintf("http://%s:8080", sandboxName)
+	url6 := fmt.Sprintf("http://%s:8080", sandboxName)
+	blocked := fmt.Sprintf("http://%s:8080", sandboxBlockedName)
+	// The image of the guest has a resolv.conf of its own: the guest resolves with
+	// systemd-resolved, which has the DNS proxy of the network from the network-config.
+	script := fmt.Sprintf(`ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf;`+
+		` n=0; while [ $n -lt 300 ]; do n=$((n+1));`+
+		` code=$(curl -4 -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}:%%{time_total}' %[1]s/payload || echo curl-failed);`+
 		` down=$(sha256sum </tmp/payload | cut -c1-64);`+
-		` up=$(curl -s -m 30 --connect-timeout 5 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
+		` up=$(curl -4 -s -m 30 --connect-timeout 5 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
 		` code6=$(curl -6 -g -s -m 30 --connect-timeout 5 -o /tmp/payload6 -w '%%{http_code}' %[3]s/payload || echo curl-failed);`+
 		` down6=$(sha256sum </tmp/payload6 | cut -c1-64);`+
 		` addr=$(ip -4 -o addr show scope global | awk '{print $4}' | head -1);`+
 		` addr6=$(ip -6 -o addr show scope global | awk '{print $4}' | head -1);`+
-		` echo "%[2]s n=$n addr=$addr get=$code down=$down up=$up addr6=$addr6 get6=$code6 down6=$down6" >/dev/console;`+
+		` blocked=$(curl -4 -s -m 10 --connect-timeout 3 -o /dev/null -w '%%{http_code}' %[4]s/payload || echo curl-failed);`+
+		` echo "%[2]s n=$n addr=$addr get=$code down=$down up=$up addr6=$addr6 get6=$code6 down6=$down6 blocked=$blocked" >/dev/console;`+
 		` rm -f /tmp/payload /tmp/payload6; sleep 3; done`,
-		url, sandboxMarker, url6)
+		url, sandboxMarker, url6, blocked)
 
 	// The script goes in base64, so that no shell of cloud-init expands it.
 	return fmt.Sprintf(`command -v curl >/dev/null || echo "%s curl-missing" >/dev/console; `+
@@ -434,6 +468,8 @@ type probe struct {
 	down6        string
 	// seconds is how long the download over IPv4 took.
 	seconds float64
+	// blocked is the HTTP status of a download from the other server, by name.
+	blocked string
 }
 
 // probeLines returns the lines of the probe on the console of the guest.
@@ -461,7 +497,7 @@ func probeLines(g Gomega, stateDir string, provider u.Provider) []probe {
 
 		p := probe{
 			addr: fields["addr"], code: code, down: fields["down"], up: fields["up"],
-			addr6: fields["addr6"], code6: fields["get6"], down6: fields["down6"],
+			addr6: fields["addr6"], code6: fields["get6"], down6: fields["down6"], blocked: fields["blocked"],
 		}
 		_, _ = fmt.Sscanf(seconds, "%g", &p.seconds)
 		if _, err := fmt.Sscanf(fields["n"], "%d", &p.n); err != nil {
@@ -530,6 +566,8 @@ func newInternet(t *testing.T) *internet {
 	run(t, "ip", "-n", sandboxInternet, "link", "set", "wan0", "up")
 	run(t, "ip", "-n", sandboxInternet, "link", "set", "lo", "up")
 	run(t, "ip", "-n", sandboxInternet, "addr", "add", sandboxServer+"/32", "dev", "lo")
+	run(t, "ip", "-n", sandboxInternet, "addr", "add", sandboxBlocked+"/32", "dev", "lo")
+	run(t, "ip", "route", "add", sandboxBlocked+"/32", "via", sandboxInternetPeer, "dev", sandboxUplink)
 
 	// IPv6: the uplink forwards it, so the operator turns forwarding on for it.
 	run(t, "sysctl", "-w", "net.ipv6.conf."+sandboxUplink+".forwarding=1")
@@ -540,6 +578,7 @@ func newInternet(t *testing.T) *internet {
 
 	listener := listenIn(t, "/run/netns/"+sandboxInternet, sandboxServer+":8080")
 	listener6 := listenIn(t, "/run/netns/"+sandboxInternet, "["+sandboxServer6+"]:8080")
+	listenerBlocked := listenIn(t, "/run/netns/"+sandboxInternet, sandboxBlocked+":8080")
 
 	in := &internet{remotes: map[string]bool{}}
 	content := payload()
@@ -566,6 +605,7 @@ func newInternet(t *testing.T) *internet {
 
 	go func() { _ = in.server.Serve(listener) }()
 	go func() { _ = in.server.Serve(listener6) }()
+	go func() { _ = in.server.Serve(listenerBlocked) }()
 
 	return in
 }
@@ -627,6 +667,7 @@ func (in *internet) close() {
 	_ = in.server.Close()
 	_ = exec.Command("ip", "route", "del", sandboxServer+"/32").Run()
 	_ = exec.Command("ip", "route", "del", sandboxServer6+"/128").Run()
+	_ = exec.Command("ip", "route", "del", sandboxBlocked+"/32").Run()
 	_ = exec.Command("ip", "link", "del", sandboxUplink).Run()
 	_ = exec.Command("ip", "netns", "del", sandboxInternet).Run()
 }
@@ -693,4 +734,55 @@ func uplinkPrograms(t *testing.T) []ebpf.ProgramID {
 	}
 
 	return ids
+}
+
+// serveNames answers the A and AAAA queries for names over UDP at sandboxUpstream, with a time
+// to live of 30 seconds, and returns a function that stops it.
+func serveNames(t *testing.T, names map[string][]string) func() {
+	t.Helper()
+
+	conn, err := net.ListenPacket("udp", sandboxUpstream)
+	Expect(err).NotTo(HaveOccurred())
+
+	go func() {
+		buf := make([]byte, 4096)
+
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+
+			var query dnsmessage.Message
+			if query.Unpack(buf[:n]) != nil || len(query.Questions) != 1 {
+				continue
+			}
+
+			question := query.Questions[0]
+			answer := dnsmessage.Message{
+				Header:    dnsmessage.Header{ID: query.ID, Response: true, RecursionDesired: true, RecursionAvailable: true},
+				Questions: query.Questions,
+			}
+
+			for _, value := range names[strings.ToLower(question.Name.String())] {
+				addr := netip.MustParseAddr(value)
+				header := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 30}
+
+				switch {
+				case addr.Is4() && question.Type == dnsmessage.TypeA:
+					header.Type = dnsmessage.TypeA
+					answer.Answers = append(answer.Answers, dnsmessage.Resource{Header: header, Body: &dnsmessage.AResource{A: addr.As4()}})
+				case addr.Is6() && question.Type == dnsmessage.TypeAAAA:
+					header.Type = dnsmessage.TypeAAAA
+					answer.Answers = append(answer.Answers, dnsmessage.Resource{Header: header, Body: &dnsmessage.AAAAResource{AAAA: addr.As16()}})
+				}
+			}
+
+			if packed, err := answer.Pack(); err == nil {
+				_, _ = conn.WriteTo(packed, from)
+			}
+		}
+	}()
+
+	return func() { _ = conn.Close() }
 }

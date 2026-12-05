@@ -379,7 +379,7 @@ func convertEgressPolicyToModel(policy *types.EgressPolicy) *models.EgressPolicy
 	converted := &models.EgressPolicy{Mode: mode, Deny: append([]string(nil), policy.Deny...)}
 
 	for _, rule := range policy.Allow {
-		allow := models.EgressRule{Prefix: rule.GetPrefix()}
+		allow := models.EgressRule{Prefix: rule.GetPrefix(), FQDN: rule.GetFqdn()}
 
 		for _, ports := range rule.GetPorts() {
 			protocol := models.ProtocolTCP
@@ -427,7 +427,7 @@ func convertModelToEgressPolicy(policy *models.EgressPolicy) *types.EgressPolicy
 	}
 
 	for _, rule := range policy.Allow {
-		allow := &types.EgressRule{Prefix: rule.Prefix}
+		allow := &types.EgressRule{Prefix: rule.Prefix, Fqdn: rule.FQDN}
 
 		for _, ports := range rule.Ports {
 			protocol := types.PortRange_TCP

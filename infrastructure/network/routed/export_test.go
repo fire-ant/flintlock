@@ -11,3 +11,8 @@ func EgressText(network Network) string {
 func EgressPolicy(network Network) (*chaindrive.EgressPolicy, error) {
 	return network.Egress.policy()
 }
+
+// NameRuleMatches reports whether an allow rule by name allows a name.
+func NameRuleMatches(pattern, name string) bool {
+	return nameRule{name: pattern}.matches(name)
+}

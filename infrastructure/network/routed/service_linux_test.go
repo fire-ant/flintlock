@@ -19,6 +19,7 @@ import (
 	"github.com/cilium/ebpf/link"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
@@ -1210,4 +1211,145 @@ func TestUpdateLimits(t *testing.T) {
 	g.Expect(update(svc, nil)).To(g.Succeed())
 	g.Expect(update(svc, &models.RateLimit{EgressBitsPerSecond: 1000})).NotTo(g.Succeed())
 	g.Expect(update(h.service(), nil)).To(g.MatchError(g.ContainSubstring("does not hold")))
+}
+
+// fakeUpstream answers A queries with the addresses of names, with a time to live of 30
+// seconds, on 127.0.0.1:5354.
+func fakeUpstream(t *testing.T, names map[string]string) {
+	t.Helper()
+
+	lo, err := netlink.LinkByName("lo")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(netlink.LinkSetUp(lo)).To(g.Succeed())
+
+	conn, err := net.ListenPacket("udp", "127.0.0.1:5354")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = conn.Close() })
+
+	go func() {
+		buf := make([]byte, 512)
+
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+
+			var query dnsmessage.Message
+			if query.Unpack(buf[:n]) != nil || len(query.Questions) != 1 {
+				continue
+			}
+
+			answer := dnsmessage.Message{
+				Header:    dnsmessage.Header{ID: query.ID, Response: true, RecursionAvailable: true},
+				Questions: query.Questions,
+			}
+
+			if addr, ok := names[query.Questions[0].Name.String()]; ok {
+				answer.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{
+						Name: query.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 30,
+					},
+					Body: &dnsmessage.AResource{A: netip.MustParseAddr(addr).As4()},
+				}}
+			}
+
+			packed, err := answer.Pack()
+			if err == nil {
+				_, _ = conn.WriteTo(packed, from)
+			}
+		}
+	}()
+}
+
+func dnsQuery(name string) []byte {
+	query := dnsmessage.Message{
+		Header: dnsmessage.Header{ID: 7, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{
+			Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+		}},
+	}
+
+	packed, err := query.Pack()
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	return packed
+}
+
+// TestDNSProxyLearns resolves names through the DNS proxy of a network as a guest whose
+// allow list has a rule by name: the link of the guest learns the address of that name, for
+// the ports of the rule, and not those of other names or of other askers. The proxy also
+// serves DNS at its address in the VRF.
+func TestDNSProxyLearns(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	fakeUpstream(t, map[string]string{"api.test.": "10.200.0.7", "other.test.": "10.200.0.8"})
+
+	vrf, err := netlink.LinkByName(vrfName)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	proxyAddr, err := netlink.ParseAddr("10.100.0.53/32")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(netlink.AddrAdd(vrf, proxyAddr)).To(g.Succeed())
+
+	network, err := routed.ParseNetwork(vrfName + "=" + vrfName + ",gateway=10.100.1.1/24,egress=allow," +
+		"allow=api.test:tcp:443,dnsproxy=10.100.0.53,upstream=127.0.0.1:5354")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	network.Name = "sandbox"
+
+	svc := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{network}})
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "sandbox", Address: "10.100.1.2/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmid(t), got)
+	g.Expect(got.Nameservers).To(g.Equal([]string{"10.100.0.53"}), "the guest resolves with the proxy")
+
+	guest := netip.MustParseAddr("10.100.1.2")
+	for _, name := range []string{"api.test.", "other.test."} {
+		answer, err := routed.ResolveAs(svc, "sandbox", guest, dnsQuery(name))
+		g.Expect(err).NotTo(g.HaveOccurred())
+
+		var message dnsmessage.Message
+		g.Expect(message.Unpack(answer)).To(g.Succeed())
+		g.Expect(message.Answers).To(g.HaveLen(1), name)
+	}
+
+	_, err = routed.ResolveAs(svc, "sandbox", netip.MustParseAddr("10.100.1.99"), dnsQuery("api.test."))
+	g.Expect(err).NotTo(g.HaveOccurred(), "another asker gets an answer, and teaches no link")
+
+	id := vmid(t)
+	state, err := chaindrive.ReadPinnedLink(filepath.Join(h.pinRoot, id.UID()))
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Learned).To(g.HaveLen(1), "the address of the name that the rule allows")
+	g.Expect(state.Learned[0].Addr).To(g.Equal(netip.MustParseAddr("10.200.0.7")))
+	g.Expect(state.Learned[0].Ports).To(g.Equal([]chaindrive.PortRange{{Protocol: chaindrive.ProtocolTCP, First: 443, Last: 443}}))
+	g.Expect(state.Learned[0].ExpiresIn).To(g.BeNumerically("~", 35*time.Second, 2*time.Second))
+
+	// The proxy serves DNS at its address in the VRF.
+	dialer := net.Dialer{Timeout: 2 * time.Second, Control: func(_, _ string, conn syscall.RawConn) error {
+		var sockErr error
+		_ = conn.Control(func(fd uintptr) { sockErr = unix.BindToDevice(int(fd), vrfName) })
+
+		return sockErr
+	}}
+	conn, err := dialer.Dial("udp", "10.100.0.53:53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err = conn.Write(dnsQuery("other.test."))
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	var message dnsmessage.Message
+	g.Expect(message.Unpack(buf[:n])).To(g.Succeed())
+	g.Expect(message.Answers).To(g.HaveLen(1))
 }

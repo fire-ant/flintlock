@@ -51,6 +51,8 @@ flintlockd run \
 | `deny=PREFIX` | a destination that the policy drops, also for replies, repeated |
 | `dns=ADDRESS` | a DNS server of the guests, repeated: DHCP and the network-config give it, and `internet` and `allow` let UDP and TCP 53 to it through |
 | `allocate` | give an interface without an address the first free address of the prefix of the gateway; needs `gateway=` |
+| `dnsproxy=ADDRESS` | serve DNS for the guests at ADDRESS, an address of the VRF, which they get as their resolver; needed for allow rules by name. See [Rules by name](#rules-by-name) |
+| `upstream=ADDRESS[:PORT]` | a resolver that the DNS proxy forwards to, repeated; none means the nameservers of `/etc/resolv.conf` of the host |
 | `prefix6=PREFIX` | an IPv6 prefix of the guests: `allocate` gives each new guest a /128 of it too, and a `masquerade=` uplink forwards their IPv6 without NAT; needs `allocate` |
 | `ingress=any\|replies` | `replies` lets the guests get only replies to the connections that they opened, and the ICMP errors about them; `any`, the default, takes anything that reaches the link |
 | `masquerade=UPLINK[@ADDRESS]` | send what the guests send to the outside from ADDRESS, or the first IPv4 address of UPLINK; needs `gateway=`, and one network for each uplink. See [Sandboxes](#sandboxes) |
@@ -207,6 +209,48 @@ link sends at most 256 a second; the rest are counted.
 ```
 reason=out_drop_blocked direction=out protocol=tcp source=100.64.0.2:41000 destination=9.9.9.9:8080
 ```
+
+### Rules by name
+
+An allow rule can name a destination instead of a prefix, such as
+`api.example.com` or `*.example.com` for the names under it, in the
+`fqdn` of a rule of the API, or as `allow=api.example.com:tcp:443` of a
+network:
+
+```json
+"egress": { "mode": "ALLOW", "allow": [
+  { "fqdn": "api.example.com", "ports": [{ "protocol": "TCP", "first": 443 }] }
+] }
+```
+
+The guest reaches the addresses that it resolves the name to, for the ports
+of the rule, until their time to live runs out. That needs the DNS proxy of
+the network (`dnsproxy=`), which the guests get as their resolver:
+
+```mermaid
+sequenceDiagram
+    participant G as guest
+    participant P as DNS proxy (flintlockd)
+    participant U as upstream resolver
+    participant L as link (learned map)
+    G->>P: api.example.com A?
+    P->>U: api.example.com A?
+    U-->>P: 203.0.113.10, TTL 60
+    P->>P: a rule of the guest allows the name
+    P->>L: learn 203.0.113.10, tcp/443, 65 s
+    P-->>G: 203.0.113.10
+    G->>L: tcp to 203.0.113.10:443
+    L->>L: guest_out passes it until the time runs out
+```
+
+The proxy learns before it answers, so the first connection of the guest
+passes. A block, such as of the metadata services, decides before what a
+guest learned. What a link learned is pinned with it: while flintlockd is
+stopped, the guests keep reaching the addresses they learned until their
+time runs out, but new lookups get no answer. Each link learns at most 4096
+addresses, and the oldest go first. A guest that resolves with another
+resolver, or connects to an address it did not resolve with the proxy, does
+not reach it.
 
 ## The rate limit of an interface
 

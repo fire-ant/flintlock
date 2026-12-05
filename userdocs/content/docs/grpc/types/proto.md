@@ -120,12 +120,13 @@ cloud providers are always blocked.
 <a name="flintlock-types-EgressRule"></a>
 
 ### EgressRule
-EgressRule is a destination of an egress policy.
+EgressRule is a destination of an egress policy: a prefix, or a name.
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | prefix | [string](#string) |  | Prefix is the destination, in CIDR notation. |
+| fqdn | [string](#string) |  | Fqdn is the destination by name, such as api.example.com, or *.example.com for the names under it, in place of a prefix. The guest reaches the addresses that it resolves the name to, through the DNS proxy of its network, until their time to live runs out. |
 | ports | [PortRange](#flintlock-types-PortRange) | repeated | Ports limit the rule to these ports. None means every protocol and port. |
 
 

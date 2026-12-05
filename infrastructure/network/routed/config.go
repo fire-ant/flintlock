@@ -62,6 +62,13 @@ type Network struct {
 	// besides its IPv4 address. With a masquerade, its uplink forwards their IPv6 as it is,
 	// without NAT, and answers neighbour solicitations for them. Zero means none.
 	Prefix6 netip.Prefix
+	// DNSProxy is an address of the VRF that flintlockd serves DNS for the guests at, which
+	// they get as their resolver. It learns the addresses of the names that the rules of a
+	// guest allow, for the guest. Zero means none.
+	DNSProxy netip.Addr
+	// Upstreams are the resolvers that the DNS proxy forwards to, as ADDRESS:PORT. None means
+	// the nameservers of /etc/resolv.conf of the host.
+	Upstreams []netip.AddrPort
 	// IngressRepliesOnly lets the guests get only replies to the connections that they opened,
 	// and the ICMP errors about them: nobody can open a connection to them.
 	IngressRepliesOnly bool
@@ -98,12 +105,12 @@ func ParseNetwork(value string) (Network, error) {
 	for _, field := range fields[1:] {
 		key, val, _ := strings.Cut(field, "=")
 
-		if err := network.setOption(key, val); err != nil {
+		if err := setOption(&network, key, val); err != nil {
 			return Network{}, fmt.Errorf("%w %q: %s: %w", errInvalidNetwork, value, field, err)
 		}
 	}
 
-	network.Egress = network.Egress.withDNS(network.DNS).withOwnPrefixes(network)
+	network.Egress = network.Egress.withDNS(network.resolvers()).withOwnPrefixes(network)
 
 	if network.Masquerade != nil && !network.Gateway.IsValid() {
 		return Network{}, fmt.Errorf("%w %q: masquerade needs a gateway", errInvalidNetwork, value)
@@ -115,6 +122,14 @@ func ParseNetwork(value string) (Network, error) {
 
 	if network.Prefix6.IsValid() && !network.Allocate {
 		return Network{}, fmt.Errorf("%w %q: prefix6 needs allocate", errInvalidNetwork, value)
+	}
+
+	if len(network.Upstreams) > 0 && !network.DNSProxy.IsValid() {
+		return Network{}, fmt.Errorf("%w %q: upstream needs dnsproxy", errInvalidNetwork, value)
+	}
+
+	if names, _ := network.Egress.names(); len(names) > 0 && !network.DNSProxy.IsValid() {
+		return Network{}, fmt.Errorf("%w %q: an allow rule by name needs dnsproxy", errInvalidNetwork, value)
 	}
 
 	if _, err := network.Egress.policy(); err != nil {
@@ -159,7 +174,7 @@ func ParseNetworks(values []string) ([]Network, error) {
 }
 
 // setOption sets an option of the network.
-func (network *Network) setOption(key, val string) error {
+func setOption(network *Network, key, val string) error {
 	var err error
 
 	switch key {
@@ -190,6 +205,18 @@ func (network *Network) setOption(key, val string) error {
 			network.Prefix6 != network.Prefix6.Masked() || network.Prefix6.Bits() > 120) {
 			err = errors.New("want an IPv6 prefix of /120 or shorter, without host bits")
 		}
+	case "dnsproxy":
+		network.DNSProxy, err = netip.ParseAddr(val)
+	case "upstream":
+		var upstream netip.AddrPort
+		if upstream, err = netip.ParseAddrPort(val); err != nil {
+			var addr netip.Addr
+			if addr, err = netip.ParseAddr(val); err == nil {
+				upstream = netip.AddrPortFrom(addr, dnsPort)
+			}
+		}
+
+		network.Upstreams = append(network.Upstreams, upstream)
 	case "ingress":
 		switch val {
 		case "replies":
@@ -208,6 +235,19 @@ func (network *Network) setOption(key, val string) error {
 	}
 
 	return err
+}
+
+// dnsPort is the port of DNS.
+const dnsPort = 53
+
+// resolvers are the DNS servers that the guests of the network reach: the DNS proxy, or the
+// DNS servers of the network.
+func (network Network) resolvers() []netip.Addr {
+	if network.DNSProxy.IsValid() {
+		return []netip.Addr{network.DNSProxy}
+	}
+
+	return network.DNS
 }
 
 // Masquerade is the masquerade of a routed network.

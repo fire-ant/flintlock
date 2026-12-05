@@ -412,6 +412,10 @@
           "type": "string",
           "description": "Prefix is the destination, in CIDR notation."
         },
+        "fqdn": {
+          "type": "string",
+          "description": "Fqdn is the destination by name, such as api.example.com, or *.example.com for the\nnames under it, in place of a prefix. The guest reaches the addresses that it resolves\nthe name to, through the DNS proxy of its network, until their time to live runs out."
+        },
         "ports": {
           "type": "array",
           "items": {
@@ -421,7 +425,7 @@
           "description": "Ports limit the rule to these ports. None means every protocol and port."
         }
       },
-      "description": "EgressRule is a destination of an egress policy."
+      "description": "EgressRule is a destination of an egress policy: a prefix, or a name."
     },
     "typesInitrd": {
       "type": "object",

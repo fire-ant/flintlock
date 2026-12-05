@@ -87,6 +87,9 @@ func egressFromModel(policy *models.EgressPolicy) egressPolicy {
 
 	for _, rule := range policy.Allow {
 		text := rule.Prefix
+		if rule.FQDN != "" {
+			text = rule.FQDN
+		}
 
 		ports := make([]string, 0, len(rule.Ports))
 		for _, port := range rule.Ports {
@@ -177,8 +180,18 @@ func (p egressPolicy) policy() (*chaindrive.EgressPolicy, error) {
 
 	policy := &chaindrive.EgressPolicy{Mode: mode}
 
+	// Rules by name are the DNS proxy's: the link gets the addresses that it learns.
 	for _, value := range p.allow {
-		rule, err := parseAllow(value)
+		isPrefix, _, err := parseAllow(value)
+		if err != nil {
+			return nil, err
+		}
+
+		if !isPrefix {
+			continue
+		}
+
+		rule, err := parsePrefixRule(value)
 		if err != nil {
 			return nil, err
 		}
@@ -202,28 +215,119 @@ func (p egressPolicy) policy() (*chaindrive.EgressPolicy, error) {
 	return policy, nil
 }
 
-// parseAllow parses PREFIX[:PROTO:FIRST[-LAST][+PROTO:FIRST[-LAST]...]], such as
-// 203.0.113.10/32:tcp:443 or 10.100.0.53/32:udp:53+tcp:53.
-func parseAllow(value string) (chaindrive.EgressRule, error) {
-	var rule chaindrive.EgressRule
+// nameRule is an allow rule by name, which the DNS proxy of the network learns the addresses
+// of: a name, or *.NAME for the names under NAME, and the ports of the rule.
+type nameRule struct {
+	name  string
+	ports []chaindrive.PortRange
+}
 
-	prefixText, portsText, hasPorts := strings.Cut(value, ":")
+// matches reports whether the rule allows a name that a guest resolved.
+func (r nameRule) matches(name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
 
-	prefix, err := netip.ParsePrefix(prefixText)
+	if suffix, ok := strings.CutPrefix(r.name, "*."); ok {
+		return strings.HasSuffix(name, "."+suffix)
+	}
+
+	return name == r.name
+}
+
+// names returns the allow rules by name of the policy.
+func (p egressPolicy) names() ([]nameRule, error) {
+	var rules []nameRule
+
+	for _, value := range p.allow {
+		prefix, rule, err := parseAllow(value)
+		if err != nil {
+			return nil, err
+		}
+
+		if !prefix {
+			rules = append(rules, rule)
+		}
+	}
+
+	return rules, nil
+}
+
+// splitAllow splits an allow rule into its destination and its ports. The destination is
+// PREFIX, whose length ends at the first colon after the slash, so an IPv6 prefix keeps its
+// colons, or NAME, which has none.
+func splitAllow(value string) (string, string, bool) {
+	if slash := strings.Index(value, "/"); slash >= 0 {
+		colon := strings.Index(value[slash:], ":")
+		if colon < 0 {
+			return value, "", false
+		}
+
+		return value[:slash+colon], value[slash+colon+1:], true
+	}
+
+	return strings.Cut(value, ":")
+}
+
+// parseAllow parses PREFIX[:PORTS] or NAME[:PORTS], where PORTS is
+// PROTO:FIRST[-LAST][+PROTO:FIRST[-LAST]...], such as 203.0.113.10/32:tcp:443,
+// 2001:db8::/32:udp:53+tcp:53 or api.example.com:tcp:443. It reports whether the rule is by
+// prefix, and returns the rule by name otherwise.
+func parseAllow(value string) (bool, nameRule, error) {
+	destination, portsText, hasPorts := splitAllow(value)
+
+	var ports []chaindrive.PortRange
+
+	if hasPorts {
+		var err error
+		if ports, err = parsePorts(portsText); err != nil {
+			return false, nameRule{}, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
+		}
+	}
+
+	if strings.Contains(destination, "/") {
+		if _, err := netip.ParsePrefix(destination); err != nil {
+			return false, nameRule{}, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
+		}
+
+		return true, nameRule{}, nil
+	}
+
+	name := strings.ToLower(strings.TrimSuffix(destination, "."))
+	if !models.ValidFQDN(name) {
+		return false, nameRule{}, fmt.Errorf("%w: allow=%s: not a prefix or a name", errInvalidEgress, value)
+	}
+
+	return false, nameRule{name: name, ports: ports}, nil
+}
+
+// parsePrefixRule parses an allow rule by prefix.
+func parsePrefixRule(value string) (chaindrive.EgressRule, error) {
+	destination, portsText, hasPorts := splitAllow(value)
+
+	prefix, err := netip.ParsePrefix(destination)
 	if err != nil {
-		return rule, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
+		return chaindrive.EgressRule{}, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
 	}
 
-	rule.Prefix = prefix
+	rule := chaindrive.EgressRule{Prefix: prefix}
 
-	if !hasPorts {
-		return rule, nil
+	if hasPorts {
+		if rule.Ports, err = parsePorts(portsText); err != nil {
+			return rule, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
+		}
 	}
 
-	for _, ports := range strings.Split(portsText, "+") {
+	return rule, nil
+}
+
+// parsePorts parses PROTO:FIRST[-LAST][+PROTO:FIRST[-LAST]...].
+func parsePorts(text string) ([]chaindrive.PortRange, error) {
+	parts := strings.Split(text, "+")
+	ranges := make([]chaindrive.PortRange, 0, len(parts))
+
+	for _, ports := range parts {
 		protocol, rangeText, ok := strings.Cut(ports, ":")
 		if !ok {
-			return rule, fmt.Errorf("%w: allow=%s: want PROTO:FIRST[-LAST]", errInvalidEgress, value)
+			return nil, errors.New("want PROTO:FIRST[-LAST]")
 		}
 
 		portRange := chaindrive.PortRange{}
@@ -234,7 +338,7 @@ func parseAllow(value string) (chaindrive.EgressRule, error) {
 		case "udp":
 			portRange.Protocol = chaindrive.ProtocolUDP
 		default:
-			return rule, fmt.Errorf("%w: allow=%s: protocol %q, want tcp or udp", errInvalidEgress, value, protocol)
+			return nil, fmt.Errorf("protocol %q, want tcp or udp", protocol)
 		}
 
 		firstText, lastText, isRange := strings.Cut(rangeText, "-")
@@ -246,12 +350,12 @@ func parseAllow(value string) (chaindrive.EgressRule, error) {
 		last, err2 := strconv.ParseUint(lastText, 10, 16)
 
 		if err := errors.Join(err1, err2); err != nil {
-			return rule, fmt.Errorf("%w: allow=%s: %w", errInvalidEgress, value, err)
+			return nil, err
 		}
 
 		portRange.First, portRange.Last = uint16(first), uint16(last)
-		rule.Ports = append(rule.Ports, portRange)
+		ranges = append(ranges, portRange)
 	}
 
-	return rule, nil
+	return ranges, nil
 }

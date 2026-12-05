@@ -198,3 +198,54 @@ func TestParseNetworkDualStack(t *testing.T) {
 		g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")), value)
 	}
 }
+
+func TestParseNetworkAllowRules(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	// An IPv6 prefix keeps its colons: the ports start after its length.
+	ipv6, err := routed.ParseNetwork("x=v,egress=allow,allow=2001:db8::/32:tcp:443+udp:53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	policy, err := routed.EgressPolicy(ipv6)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(policy.Allow).To(g.HaveLen(1))
+	g.Expect(policy.Allow[0].Prefix).To(g.Equal(netip.MustParsePrefix("2001:db8::/32")))
+	g.Expect(policy.Allow[0].Ports).To(g.Equal([]chaindrive.PortRange{
+		{Protocol: chaindrive.ProtocolTCP, First: 443, Last: 443}, {Protocol: chaindrive.ProtocolUDP, First: 53, Last: 53},
+	}))
+
+	// Rules by name are the DNS proxy's; the link gets the prefixes, and the proxy.
+	names, err := routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/24,egress=allow," +
+		"allow=api.example.com:tcp:443,allow=*.pkg.dev,allow=203.0.113.0/24,dnsproxy=100.64.1.53,upstream=192.0.2.53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(names.DNSProxy).To(g.Equal(netip.MustParseAddr("100.64.1.53")))
+	g.Expect(names.Upstreams).To(g.Equal([]netip.AddrPort{netip.MustParseAddrPort("192.0.2.53:53")}))
+	g.Expect(routed.EgressText(names)).To(g.Equal("allow;allow=api.example.com:tcp:443;allow=*.pkg.dev;" +
+		"allow=203.0.113.0/24;allow=100.64.1.53/32:udp:53+tcp:53"))
+
+	policy, err = routed.EgressPolicy(names)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(policy.Allow).To(g.HaveLen(2), "the prefix and the proxy")
+
+	for _, value := range []string{
+		"x=v,egress=allow,allow=api.example.com:tcp:443",
+		"x=v,upstream=192.0.2.53",
+		"x=v,egress=allow,allow=api_example.com,dnsproxy=10.0.0.53",
+		"x=v,egress=allow,allow=localhost,dnsproxy=10.0.0.53",
+		"x=v,dnsproxy=nonsense",
+	} {
+		_, err := routed.ParseNetwork(value)
+		g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")), value)
+	}
+}
+
+func TestNameRuleMatches(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	g.Expect(routed.NameRuleMatches("api.example.com", "API.example.com.")).To(g.BeTrue())
+	g.Expect(routed.NameRuleMatches("api.example.com", "www.example.com")).To(g.BeFalse())
+	g.Expect(routed.NameRuleMatches("*.example.com", "a.example.com")).To(g.BeTrue())
+	g.Expect(routed.NameRuleMatches("*.example.com", "a.b.example.com.")).To(g.BeTrue())
+	g.Expect(routed.NameRuleMatches("*.example.com", "example.com")).To(g.BeFalse(), "not the name itself")
+	g.Expect(routed.NameRuleMatches("*.example.com", "badexample.com")).To(g.BeFalse())
+}
