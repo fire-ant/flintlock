@@ -493,10 +493,8 @@ func (l *Link) load() error {
 
 	l.rulesWriter = l.objs.Rules
 
-	var one uint8 = 1
-
-	for _, source := range l.spec.sources() {
-		if err := l.objs.Sources.Update(lpmKey(source), one, ebpf.UpdateNoExist); err != nil {
+	for source, value := range l.spec.sources() {
+		if err := l.objs.Sources.Update(lpmKey(source), value, ebpf.UpdateNoExist); err != nil {
 			return errors.Join(fmt.Errorf("adding source %s: %w", source, err), l.objs.Close())
 		}
 	}
@@ -1095,8 +1093,8 @@ func (l *Link) checkMaps() error {
 	}
 
 	sources := make(map[linkbpfLpmKey]uint8)
-	for _, source := range l.spec.sources() {
-		sources[lpmKey(source)] = 1
+	for source, value := range l.spec.sources() {
+		sources[lpmKey(source)] = value
 	}
 
 	if err := checkMap(l.objs.Sources, sources); err != nil {

@@ -88,7 +88,7 @@ programs of the pair.
 
 | Program | Hook | Job |
 | ------- | ---- | --- |
-| `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1 or the gateway of `Spec.Gateway`, fe80::1, MAC 02:00:00:00:00:01), ARP for the rest of the prefix of `Spec.Gateway` but the sources of the guest, and DHCP with `Spec.DHCP`. It drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
+| `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1 or the gateway of `Spec.Gateway`, fe80::1, MAC 02:00:00:00:00:01), ARP for the rest of the prefix of `Spec.Gateway` but what the guest owns, and DHCP with `Spec.DHCP`. It drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
 | `guest_out` | netkit `peer` | The policy for what the guest sends: allowed sources, egress rules, stateful replies, and the tenant mark. It ends every packet with pass or drop, or, with `Spec.Masquerade`, sends what it passes for the outside from the address of the masquerade. |
 | `guest_in` | netkit `primary` | Records the connections that peers open to the guest, writes the MACs of the guest and the gateway, and redirects to the tap. |
 | `uplink_in` | tcx ingress of the uplink, once for each `Masquerade` | Takes replies to the masquerade back to the guest; see [The masquerade](#the-masquerade). |
@@ -105,9 +105,14 @@ prefix of the guest, so the guest needs an on-link route to it, which not
 every network tool configures. With `Spec.Gateway`, such as 10.100.1.1/24,
 the gateway is in the prefix of the guest, and the guest has an ordinary
 address, prefix and default route. The adapter then answers ARP for every
-address of the prefix but the sources of the guest, so a guest sends even
-its traffic for other guests of the prefix to the host, which routes it; a
-probe of the guest for a conflict on its own address goes unanswered.
+address of the prefix but what the guest owns, its addresses and routed
+prefixes, so a guest sends even its traffic for other guests of the prefix
+to the host, which routes it; a probe of the guest for a conflict on its own
+address goes unanswered. A shared address is answered for an ordinary
+request, since another guest of the group may hold it, as a node that does
+not hold the endpoint of its control plane must reach it. A probe or a
+gratuitous ARP for it goes unanswered, so a guest that takes the address
+hears of no other holder.
 
 With `Spec.DHCP`, the adapter also answers DHCP of the guest:
 

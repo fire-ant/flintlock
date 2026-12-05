@@ -27,7 +27,9 @@ func arpRequest(spa, tpa string) []byte {
 
 // TestTapIn_answersARPForTheOnLinkPrefix checks the ARP answers of a link with a gateway in
 // the prefix of the guest: for the gateway and any other address of the prefix, with the MAC
-// of the gateway, and not for the sources of the guest, such as its own address in a probe.
+// of the gateway, and not for what the guest owns, such as its own address in a probe. A
+// shared address of its group is answered for an ordinary request, since another guest may
+// hold it, and not for a probe or a gratuitous ARP of a guest that takes it.
 func TestTapIn_answersARPForTheOnLinkPrefix(t *testing.T) {
 	programs := loadPrograms(t, gatewaySpec())
 
@@ -37,6 +39,7 @@ func TestTapIn_answersARPForTheOnLinkPrefix(t *testing.T) {
 		{"the gateway", "10.1.0.5", "10.1.0.1"},
 		{"another guest of the prefix", "10.1.0.5", "10.1.0.9"},
 		{"the broadcast address of the prefix", "10.1.0.5", "10.1.0.255"},
+		{"a shared address that another guest holds", "10.1.0.5", "10.1.0.100"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gt := g.NewWithT(t)
@@ -58,7 +61,8 @@ func TestTapIn_answersARPForTheOnLinkPrefix(t *testing.T) {
 	runCases(t, programs, chaindrive.TapIn, []frameCase{
 		{"probe for the address of the guest", arpRequest("0.0.0.0", "10.1.0.5"), tcActShot},
 		{"the address of the guest", arpRequest("10.1.0.5", "10.1.0.5"), tcActShot},
-		{"a shared address of the guest", arpRequest("10.1.0.5", "10.1.0.100"), tcActShot},
+		{"a probe for a shared address", arpRequest("0.0.0.0", "10.1.0.100"), tcActShot},
+		{"a gratuitous ARP for a shared address", arpRequest("10.1.0.100", "10.1.0.100"), tcActShot},
 		{"an address outside the prefix", arpRequest("10.1.0.5", "10.2.0.9"), tcActShot},
 		{"the link-local gateway, which this link does not have", arpRequest("10.1.0.5", "169.254.1.1"), tcActShot},
 	})

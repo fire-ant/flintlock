@@ -397,13 +397,21 @@ static __always_inline int tap_drop(enum counter counter)
 	return TC_ACT_SHOT;
 }
 
-// answers_arp reports whether the adapter answers ARP for tpa: the gateway,
-// and the rest of the on-link prefix but the sources of the guest. An answer
-// for an address of the guest, such as to its probe for a conflict, would
-// make the guest believe that another host has it.
-static __always_inline int answers_arp(__be32 tpa)
+// The value of a shared address in the sources map, which another guest of
+// the group may hold.
+#define SOURCE_SHARED 2
+
+// answers_arp reports whether the adapter answers ARP for tpa from spa: the
+// gateway, and the rest of the on-link prefix but what the guest owns. An
+// answer for an address of the guest, such as to its probe for a conflict,
+// would make the guest believe that another host has it. A shared address is
+// answered only for an ordinary request: a guest that does not hold it reaches
+// it through the host, and a guest that takes it, with a probe or a
+// gratuitous ARP, hears no other holder.
+static __always_inline int answers_arp(__be32 tpa, __be32 spa)
 {
 	struct lpm_key key;
+	__u8 *source;
 
 	if (tpa == cfg.gateway_ipv4)
 		return 1;
@@ -412,8 +420,12 @@ static __always_inline int answers_arp(__be32 tpa)
 		return 0;
 
 	lpm_key(&key, FAMILY_IPV4, (__u8 *)&tpa);
+	source = bpf_map_lookup_elem(&sources, &key);
 
-	return bpf_map_lookup_elem(&sources, &key) == NULL;
+	if (!source)
+		return 1;
+
+	return *source == SOURCE_SHARED && spa != 0 && spa != tpa;
 }
 
 // Answer an ARP request of the guest for the gateway, or for another address
@@ -430,7 +442,7 @@ static __always_inline int answer_arp(struct __sk_buff *skb)
 
 	if (arp.htype != bpf_htons(ARPHRD_ETHER_) || arp.ptype != bpf_htons(ETH_P_IP) ||
 	    arp.hlen != ETH_ALEN_ || arp.plen != 4 || arp.oper != bpf_htons(ARPOP_REQUEST_) ||
-	    !answers_arp(arp.tpa) || !equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
+	    !answers_arp(arp.tpa, arp.spa) || !equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
 		return tap_drop(COUNTER_TAP_DROP_L2);
 
 	spa = arp.spa;

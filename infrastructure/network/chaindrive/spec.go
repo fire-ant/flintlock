@@ -233,15 +233,30 @@ func (s *Spec) validateSources() error {
 	return nil
 }
 
-// sources returns the prefixes the guest can send from.
-func (s *Spec) sources() []netip.Prefix {
-	sources := make([]netip.Prefix, 0, len(s.Addresses)+len(s.Shared)+len(s.Routed))
+// The values of the sources map: what the guest owns, and the shared addresses of its group,
+// which another guest may hold.
+const (
+	sourceOwn    uint8 = 1
+	sourceShared uint8 = 2
+)
 
-	for _, addr := range slices.Concat(s.Addresses, s.Shared) {
-		sources = append(sources, hostPrefix(addr))
+// sources returns the prefixes the guest can send from, with their values in the sources map.
+func (s *Spec) sources() map[netip.Prefix]uint8 {
+	sources := make(map[netip.Prefix]uint8, len(s.Addresses)+len(s.Shared)+len(s.Routed))
+
+	for _, addr := range s.Addresses {
+		sources[hostPrefix(addr)] = sourceOwn
 	}
 
-	return append(sources, s.Routed...)
+	for _, addr := range s.Shared {
+		sources[hostPrefix(addr)] = sourceShared
+	}
+
+	for _, prefix := range s.Routed {
+		sources[prefix] = sourceOwn
+	}
+
+	return sources
 }
 
 // routes returns the prefixes the link routes to the guest. Shared addresses
