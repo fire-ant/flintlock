@@ -155,11 +155,11 @@ func (l *Link) pinTo(dir string) error {
 		}
 	}
 
-	return pinLayoutVersion(dir)
+	return pinLayoutVersion(dir, layoutVersion)
 }
 
-// pinLayoutVersion pins the layout version in dir, in a frozen array map of one entry.
-func pinLayoutVersion(dir string) error {
+// pinLayoutVersion pins a layout version in dir, in a frozen array map of one entry.
+func pinLayoutVersion(dir string, version uint64) error {
 	marker, err := ebpf.NewMap(&ebpf.MapSpec{
 		Name: "cd_layout", Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1,
 	})
@@ -168,7 +168,7 @@ func pinLayoutVersion(dir string) error {
 	}
 	defer marker.Close()
 
-	if err := marker.Put(uint32(0), layoutVersion); err != nil {
+	if err := marker.Put(uint32(0), version); err != nil {
 		return fmt.Errorf("writing the layout version: %w", err)
 	}
 

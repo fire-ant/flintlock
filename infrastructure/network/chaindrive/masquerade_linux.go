@@ -60,6 +60,14 @@ func (o *masqueradeObjects) close() error {
 	return errors.Join(o.UplinkIn.Close(), o.MasqConfig.Close(), o.NatOut.Close(), o.NatIn.Close(), o.Counters.Close())
 }
 
+// masqueradeLayoutVersion is the version of the layout of a pinned masquerade: its pins, its
+// maps and the meaning of their values, and its configuration. It is apart from the version
+// of links, so that a change of links does not build the masquerade again, which loses its
+// connections. Bump it with any change of them.
+//
+//nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
+var masqueradeLayoutVersion uint64 = 3
+
 // Masquerade is the masquerade of a network, with its program attached to the uplink.
 type Masquerade struct {
 	mu     sync.Mutex
@@ -84,7 +92,7 @@ func NewMasquerade(spec MasqueradeSpec) (*Masquerade, error) {
 	}
 
 	version, err := readLayoutVersion(spec.PinDir)
-	if err == nil && version == layoutVersion {
+	if err == nil && version == masqueradeLayoutVersion {
 		err = m.adopt()
 		if err == nil {
 			return m, nil
@@ -251,7 +259,7 @@ func (m *Masquerade) pin() error {
 		}
 	}
 
-	return pinLayoutVersion(m.spec.PinDir)
+	return pinLayoutVersion(m.spec.PinDir, masqueradeLayoutVersion)
 }
 
 // adopt takes over the pinned masquerade: its maps and its link on the uplink, with the

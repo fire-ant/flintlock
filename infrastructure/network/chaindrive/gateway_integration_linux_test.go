@@ -144,3 +144,39 @@ func TestLink_dhcpClients(t *testing.T) {
 		})
 	}
 }
+
+// TestLink_sharedAddressHeldByAnotherGuest runs two guests of a group that share an address
+// in their prefix, such as the endpoint of a control plane. The holder has the address and
+// a route of the VRF, as a routing agent would add, and the other guest reaches it through
+// the host: its adapter answers ARP for the shared address, since another guest holds it.
+func TestLink_sharedAddressHeldByAnotherGuest(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10)
+
+	const shared = "10.1.0.100"
+
+	firstSpec, holderSpec := ordinarySpec("nkvm1", "10.1.0.5"), ordinarySpec("nkvm2", "10.1.0.6")
+	firstSpec.Shared = []netip.Addr{netip.MustParseAddr(shared)}
+	holderSpec.Shared = []netip.Addr{netip.MustParseAddr(shared)}
+
+	first := newVM(t, firstSpec)
+	holder := newVM(t, holderSpec)
+	holder.addGuestAddress(shared)
+	echo(holder.listen(shared+":7000"), "")
+
+	primary, err := netlink.LinkByName("nkvm2")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(netlink.RouteAdd(&netlink.Route{
+		Dst: ipnet(shared + "/32"), LinkIndex: primary.Attrs().Index, Table: 10,
+	})).To(g.Succeed())
+
+	conn, err := first.dial("tcp", "", shared+":7000")
+	gt.Expect(err).NotTo(g.HaveOccurred(), "the shared address, which the other guest holds")
+	gt.Expect(roundTrip(conn, 1<<20)).To(g.Succeed())
+}

@@ -538,3 +538,40 @@ func TestLink_masqueradeLeavesTheVRF(t *testing.T) {
 
 	gt.Expect(guest.counters().NATOut).To(g.BeZero())
 }
+
+// TestLink_masqueradeOutlivesALinkLayout takes the masquerade over after the layout of links
+// changed, as an upgrade that changes links does: its layout is its own, so it is adopted
+// with its connections, not built again.
+func TestLink_masqueradeOutlivesALinkLayout(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10)
+	newInternet(t)
+
+	spec := chaindrive.MasqueradeSpec{
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: filepath.Join(pinRoot(t), "_masquerade"),
+	}
+
+	m, err := chaindrive.NewMasquerade(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	guest := newVM(t, masqueradeSpec("nkvm1", "10.1.0.5", m))
+
+	conn, err := guest.dial("tcp", "", internetServer+":7")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(exchange(conn, 1024)).To(g.Succeed())
+	gt.Expect(m.Close()).To(g.Succeed())
+
+	restore := chaindrive.SetLayoutVersion(99)
+	adopted, err := chaindrive.NewMasquerade(spec)
+	restore()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = adopted.Delete() })
+
+	gt.Expect(exchange(conn, 1<<20)).To(g.Succeed(), "the connection through the masquerade that was taken over")
+}
