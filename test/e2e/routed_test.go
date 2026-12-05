@@ -34,22 +34,18 @@ const (
 	routedMarker      = "flintlock-e2e routed"
 )
 
-// TestE2ERoutedNetwork boots a Cloud Hypervisor microvm on a routed interface (ADR 1440):
-// flintlockd builds the netkit link of the interface in a network namespace of the
-// microvm, starts Cloud Hypervisor in it, and gives the guest its address and default route
-// in the network-config of cloud-init. The guest answers a ping from the VRF of the
-// network, which it can only do with that route, and the delete removes the link, its
-// route and the namespace.
+// TestE2ERoutedNetwork boots a microvm on a routed interface (ADR 1440) with each of the
+// providers: flintlockd builds the netkit link of the interface in a network namespace of
+// the microvm, starts the VMM in it, and gives the guest its address and default route in
+// the network-config of cloud-init. The guest answers a ping from the VRF of the network,
+// which it can only do with that route, and the delete removes the link, its route and the
+// namespace. A Firecracker guest reads its cloud-init data from MMDS through the routed
+// interface.
 func TestE2ERoutedNetwork(t *testing.T) {
 	RegisterTestingT(t)
 
 	if environmentLeftRunning {
 		t.Skip("a previous test left its environment running, use -run to run this test on its own")
-	}
-
-	provider := u.CloudHypervisor()
-	if !selected(provider) {
-		t.Skipf("the %s provider is not one of the providers of -providers", provider.Name)
 	}
 
 	environmentLeftRunning = params.SkipTeardown || params.SkipDelete
@@ -69,17 +65,20 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	log.Println("TEST STEP: performing setup, starting flintlockd server with a routed network")
 	flintlockClient := r.Setup()
 
-	runRoutedNetwork(t, flintlockClient, provider)
+	for _, provider := range params.Providers {
+		t.Run(provider.Name, func(t *testing.T) {
+			RegisterTestingT(t)
+			runRoutedNetwork(t, flintlockClient, provider)
+		})
+	}
 }
 
 func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider u.Provider) {
 	t.Helper()
 
-	const (
-		mvmID     = "mvm-routed0"
-		mvmNS     = "ns-routed"
-		statePath = "/var/lib/flintlock/vm/%s/%s/%s"
-	)
+	const statePath = "/var/lib/flintlock/vm/%s/%s/%s"
+
+	mvmID, mvmNS := "mvm-routed-"+provider.Name, "ns-routed"
 
 	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, routedStateCommand())
 	Expect(err).NotTo(HaveOccurred())
@@ -129,7 +128,7 @@ func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, prov
 	Expect(output(t, "ip", "route", "show", "vrf", routedVRF)).
 		To(ContainSubstring(fmt.Sprintf("%s dev %s proto %d", guestIP, primary, chaindrive.RouteProtocol)))
 
-	log.Println("TEST STEP: verifying that Cloud Hypervisor runs in the network namespace of the microvm")
+	log.Printf("TEST STEP: verifying that %s runs in the network namespace of the microvm", provider.Name)
 	Expect(netnsOf(t, filepath.Join("/proc", fmt.Sprint(vmmPid), "ns/net"))).To(Equal(netnsOf(t, namespace)))
 	Expect(netnsOf(t, filepath.Join("/proc", fmt.Sprint(vmmPid), "ns/net"))).NotTo(Equal(netnsOf(t, "/proc/self/ns/net")))
 
@@ -143,6 +142,14 @@ func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, prov
 	Expect(line).To(ContainSubstring("via_169.254.1.1"))
 	Expect(line).To(ContainSubstring("onlink"))
 	Expect(line).To(ContainSubstring("mtu_" + routedRouteMTU))
+
+	if provider.ReadsMetadataService {
+		log.Println("TEST STEP: verifying that each try to read the vendor-data from MMDS succeeded")
+		tries, ok, err := u.VendorDataTries(stateDir, provider)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeNumerically(">=", 1), "the guest has not read its vendor-data")
+		Expect(tries).To(Equal(ok), "the guest tried to read its vendor-data %d times, %d succeeded", tries, ok)
+	}
 
 	log.Printf("TEST STEP: pinging the guest at %s from VRF %s", guestIP, routedVRF)
 	Eventually(func() error {
