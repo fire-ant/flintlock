@@ -271,3 +271,12 @@ func (l *Link) ProgramIDs() ([]ebpf.ProgramID, error) {
 
 	return ids, nil
 }
+
+// SetAfterStage stops a replacement of the programs of a link after the new ones are
+// attached and pinned beside the old ones, with err, as a crash would. It returns a function
+// that sets it back.
+func SetAfterStage(err error) func() {
+	afterStage = func() error { return err }
+
+	return func() { afterStage = nil }
+}

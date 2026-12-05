@@ -180,7 +180,7 @@ func Create(spec Spec) (*Link, error) {
 
 	undo = append(undo, l.objs.Close)
 
-	if err := l.attach(netns); err != nil {
+	if err := l.attach(netns, nil); err != nil {
 		return nil, err
 	}
 
@@ -465,13 +465,15 @@ func (l *Link) load() error {
 }
 
 // attach attaches the adapter to the tap and the policy programs to the
-// netkit pair, each as the only program of its hook.
-func (l *Link) attach(netns *os.File) error {
+// netkit pair. A nil anchor makes each the only program of its hook; a
+// replacement attaches at the head, in front of the programs it replaces.
+func (l *Link) attach(netns *os.File, anchor link.Anchor) error {
 	err := inNetns(netns, func() error {
 		tap, err := link.AttachTCX(link.TCXOptions{
 			Interface: l.tapIndex,
 			Program:   l.objs.TapIn,
 			Attach:    ebpf.AttachTCXIngress,
+			Anchor:    anchor,
 		})
 		if err != nil {
 			return fmt.Errorf("attaching the adapter to %s: %w", l.spec.TapName, err)
@@ -496,6 +498,7 @@ func (l *Link) attach(netns *os.File) error {
 			Interface: l.primaryIndex,
 			Program:   program.prog,
 			Attach:    program.attach,
+			Anchor:    anchor,
 		})
 		if err != nil {
 			return errors.Join(fmt.Errorf("attaching to %s: %w", l.spec.HostName, err), l.detach())
@@ -781,6 +784,26 @@ func (l *Link) check() error {
 		return err
 	}
 
+	return l.inOwnNamespace(l.checkNamespace)
+}
+
+// checkDevices checks what a replacement of the programs keeps: the pair, its routes, and
+// the devices in the namespace of the microVM.
+func (l *Link) checkDevices() error {
+	if err := l.checkPrimary(); err != nil {
+		return err
+	}
+
+	if err := l.checkRoutes(); err != nil {
+		return err
+	}
+
+	return l.inOwnNamespace(l.checkNamespaceDevices)
+}
+
+// inOwnNamespace runs fn in the namespace of the microVM, if it is still the one the link
+// was built in.
+func (l *Link) inOwnNamespace(fn func() error) error {
 	netns, err := os.Open(l.spec.Namespace)
 	if err != nil {
 		return fmt.Errorf("%w: opening network namespace: %w", errCheck, err)
@@ -791,7 +814,7 @@ func (l *Link) check() error {
 		return fmt.Errorf("%w: %s is not the namespace of the microVM any more", errCheck, l.spec.Namespace)
 	}
 
-	return inNetns(netns, l.checkNamespace)
+	return inNetns(netns, fn)
 }
 
 func (l *Link) checkPrimary() error {
@@ -935,6 +958,16 @@ func (l *Link) checkPrograms() error {
 }
 
 func (l *Link) checkNamespace() error {
+	if err := l.checkNamespaceDevices(); err != nil {
+		return err
+	}
+
+	return checkOnlyProgram(l.tapIndex, ebpf.AttachTCXIngress, l.objs.TapIn)
+}
+
+// checkNamespaceDevices checks the peer and the tap in the namespace of the microVM: up and
+// without addresses.
+func (l *Link) checkNamespaceDevices() error {
 	for _, name := range []string{l.spec.PeerName, l.spec.TapName} {
 		device, err := netlink.LinkByName(name)
 		if err != nil {
@@ -955,7 +988,7 @@ func (l *Link) checkNamespace() error {
 		}
 	}
 
-	return checkOnlyProgram(l.tapIndex, ebpf.AttachTCXIngress, l.objs.TapIn)
+	return nil
 }
 
 func checkOnlyProgram(ifindex int, attach ebpf.AttachType, prog *ebpf.Program) error {

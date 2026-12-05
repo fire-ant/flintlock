@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -44,6 +46,22 @@ var (
 	errLayout   = errors.New("chaindrive: the pinned link has another layout")
 	errPartial  = errors.New("chaindrive: the link is not completely pinned")
 )
+
+// pinNext is the directory in the pin directory of a link that a replacement of its
+// programs pins the new ones in, before they take the place of the old ones.
+const pinNext = "next"
+
+// afterStage runs in a replacement after the new programs are attached and pinned in
+// pinNext, before they take the place of the old ones. It is nil but in tests, which stop a
+// replacement there as a crash would.
+//
+//nolint:gochecknoglobals // a seam for tests
+var afterStage func() error
+
+// pinNames are the names of all the pins of a link.
+func pinNames() []string {
+	return []string{pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinLayout}
+}
 
 // pinnedMaps are the maps of a link with the names of their pins.
 func (l *Link) pinnedMaps() map[string]**ebpf.Map {
@@ -86,7 +104,18 @@ func checkPinDir(dir string) error {
 // pin pins the links and maps of the link in its pin directory, so that the programs stay
 // attached and keep their state when the process exits. Nothing stays pinned if it fails.
 func (l *Link) pin() error {
-	dir := l.spec.PinDir
+	if err := l.pinTo(l.spec.PinDir); err != nil {
+		return errors.Join(err, l.unpin())
+	}
+
+	return nil
+}
+
+// pinTo pins the links and maps of the link in dir, and the layout version last.
+func (l *Link) pinTo(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("making pin directory %s: %w", dir, err)
+	}
 
 	pins := map[string]interface{ Pin(string) error }{}
 	for i, name := range []string{pinTapIn, pinGuestOut, pinGuestIn} {
@@ -99,15 +128,11 @@ func (l *Link) pin() error {
 
 	for name, object := range pins {
 		if err := object.Pin(filepath.Join(dir, name)); err != nil {
-			return errors.Join(fmt.Errorf("pinning %s in %s: %w", name, dir, err), l.unpin())
+			return fmt.Errorf("pinning %s in %s: %w", name, dir, err)
 		}
 	}
 
-	if err := pinLayoutVersion(dir); err != nil {
-		return errors.Join(err, l.unpin())
-	}
-
-	return nil
+	return pinLayoutVersion(dir)
 }
 
 // pinLayoutVersion pins the layout version in dir, in a frozen array map of one entry.
@@ -171,9 +196,20 @@ func (l *Link) unpin() error {
 }
 
 // Adopt takes over the link that Create built and pinned in spec.PinDir, such as one that
-// an earlier process built: its devices, routes, attached programs and maps, as they are.
-// It checks the link as Check does, against spec, and fails without changing anything if the
-// link is not as spec describes. A link that is adopted is held as one that Create returns.
+// an earlier process built (ADR 1439):
+//
+//   - A link that is completely pinned at the layout of this version is taken over as it is,
+//     with the programs of this version in the place of those that differ.
+//   - A link that is not completely pinned, or pinned at another layout, gets a new instance
+//     of the programs and maps, make before break: the new programs are attached in front
+//     of the old ones and pinned beside them, and then take the place of their pins, which
+//     releases the old ones. The state of the old maps, such as the flows of the guest, is
+//     lost.
+//   - A link whose devices, routes, frozen configuration or maps are not what spec describes
+//     is refused, and left as it is.
+//
+// A replacement that stopped before it ended, such as when the process crashed, is ended or
+// dropped first. A link that is adopted is held as one that Create returns.
 func Adopt(spec Spec) (*Link, error) {
 	spec.setDefaults()
 	if err := spec.validate(); err != nil {
@@ -209,20 +245,22 @@ func Adopt(spec Spec) (*Link, error) {
 		return nil, err
 	}
 
-	version, err := readLayoutVersion(spec.PinDir)
-	if err != nil {
+	if err := endReplacement(spec.PinDir); err != nil {
 		return nil, err
 	}
 
-	if version != layoutVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d", errLayout, version, layoutVersion)
+	err = l.takeOver()
+	if errors.Is(err, errPartial) || errors.Is(err, errLayout) {
+		l.release()
+
+		err = l.replace(netns)
 	}
 
-	if err := l.loadPinned(); err != nil {
-		return nil, errors.Join(err, l.close())
+	if err == nil {
+		err = l.detachStale(netns)
 	}
 
-	if err := l.upgrade(); err != nil {
+	if err != nil {
 		return nil, errors.Join(err, l.close())
 	}
 
@@ -231,6 +269,226 @@ func Adopt(spec Spec) (*Link, error) {
 	}
 
 	return l, nil
+}
+
+// takeOver loads the pinned link, if it is completely pinned at the layout of this version,
+// and puts the programs of this version in place.
+func (l *Link) takeOver() error {
+	version, err := readLayoutVersion(l.spec.PinDir)
+	if err != nil {
+		return err
+	}
+
+	if version != layoutVersion {
+		return fmt.Errorf("%w: version %d, want %d", errLayout, version, layoutVersion)
+	}
+
+	if err := l.loadPinned(); err != nil {
+		return err
+	}
+
+	return l.upgrade()
+}
+
+// release closes what the process holds of a link that it loaded in part, and leaves the
+// link in the kernel as it is.
+func (l *Link) release() {
+	_ = l.detach()
+	_ = l.objs.Close()
+	l.objs = linkbpfObjects{}
+	l.rulesWriter = nil
+}
+
+// replace builds a new instance of the programs and maps for the devices of the link, make
+// before break. The devices and routes must be as the spec describes: a replacement does
+// not change them.
+func (l *Link) replace(netns *os.File) error {
+	if err := l.checkDevices(); err != nil {
+		return fmt.Errorf("%w: %w", errAdopt, err)
+	}
+
+	if err := l.load(); err != nil {
+		return err
+	}
+
+	if err := l.attach(netns, link.Head()); err != nil {
+		return err
+	}
+
+	next := filepath.Join(l.spec.PinDir, pinNext)
+	if err := os.RemoveAll(next); err != nil {
+		return fmt.Errorf("removing %s: %w", next, err)
+	}
+
+	if err := l.pinTo(next); err != nil {
+		return errors.Join(err, os.RemoveAll(next))
+	}
+
+	if afterStage != nil {
+		if err := afterStage(); err != nil {
+			return err
+		}
+	}
+
+	return promote(l.spec.PinDir)
+}
+
+// staleWait is how long detachStale waits for the kernel to free released links.
+const staleWait = 2 * time.Second
+
+// detachStale detaches the links of programs of this package on the hooks of the link that
+// are not the links it holds, such as those of an instance that a replacement released. A
+// link that another process holds is detached. A link whose last pin is gone is freed by the
+// kernel after a grace period, and its program stays attached until then, so detachStale
+// waits for it. The new programs, in front, decide meanwhile. Programs of other names are
+// left for Check to report.
+func (l *Link) detachStale(netns *os.File) error {
+	held := map[link.ID]bool{}
+
+	for _, attached := range l.links {
+		info, err := attached.Info()
+		if err != nil {
+			return fmt.Errorf("reading a link: %w", err)
+		}
+
+		held[info.ID] = true
+	}
+
+	// detach detaches the stale links on a hook that it can open, and reports whether one
+	// is left that the kernel has yet to free.
+	detach := func(ifindex int, attach ebpf.AttachType, name string) (bool, error) {
+		result, err := link.QueryPrograms(link.QueryOptions{Target: ifindex, Attach: attach})
+		if err != nil {
+			return false, fmt.Errorf("listing the programs on hook %s of %d: %w", attach, ifindex, err)
+		}
+
+		pending := false
+
+		for _, attached := range result.Programs {
+			id, ok := attached.LinkID()
+			if !ok || held[id] || !programNamed(attached.ID, name) {
+				continue
+			}
+
+			stale, err := link.NewFromID(id)
+			if err != nil {
+				pending = true // released, not freed yet
+
+				continue
+			}
+
+			err = stale.Detach()
+			_ = stale.Close()
+
+			if err != nil {
+				return false, fmt.Errorf("detaching the released link %d of %s: %w", id, name, err)
+			}
+		}
+
+		return pending, nil
+	}
+
+	deadline := time.Now().Add(staleWait)
+
+	for {
+		var tapPending bool
+
+		err := inNetns(netns, func() error {
+			var err error
+			tapPending, err = detach(l.tapIndex, ebpf.AttachTCXIngress, "tap_in")
+
+			return err
+		})
+		if err != nil {
+			return err
+		}
+
+		outPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPeer, "guest_out")
+		if err != nil {
+			return err
+		}
+
+		inPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPrimary, "guest_in")
+		if err != nil {
+			return err
+		}
+
+		if !tapPending && !outPending && !inPending {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: released programs are still attached after %s", errCheck, staleWait)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// programNamed reports whether the program with id has name.
+func programNamed(id ebpf.ProgramID, name string) bool {
+	prog, err := ebpf.NewProgramFromID(id)
+	if err != nil {
+		return false
+	}
+	defer prog.Close()
+
+	info, err := prog.Info()
+
+	return err == nil && info.Name == name
+}
+
+// endReplacement ends a replacement that stopped in dir: it promotes a new instance that is
+// completely pinned in pinNext, and drops one that is not, which releases its programs.
+func endReplacement(dir string) error {
+	next := filepath.Join(dir, pinNext)
+	if _, err := os.Stat(next); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if _, err := readLayoutVersion(next); errors.Is(err, errPartial) {
+		if err := os.RemoveAll(next); err != nil {
+			return fmt.Errorf("removing the incomplete replacement %s: %w", next, err)
+		}
+
+		return nil
+	}
+
+	return promote(dir)
+}
+
+// promote moves the pins of the new instance in pinNext in place of those of the old one,
+// each with a rename, which releases the old object, and the layout version last. Pins of
+// the old instance that the new one does not have are removed. It can run again after it
+// stopped part way.
+func promote(dir string) error {
+	next := filepath.Join(dir, pinNext)
+
+	for _, name := range pinNames() {
+		err := os.Rename(filepath.Join(next, name), filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("moving %s in place in %s: %w", name, dir, err)
+		}
+	}
+
+	if err := os.Remove(next); err != nil {
+		return fmt.Errorf("removing %s: %w", next, err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("reading pin directory %s: %w", dir, err)
+	}
+
+	for _, entry := range entries {
+		if !slices.Contains(pinNames(), entry.Name()) {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				return fmt.Errorf("removing %s from %s: %w", entry.Name(), dir, err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // upgrade loads the programs of this version for an adopted link, with its pinned maps, and
@@ -380,7 +638,7 @@ func (l *Link) loadPinned() error {
 	for name, m := range l.pinnedMaps() {
 		pinned, err := ebpf.LoadPinnedMap(filepath.Join(l.spec.PinDir, name), nil)
 		if err != nil {
-			return fmt.Errorf("%w: loading %s: %w", errAdopt, name, err)
+			return fmt.Errorf("%w: loading %s: %w", errPartial, name, err)
 		}
 
 		*m = pinned
@@ -401,7 +659,7 @@ func (l *Link) loadPinned() error {
 	} {
 		attached, err := link.LoadPinnedLink(filepath.Join(l.spec.PinDir, pinned.name), nil)
 		if err != nil {
-			return fmt.Errorf("%w: loading %s: %w", errAdopt, pinned.name, err)
+			return fmt.Errorf("%w: loading %s: %w", errPartial, pinned.name, err)
 		}
 
 		l.links = append(l.links, attached)
@@ -412,7 +670,7 @@ func (l *Link) loadPinned() error {
 		}
 
 		if ifindex != pinned.ifindex || attach != pinned.attach {
-			return fmt.Errorf("%w: %s is on hook %s of %d, want %s of %d", errAdopt, pinned.name,
+			return fmt.Errorf("%w: %s is on hook %s of %d, want %s of %d", errPartial, pinned.name,
 				attach, ifindex, pinned.attach, pinned.ifindex)
 		}
 

@@ -1,12 +1,16 @@
 package chaindrive_test
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	g "github.com/onsi/gomega"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
@@ -140,10 +144,11 @@ func TestLink_pinDirs(t *testing.T) {
 	gt.Expect(guest.link.Check()).To(g.Succeed())
 }
 
-// TestLink_adoptChecksTheLayout adopts a link pinned at another layout version, and one
-// whose layout version is not pinned, as when the process stopped while it pinned the link:
-// Adopt takes over neither, and leaves both as they are.
-func TestLink_adoptChecksTheLayout(t *testing.T) {
+// TestLink_adoptReplacesAnotherLayout adopts a link pinned at another layout version, and
+// one whose layout version is not pinned, as when the process stopped while it pinned the
+// link: Adopt gives each a new instance of the programs and maps, and the guest keeps its
+// traffic.
+func TestLink_adoptReplacesAnotherLayout(t *testing.T) {
 	if !inOwnNetns(t) {
 		return
 	}
@@ -161,21 +166,118 @@ func TestLink_adoptChecksTheLayout(t *testing.T) {
 	guest := newVM(t, spec)
 	restore()
 
+	before, err := guest.link.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(guest.link.Close()).To(g.Succeed())
 	spec.Namespace = guest.spec.Namespace
 
-	_, err := chaindrive.Adopt(spec)
-	gt.Expect(err).To(g.MatchError(g.ContainSubstring("another layout")))
-	gt.Expect(err).To(g.MatchError(g.ContainSubstring("version 99")))
+	replaced, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
 
-	gt.Expect(os.Remove(filepath.Join(spec.PinDir, "layout"))).To(g.Succeed())
+	after, err := replaced.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
 
-	_, err = chaindrive.Adopt(spec)
-	gt.Expect(err).To(g.MatchError(g.ContainSubstring("not completely pinned")))
+	for i := range after {
+		gt.Expect(after[i]).NotTo(g.Equal(before[i]), "program %d of the new instance", i)
+	}
+
+	gt.Expect(replaced.Check()).To(g.Succeed(), "one program on each hook, the maps of the spec")
+	gt.Expect(filepath.Join(spec.PinDir, "next")).NotTo(g.BeAnExistingFile())
 
 	conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
-	gt.Expect(err).NotTo(g.HaveOccurred(), "a connection after the refused adoptions")
+	gt.Expect(err).NotTo(g.HaveOccurred(), "a connection after the replacement")
 	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed())
+
+	// The replacement pinned the layout of this version: the next adoption takes it over.
+	gt.Expect(replaced.Close()).To(g.Succeed())
+	gt.Expect(os.Remove(filepath.Join(spec.PinDir, "layout"))).To(g.Succeed())
+
+	again, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred(), "a link whose layout version is not pinned")
+	gt.Expect(again.Check()).To(g.Succeed())
+	gt.Expect(again.Delete()).To(g.Succeed())
+	expectNothingLeft(t, guest.netns, guest.spec)
+}
+
+// programsOn counts the programs on a hook of a device.
+func programsOn(t *testing.T, ifindex int, attach ebpf.AttachType) int {
+	t.Helper()
+
+	result, err := link.QueryPrograms(link.QueryOptions{Target: ifindex, Attach: attach})
+	g.NewWithT(t).Expect(err).NotTo(g.HaveOccurred())
+
+	return len(result.Programs)
+}
+
+// TestLink_replacementIsMakeBeforeBreak stops a replacement after the new programs are
+// attached and pinned beside the old ones, as a crash would, and checks that the new ones
+// decide: the old instance passes the guest and the new one, built for a policy of no
+// egress, drops it. The next adoption ends the replacement, and leaves one instance.
+func TestLink_replacementIsMakeBeforeBreak(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10, serviceIPv4)
+	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+	guest := newVM(t, spec)
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+	gt.Expect(err).NotTo(g.HaveOccurred(), "the old instance passes the guest")
+	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed())
+
+	// A link whose layout version is not pinned gets a new instance.
+	gt.Expect(os.Remove(filepath.Join(spec.PinDir, "layout"))).To(g.Succeed())
+
+	closed := spec
+	closed.Namespace = guest.spec.Namespace
+	closed.Egress = &chaindrive.EgressPolicy{Mode: chaindrive.EgressNone}
+
+	restore := chaindrive.SetAfterStage(errors.New("stopped"))
+	_, err = chaindrive.Adopt(closed)
+	restore()
+	gt.Expect(err).To(g.MatchError("stopped"))
+
+	primary, err := netlink.LinkByName("nkvm1")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(programsOn(t, primary.Attrs().Index, ebpf.AttachNetkitPeer)).To(g.Equal(2), "the old and the new program")
+	gt.Expect(filepath.Join(spec.PinDir, "next", "layout")).To(g.BeAnExistingFile(), "the new instance is completely pinned")
+
+	conn, err = guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+	if err == nil {
+		gt.Expect(roundTrip(conn, 1024)).NotTo(g.Succeed(), "the new instance, in front, decides")
+	}
+
+	staged, err := link.LoadPinnedLink(filepath.Join(spec.PinDir, "next", "link_guest_out"), nil)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	stagedInfo, err := staged.Info()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(staged.Close()).To(g.Succeed())
+
+	adopted, err := chaindrive.Adopt(closed)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(adopted.Check()).To(g.Succeed(), "one program on each hook, the rules of the new policy")
+
+	ids, err := adopted.ProgramIDs()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(ids[1]).To(g.Equal(stagedInfo.Program), "the adoption ended the replacement with the staged instance")
+	gt.Expect(filepath.Join(spec.PinDir, "next")).NotTo(g.BeAnExistingFile())
+
+	conn, err = guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+	if err == nil {
+		gt.Expect(roundTrip(conn, 1024)).NotTo(g.Succeed(), "the new instance after the replacement")
+	}
+
+	gt.Expect(adopted.Delete()).To(g.Succeed())
+	expectNothingLeft(t, guest.netns, guest.spec)
 }
 
 // TestLink_adoptKeepsTheSamePrograms adopts a link that this version pinned: its programs
