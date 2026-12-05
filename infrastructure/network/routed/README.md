@@ -18,7 +18,9 @@ What is in the spike:
 | Routed networks on the host, from flags | yes |
 | A field in the API that names the network | no: `bridge_name: network:<name>` stands in for it |
 | Cloud Hypervisor and Firecracker | yes, both in the e2e on Linux 7.2 |
-| Addresses | static, IPv4 tested; IPv6 generated but not tested in a guest |
+| Addresses | from the API; IPv4 tested, IPv6 generated but not tested in a guest |
+| A guest network that every distribution configures | yes, with a gateway in the prefix of the guests: checked with six distributions in [`hack/demo/routed-renderers`](../../../hack/demo/routed-renderers/README.md) |
+| DHCP for the guest | yes, IPv4, answered by the link; Cloud Hypervisor and Firecracker guests in the e2e |
 | Interfaces of a microVM on a routed network | one, the routed one |
 | Pinning in bpffs and adoption after a restart | yes |
 | Replacing the programs on an upgrade, make-before-break | yes, in chaindrive's `Adopt`; not run across two real builds of flintlockd |
@@ -31,15 +33,16 @@ flintlockd gets its routed networks from flags:
 
 ```sh
 flintlockd run \
-  --routed-network infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000 \
-  --routed-network tenant-a=vrf-a,mark=0x20000 \
+  --routed-network infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000,gateway=10.100.1.1/24 \
+  --routed-network tenant-a=vrf-a,mark=0x20000,gateway=10.200.0.1/16 \
   --routed-pin-root /sys/fs/bpf/flintlock
 ```
 
 | Option | Meaning |
 | ------ | ------- |
 | `NAME=VRF` | the name that interfaces give, and the VRF device of the network on the host, which must exist |
-| `mtu=` | the MTU of the default route of the guests, such as the MTU of the overlay between hosts; none means the MTU of the link |
+| `mtu=` | the MTU of the guests, such as the MTU of the overlay between hosts; none means the MTU of the link |
+| `gateway=ADDRESS/PREFIX` | the IPv4 gateway of the guests, in the prefix of their addresses; see [The network of the guest](#the-network-of-the-guest). Without it, guests reach a link-local gateway, which not every distribution configures |
 | `mark=VALUE[/MASK]` | the tenant mark of the network (ADR 1437); the mask defaults to `0xff0000` |
 | `--routed-pin-root` | the directory in a bpffs that the links are pinned in, one directory for each microVM, named by its UID |
 
@@ -60,9 +63,9 @@ A microVM asks for a routed network with a tap interface whose bridge name is
 }
 ```
 
-The prefix length of the address does not apply: the link routes the single
-address to the guest. The gateway of the address does not apply either: the
-guest routes through the gateway of the link.
+On a network with a gateway, the prefix of the address must be the one of the
+network, and a gateway in the address, if it has one, must be the gateway of
+the network. The link routes the single address to the guest either way.
 
 ## Creating a microVM
 
@@ -90,9 +93,11 @@ The create plan refuses a microVM before anything is attached when:
 - it has more than one interface: the namespace of the microVM holds the link
   of one interface, and the taps of other interfaces are in the namespace of
   the host;
-- `add_network_config` is off: the network-config of the caller cannot know
-  the link;
 - the provider does not report the routed network capability.
+
+With `add_network_config` off, the guest must configure itself with DHCP,
+which the link answers: the routed service refuses it, before it attaches
+anything, on a network without a gateway.
 
 The routed service names the primary from a hash of the UID of the microVM,
 `flnk` and 11 hex digits, so that an attach finds what an earlier attach of
@@ -108,10 +113,11 @@ cloud-init matches the interface by it.
 
 ### The network of the guest
 
-flintlockd writes the network-config of cloud-init; it is the only writer, so
-nothing clashes. For a routed interface it gives the guest its address as
-`/32` or `/128`, and an on-link default route through the gateway of the
-link, `169.254.1.1` or `fe80::1`, with the MTU of the network:
+On a network with a gateway, the guest gets an ordinary configuration, which
+the network tool of every distribution handles: its address with the prefix
+of the network, a default route through the gateway, and the MTU of the
+network on its interface. flintlockd writes it in the network-config of
+cloud-init:
 
 ```yaml
 version: 2
@@ -119,34 +125,57 @@ ethernets:
   eth0:
     match:
       macaddress: "02:00:00:00:00:09"
-    addresses: ["10.100.1.2/32"]
+    addresses: ["10.100.1.2/24"]
+    mtu: 1450
     dhcp4: false
     dhcp6: false
     routes:
     - to: 0.0.0.0/0
-      via: 169.254.1.1
-      on-link: true
-      mtu: 1450
+      via: 10.100.1.1
 ```
 
-Cloud Hypervisor puts it on its cloud-init disk, and Firecracker on the kernel
-command line, as for other interfaces.
+The link makes it work without a shared network: the adapter on the tap
+answers ARP for the gateway and for every other address of the prefix with
+the MAC of the gateway, so the guest sends all its traffic to the host, which
+routes it, also to other guests of the prefix. It never answers for an
+address of the guest itself, so a probe of the guest for a conflict goes
+unanswered. The gateway address answers ARP, not pings.
 
-The guest must render it with netplan. cloud-init 26.2 with netplan writes the
-route with `GatewayOnLink` and `MTUBytes`. Its other renderers drop parts of
-the route:
+The link also answers DHCP of the guest, with its address, the prefix and
+gateway, the DNS servers of the address and the MTU. A guest without the
+network-config of flintlockd, or without cloud-init, can configure itself
+with the DHCP client of its distribution; the e2e does that with a
+network-config of the caller that asks for DHCP on the interface by its MAC.
+The fallback of cloud-init is no help on every kernel: it takes the first
+interface with a carrier, which can be a `dummy0` that the kernel makes.
 
-| Renderer of cloud-init | Result |
-| ---------------------- | ------ |
-| netplan | the route, on-link, with its MTU |
-| networkd | no on-link flag and no MTU: an IPv4 guest gets no default route |
-| NetworkManager | no on-link flag |
-| sysconfig | no MTU |
-| eni | not checked |
+The gateway and MTU of a guest are recorded in the status of its interface
+when it is attached first, and stay for its life: a later change of the
+network applies to new microVMs, and the link of a running guest is adopted
+as the guest knows it.
 
-A route to the gateway with scope link would mend networkd and
-NetworkManager, but the eni and sysconfig renderers fail on a route without a
-gateway. The Ubuntu images of flintlock use netplan.
+[`hack/demo/routed-renderers`](../../../hack/demo/routed-renderers/README.md)
+renders this network-config with the cloud-init of six distributions,
+applies it with their tools, and reads the result from the kernel:
+
+| Distribution | Tool | With a gateway | Link-local |
+| ------------ | ---- | -------------- | ---------- |
+| Ubuntu 24.04 | netplan, systemd-networkd | pass | pass |
+| Debian 13 | systemd-networkd | pass | no default route |
+| Debian 13 | ifupdown | pass | no default route |
+| Fedora 42 | NetworkManager | pass | pass |
+| Rocky Linux 9 | NetworkManager, from sysconfig files | pass | no MTU on the route |
+| Alpine 3.22 | ifupdown-ng | pass | no default route |
+
+On a network without a gateway, an IPv4 guest gets a single address and an
+on-link default route through the link-local gateway, 169.254.1.1, with the
+MTU on the route, which only some tools configure, as the table shows. An
+IPv6 guest gets a single address and a default route through fe80::1, which
+is on its link as any link-local address is, with the MTU on its interface;
+IPv6 has no DHCP from the link.
+
+Cloud Hypervisor puts the network-config on its cloud-init disk, and
+Firecracker on the kernel command line, as for other interfaces.
 
 ### The metadata service of Firecracker
 
@@ -245,7 +274,9 @@ Pinning is split between the two packages:
 - **A link that is gone under a running microVM**, such as one an operator
   deleted, is built again in a new namespace, but the VMM stays on the tap of
   the old one until the microVM is created again.
-- **The guest must use netplan**, see above.
+- **IPv6 is static only**: a single address and fe80::1 from the
+  network-config of flintlockd, without DHCP or router advertisements.
+- **The gateway answers ARP, not pings**, and DHCP gives one IPv4 address.
 
 ## Tests
 
@@ -254,7 +285,10 @@ Pinning is split between the two packages:
 | `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; in a network and mount namespace of their own, with a bpffs of their own |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
 | `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
-| `core/steps/network/routed_test.go` | the attach and detach steps, the MAC kept for a link built again |
+| `guest_linux_test.go` | the gateway, MTU and DNS servers of a guest, kept for its life, and the refusals of an address or gateway of the API that disagree with the network, and of a guest that needs DHCP on a network without a gateway |
+| `core/steps/network/routed_test.go` | the attach and detach steps, the MAC, gateway and MTU kept for a link built again |
+| `chaindrive/gateway_*_test.go` | the ARP and DHCP answers of the adapter, frame by frame; two guests of one prefix on one host; udhcpc and dhcpcd in guests without addresses |
+| `hack/demo/routed-renderers` | the network-config of a guest, rendered and applied with the tools of six distributions |
 | `core/plans/microvm_routed_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
 | `infrastructure/microvm/*/routed_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
-| `test/e2e/routed_test.go` | a Cloud Hypervisor and a Firecracker microVM boot on a routed network, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |
+| `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |

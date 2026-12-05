@@ -13,6 +13,8 @@ What the spike covers and what it does not:
 | eBPF policy on netkit, one program per direction | 1433, 1439 | yes |
 | netkit pair with drop as the default policy | 1434 | yes, in L3 mode |
 | Routed segment: adapter on the tap, host routes, VIPs as routes, tenant mark | 1437 | yes |
+| A gateway in the prefix of the guest, with ARP answered for the prefix (`Spec.Gateway`) | 1437 | yes |
+| DHCP for the guest, answered by the adapter (`Spec.DHCP`) | none yet | yes, IPv4 |
 | Static, shared and routed sources | 1436, 1438 | yes |
 | Egress modes and stateful replies | 1433 | yes |
 | Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
@@ -86,13 +88,41 @@ programs of the pair.
 
 | Program | Hook | Job |
 | ------- | ---- | --- |
-| `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1, fe80::1, MAC 02:00:00:00:00:01), drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
+| `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1 or the gateway of `Spec.Gateway`, fe80::1, MAC 02:00:00:00:00:01), ARP for the rest of the prefix of `Spec.Gateway` but the sources of the guest, and DHCP with `Spec.DHCP`. It drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
 | `guest_out` | netkit `peer` | The policy for what the guest sends: allowed sources, egress rules, stateful replies, and the tenant mark. It ends every packet with pass or drop. |
 | `guest_in` | netkit `primary` | Records the connections that peers open to the guest, writes the MACs of the guest and the gateway, and redirects to the tap. |
 
 The default policy of a netkit pair applies only while no program is
 attached. A chain whose last program returns "next" lets a packet pass, so
 the policy is one program for each direction, not a chain (ADR 1439).
+
+### The gateway of the guest
+
+A guest reaches the host through one gateway, whose MAC the adapter answers
+with. Without `Spec.Gateway` it is link-local, 169.254.1.1, outside the
+prefix of the guest, so the guest needs an on-link route to it, which not
+every network tool configures. With `Spec.Gateway`, such as 10.100.1.1/24,
+the gateway is in the prefix of the guest, and the guest has an ordinary
+address, prefix and default route. The adapter then answers ARP for every
+address of the prefix but the sources of the guest, so a guest sends even
+its traffic for other guests of the prefix to the host, which routes it; a
+probe of the guest for a conflict on its own address goes unanswered.
+
+With `Spec.DHCP`, the adapter also answers DHCP of the guest:
+
+| Request | Answer |
+| ------- | ------ |
+| discover | offer of the address of the guest |
+| request of the address of the guest, broadcast or a renewal by unicast to the gateway | ack |
+| request of another address | nak |
+| release, decline, inform | dropped |
+
+A reply is a broadcast from the gateway, of a fixed size, with the server, a
+lease of a day, the mask and router of `Spec.Gateway`, `Spec.Nameservers` and
+`Spec.MTU`. The options are built when the link is created and frozen with
+the programs, like the rest of their configuration. A link without
+`Spec.Gateway` or `Spec.DHCP`, and the adapter of a chained link, behave as
+before: the new fields of the configuration are zero.
 
 ### What the guest sends
 
