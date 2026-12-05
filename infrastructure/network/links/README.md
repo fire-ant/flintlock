@@ -478,12 +478,11 @@ or the defaults of virtiofsd, virtiofsd exits and the microVM with it.
 `CAP_PERFMON` and `CAP_SYSLOG` are checked but not needed.
 
 [`hack/systemd/flintlock-metrics.service`](../../../hack/systemd/flintlock-metrics.service)
-runs flintlock-metrics as root with `CAP_BPF` alone. On Linux 6.5 and later it
-needs no capability at all: opening a pin is a check of the permissions of
-the file, which root owns, and `kernel.unprivileged_bpf_disabled` only limits
-loading programs and creating maps. The e2e pass with flintlock-metrics
-without any capability on Linux 7.2. An older kernel checks that setting for
-every BPF command, which is what `CAP_BPF` is kept for.
+runs flintlock-metrics as root with no capability at all: opening a pin is a
+check of the permissions of the file, which root owns, and since Linux 5.19
+`kernel.unprivileged_bpf_disabled` only limits loading programs and creating
+maps. The e2e pass with flintlock-metrics under an empty bounding set on
+Linux 7.2.
 
 The eBPF objects are embedded in the binaries of flintlockd, so they are as
 trusted as the binaries. A recent kernel can check a signature of a BPF loader

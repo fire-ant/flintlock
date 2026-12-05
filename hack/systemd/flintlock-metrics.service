@@ -13,11 +13,10 @@
 # limitations under the License.
 
 # flintlock-metrics reads the pinned maps of the links of microVMs and of the filters of the
-# uplinks, and serves their metrics. The pins and the socket of containerd are root's, which it
-# opens as root without CAP_DAC_OVERRIDE. Since Linux 6.5, kernel.unprivileged_bpf_disabled
-# only limits loading programs and creating maps, so opening a pin needs no capability: the
-# sandbox and uplink filter e2e pass with none on Linux 7.2. An older kernel checks it for every
-# BPF command, so the unit keeps CAP_BPF.
+# uplinks, and serves their metrics. It needs no capability: the pins and the socket of
+# containerd are root's, which it opens as root, and since Linux 5.19
+# kernel.unprivileged_bpf_disabled only limits loading programs and creating maps, not opening a
+# pin. The sandbox and uplink filter e2e pass with an empty bounding set on Linux 7.2.
 [Unit]
 Description=flintlock metrics service
 Documentation=https://www.liquidmetal.dev
@@ -28,7 +27,7 @@ ExecStart=/usr/local/bin/flintlock-metrics serve
 Restart=always
 RestartSec=5
 User=root
-CapabilityBoundingSet=CAP_BPF
+CapabilityBoundingSet=
 NoNewPrivileges=yes
 
 [Install]
