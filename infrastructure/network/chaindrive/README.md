@@ -828,8 +828,14 @@ bpffs, or that holds a link already.
   pinned in `next/` in the pin directory, and each pin then takes the place of
   the old one with a rename, the layout version last. The flows of the old
   instance are lost.
-- A link whose **devices, routes, frozen configuration or maps** are not what
-  the spec describes is refused and left as it is.
+- A link whose **devices, routes, frozen configuration or sources** are not
+  what the spec describes is refused and left as it is.
+
+The egress rules are not the identity of a link: an adopted link gets the
+policy of the spec, from whatever rules its map holds, in the order of
+`UpdateEgress`, so no state on the way passes more than the old or the new
+policy. A crash between an update of the link and the record of the new
+policy therefore cannot strand the link.
 
 A replacement that stopped part way, as after a crash, is ended by the next
 `Adopt`: a `next/` that is completely pinned is promoted, an incomplete one

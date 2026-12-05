@@ -3,6 +3,7 @@ package chaindrive_test
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -396,5 +397,60 @@ func TestLink_adoptRefusesAnotherGuest(t *testing.T) {
 	after, err := adopted.ProgramIDs()
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(after).To(g.Equal(before), "the refused adoption changed nothing")
+	gt.Expect(adopted.Delete()).To(g.Succeed())
+}
+
+// TestLink_adoptPutsThePolicyOfTheSpecInPlace adopts a link whose rules are not those of the
+// spec, as after a crash between an update of the link and the record of the new policy:
+// the adoption puts the policy of the spec in place, whichever it is, instead of refusing.
+func TestLink_adoptPutsThePolicyOfTheSpecInPlace(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10, serviceIPv4)
+	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
+
+	allow := &chaindrive.EgressPolicy{Mode: chaindrive.EgressAllowList, Allow: []chaindrive.EgressRule{{
+		Prefix: netip.MustParsePrefix(serviceIPv4 + "/32"),
+		Ports:  []chaindrive.PortRange{{Protocol: chaindrive.ProtocolTCP, First: 7, Last: 7}},
+	}}}
+	none := &chaindrive.EgressPolicy{Mode: chaindrive.EgressNone}
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+	spec.Egress = allow
+	guest := newVM(t, spec)
+
+	reaches := func() error {
+		conn, err := guest.dial("tcp", "", serviceIPv4+":7")
+		if err != nil {
+			return err
+		}
+
+		return roundTrip(conn, 1024)
+	}
+
+	gt.Expect(reaches()).To(g.Succeed())
+
+	// The link gets another policy, and flintlockd stops before it records it.
+	gt.Expect(guest.link.UpdateEgress(none)).To(g.Succeed())
+	gt.Expect(reaches()).NotTo(g.Succeed())
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+
+	spec.Namespace = guest.spec.Namespace
+	adopted, err := chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred(), "the policy of the spec, which the link no longer has")
+	gt.Expect(adopted.Check()).To(g.Succeed())
+	gt.Expect(reaches()).To(g.Succeed())
+	gt.Expect(adopted.Close()).To(g.Succeed())
+
+	spec.Egress = none
+	adopted, err = chaindrive.Adopt(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred(), "the new policy, which the link does not have yet")
+	gt.Expect(reaches()).NotTo(g.Succeed())
 	gt.Expect(adopted.Delete()).To(g.Succeed())
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -283,6 +284,13 @@ func Adopt(spec Spec) (*Link, error) {
 		err = l.detachStale(netns)
 	}
 
+	// The egress policy is not the identity of the link: an adoption puts the policy of the
+	// spec in place, as an update would, so that a crash between an update of the link and the
+	// record of the new policy cannot strand the link.
+	if err == nil {
+		err = l.reconcileRules()
+	}
+
 	if err != nil {
 		return nil, errors.Join(err, l.close())
 	}
@@ -292,6 +300,59 @@ func Adopt(spec Spec) (*Link, error) {
 	}
 
 	return l, nil
+}
+
+// reconcileRules brings the rules of the link from what its map holds to the policy of the
+// spec, in the order of an update, so no state on the way is more permissive than both.
+func (l *Link) reconcileRules() error {
+	current, err := readRules(l.objs.Rules)
+	if err != nil {
+		return err
+	}
+
+	if _, err := applyRules(l.rulesWriter, current, l.rules); err != nil {
+		return fmt.Errorf("putting the egress policy of the spec in place: %w", err)
+	}
+
+	return nil
+}
+
+// readRules reads the rules that a rules map holds.
+func readRules(m *ebpf.Map) ([]compiledRule, error) {
+	var (
+		key   linkbpfLpmKey
+		value linkbpfRule
+		rules []compiledRule
+	)
+
+	entries := m.Iterate()
+	for entries.Next(&key, &value) {
+		var addr netip.Addr
+		if key.Family == familyIPv4 {
+			addr = netip.AddrFrom4([4]byte(key.Addr[:4]))
+		} else {
+			addr = netip.AddrFrom16(key.Addr)
+		}
+
+		rule := compiledRule{
+			prefix: netip.PrefixFrom(addr, int(key.Prefixlen)-keyFixedBits),
+			action: ruleAction(value.Action),
+			all:    value.Nports == 0,
+		}
+
+		for i := range min(int(value.Nports), len(value.Ports)) {
+			port := value.Ports[i]
+			rule.ports = append(rule.ports, PortRange{Protocol: port.Protocol, First: port.First, Last: port.Last})
+		}
+
+		rules = append(rules, rule)
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("reading the egress rules: %w", err)
+	}
+
+	return rules, nil
 }
 
 // takeOver loads the pinned link, if it is completely pinned at the layout of this version,
