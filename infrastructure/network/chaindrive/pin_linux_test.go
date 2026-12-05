@@ -138,3 +138,41 @@ func TestLink_pinDirs(t *testing.T) {
 	gt.Expect(err).NotTo(g.HaveOccurred(), "the pins of the first link")
 	gt.Expect(guest.link.Check()).To(g.Succeed())
 }
+
+// TestLink_adoptChecksTheLayout adopts a link pinned at another layout version, and one
+// whose layout version is not pinned, as when the process stopped while it pinned the link:
+// Adopt takes over neither, and leaves both as they are.
+func TestLink_adoptChecksTheLayout(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10, serviceIPv4)
+	echo(listenVRF(t, "vrf-a", "tcp", serviceIPv4+":7"), "")
+
+	spec := guestSpec("nkvm1", "vrf-a", "10.1.0.5")
+	spec.PinDir = filepath.Join(pinRoot(t), "vm1")
+
+	restore := chaindrive.SetLayoutVersion(99)
+	guest := newVM(t, spec)
+	restore()
+
+	gt.Expect(guest.link.Close()).To(g.Succeed())
+	spec.Namespace = guest.spec.Namespace
+
+	_, err := chaindrive.Adopt(spec)
+	gt.Expect(err).To(g.MatchError(g.ContainSubstring("another layout")))
+	gt.Expect(err).To(g.MatchError(g.ContainSubstring("version 99")))
+
+	gt.Expect(os.Remove(filepath.Join(spec.PinDir, "layout"))).To(g.Succeed())
+
+	_, err = chaindrive.Adopt(spec)
+	gt.Expect(err).To(g.MatchError(g.ContainSubstring("not completely pinned")))
+
+	conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+	gt.Expect(err).NotTo(g.HaveOccurred(), "a connection after the refused adoptions")
+	gt.Expect(roundTrip(conn, 1024)).To(g.Succeed())
+}

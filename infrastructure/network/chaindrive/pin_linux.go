@@ -12,8 +12,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The names of the pins of a link in its pin directory (ADR 1439).
+// layoutVersion is the version of the layout of a pinned link: its pins, its maps, the
+// meaning of their values, and the frozen configuration of its programs. Bump it with any
+// change of them, so that a link pinned by another version is not taken over as it is.
+//
+//nolint:gochecknoglobals // a variable so that tests can pin a link of another version
+var layoutVersion uint64 = 1
+
+// The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
+// with a dot.
 const (
+	// pinLayout holds the layout version. It is pinned last and read first, so it also
+	// marks a link that is completely pinned.
+	pinLayout   = "layout"
 	pinTapIn    = "link_tap_in"
 	pinGuestOut = "link_guest_out"
 	pinGuestIn  = "link_guest_in"
@@ -28,6 +39,8 @@ var (
 	errPinned   = errors.New("chaindrive: a link is pinned in the pin directory already")
 	errNoPinDir = errors.New("chaindrive: adopting a link needs its pin directory")
 	errAdopt    = errors.New("chaindrive: the pinned link does not match")
+	errLayout   = errors.New("chaindrive: the pinned link has another layout")
+	errPartial  = errors.New("chaindrive: the link is not completely pinned")
 )
 
 // pinnedMaps are the maps of a link with the names of their pins.
@@ -88,7 +101,57 @@ func (l *Link) pin() error {
 		}
 	}
 
+	if err := pinLayoutVersion(dir); err != nil {
+		return errors.Join(err, l.unpin())
+	}
+
 	return nil
+}
+
+// pinLayoutVersion pins the layout version in dir, in a frozen array map of one entry.
+func pinLayoutVersion(dir string) error {
+	marker, err := ebpf.NewMap(&ebpf.MapSpec{
+		Name: "cd_layout", Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1,
+	})
+	if err != nil {
+		return fmt.Errorf("making the layout map: %w", err)
+	}
+	defer marker.Close()
+
+	if err := marker.Put(uint32(0), layoutVersion); err != nil {
+		return fmt.Errorf("writing the layout version: %w", err)
+	}
+
+	if err := marker.Freeze(); err != nil {
+		return fmt.Errorf("freezing the layout map: %w", err)
+	}
+
+	if err := marker.Pin(filepath.Join(dir, pinLayout)); err != nil {
+		return fmt.Errorf("pinning the layout version in %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+// readLayoutVersion reads the layout version of the link pinned in dir. A link without one
+// is not completely pinned.
+func readLayoutVersion(dir string) (uint64, error) {
+	marker, err := ebpf.LoadPinnedMap(filepath.Join(dir, pinLayout), &ebpf.LoadPinOptions{ReadOnly: true})
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("%w: no layout version in %s", errPartial, dir)
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("loading the layout version in %s: %w", dir, err)
+	}
+	defer marker.Close()
+
+	var version uint64
+	if err := marker.Lookup(uint32(0), &version); err != nil {
+		return 0, fmt.Errorf("reading the layout version in %s: %w", dir, err)
+	}
+
+	return version, nil
 }
 
 // unpin removes the pins of the link. Its programs stay attached while the process holds
@@ -142,6 +205,15 @@ func Adopt(spec Spec) (*Link, error) {
 
 	if err := l.findDevices(netns); err != nil {
 		return nil, err
+	}
+
+	version, err := readLayoutVersion(spec.PinDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if version != layoutVersion {
+		return nil, fmt.Errorf("%w: version %d, want %d", errLayout, version, layoutVersion)
 	}
 
 	if err := l.loadPinned(); err != nil {

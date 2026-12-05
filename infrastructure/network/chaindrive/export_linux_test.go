@@ -227,3 +227,12 @@ var (
 	ErrClosed       = errClosed
 	ErrNotVRF       = errNotVRF
 )
+
+// SetLayoutVersion sets the layout version that links are pinned with and adopted at, and
+// returns a function that sets it back.
+func SetLayoutVersion(version uint64) func() {
+	old := layoutVersion
+	layoutVersion = version
+
+	return func() { layoutVersion = old }
+}
