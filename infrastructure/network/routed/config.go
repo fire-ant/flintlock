@@ -50,6 +50,10 @@ type Network struct {
 	Egress egressPolicy
 	// DNS are the DNS servers that the guests get when their interface names none.
 	DNS []netip.Addr
+	// Masquerade sends what the guests send beyond the prefix of Gateway, that the main table
+	// of the host routes out of the uplink, with an address of the uplink, and their replies
+	// back. Nil means none.
+	Masquerade *Masquerade
 	// Allocate gives an interface without an address one of the prefix of Gateway, that no
 	// other link of the network on this host has. Addresses are allocated on each host on its
 	// own, so the networks of two hosts that allocate need prefixes of their own.
@@ -69,7 +73,9 @@ type Network struct {
 //   - egress=none|internet|allow: the egress policy of the guests;
 //   - allow=PREFIX[:PROTO:FIRST[-LAST][+...]] and deny=PREFIX: rules of the policy, repeated;
 //   - dns=ADDRESS: a DNS server of the guests, repeated, which the policy lets through;
-//   - allocate: give interfaces without an address one of the prefix of the gateway.
+//   - allocate: give interfaces without an address one of the prefix of the gateway;
+//   - masquerade=UPLINK[@ADDRESS]: masquerade the guests behind ADDRESS, or the first IPv4
+//     address of UPLINK, out of the device UPLINK of the host.
 //
 // For example: sandbox=vrf-sandbox,gateway=100.64.0.1/16,egress=internet,dns=100.64.0.53.
 func ParseNetwork(value string) (Network, error) {
@@ -107,6 +113,8 @@ func ParseNetwork(value string) (Network, error) {
 			var server netip.Addr
 			server, err = netip.ParseAddr(val)
 			network.DNS = append(network.DNS, server)
+		case "masquerade":
+			network.Masquerade, err = parseMasquerade(val)
 		case "allocate":
 			network.Allocate = val == "" || val == "true"
 			if val != "" && val != "true" && val != "false" {
@@ -123,6 +131,10 @@ func ParseNetwork(value string) (Network, error) {
 
 	network.Egress = network.Egress.withDNS(network.DNS)
 
+	if network.Masquerade != nil && !network.Gateway.IsValid() {
+		return Network{}, fmt.Errorf("%w %q: masquerade needs a gateway", errInvalidNetwork, value)
+	}
+
 	if network.Allocate && !network.Gateway.IsValid() {
 		return Network{}, fmt.Errorf("%w %q: allocate needs a gateway", errInvalidNetwork, value)
 	}
@@ -138,6 +150,7 @@ func ParseNetwork(value string) (Network, error) {
 func ParseNetworks(values []string) ([]Network, error) {
 	networks := make([]Network, 0, len(values))
 	seen := map[string]bool{}
+	uplinks := map[string]string{}
 
 	for _, value := range values {
 		network, err := ParseNetwork(value)
@@ -149,11 +162,50 @@ func ParseNetworks(values []string) ([]Network, error) {
 			return nil, fmt.Errorf("%w %q: network %s is given twice", errInvalidNetwork, value, network.Name)
 		}
 
+		// The masquerades of two networks on one uplink would take the same ports, and each
+		// would take the replies of the other.
+		if network.Masquerade != nil {
+			if other, ok := uplinks[network.Masquerade.Uplink]; ok {
+				return nil, fmt.Errorf("%w %q: network %s masquerades out of %s already", errInvalidNetwork,
+					value, other, network.Masquerade.Uplink)
+			}
+
+			uplinks[network.Masquerade.Uplink] = network.Name
+		}
+
 		seen[network.Name] = true
 		networks = append(networks, network)
 	}
 
 	return networks, nil
+}
+
+// Masquerade is the masquerade of a routed network.
+type Masquerade struct {
+	// Uplink is the device of the host that the guests reach the outside through.
+	Uplink string
+	// Address is the address of the masquerade. Zero means the first IPv4 address of Uplink.
+	Address netip.Addr
+}
+
+func parseMasquerade(value string) (*Masquerade, error) {
+	uplink, address, hasAddress := strings.Cut(value, "@")
+	if uplink == "" {
+		return nil, errors.New("want UPLINK[@ADDRESS]")
+	}
+
+	m := &Masquerade{Uplink: uplink}
+
+	if hasAddress {
+		addr, err := netip.ParseAddr(address)
+		if err != nil || !addr.Is4() {
+			return nil, fmt.Errorf("address %q is not IPv4", address)
+		}
+
+		m.Address = addr
+	}
+
+	return m, nil
 }
 
 func parseGateway(value string) (netip.Prefix, error) {

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -687,4 +689,194 @@ func TestAttachAllocatesConcurrently(t *testing.T) {
 			seen[address] = true
 		}
 	}
+}
+
+// newUplink makes the uplink of the host for a masquerade: a veth with an address and the
+// default route of the main table through it.
+func newUplink(t *testing.T) {
+	t.Helper()
+
+	uplink := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "up0"}, PeerName: "wan0"}
+	g.Expect(netlink.LinkAdd(uplink)).To(g.Succeed())
+
+	link, err := netlink.LinkByName("up0")
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	addr, err := netlink.ParseAddr("192.0.2.1/24")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(netlink.AddrAdd(link, addr)).To(g.Succeed())
+	g.Expect(netlink.LinkSetUp(link)).To(g.Succeed())
+	g.Expect(netlink.RouteAdd(&netlink.Route{
+		LinkIndex: link.Attrs().Index, Gw: net.ParseIP("192.0.2.2"), Flags: int(netlink.FLAG_ONLINK),
+	})).To(g.Succeed())
+}
+
+func masqueradingService(h host) ports.RoutedNetworkService {
+	return routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/24"), Allocate: true,
+		Mark: chaindrive.Mark{Mask: 0xff0000}, Masquerade: &routed.Masquerade{Uplink: "up0"},
+	}}})
+}
+
+// uplinkPrograms returns the IDs of the programs on the tcx ingress of the uplink.
+func uplinkPrograms(t *testing.T) []ebpf.ProgramID {
+	t.Helper()
+
+	uplink, err := netlink.LinkByName("up0")
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	result, err := link.QueryPrograms(link.QueryOptions{Target: uplink.Attrs().Index, Attach: ebpf.AttachTCXIngress})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	ids := []ebpf.ProgramID{}
+	for _, prog := range result.Programs {
+		ids = append(ids, prog.ID)
+	}
+
+	return ids
+}
+
+// TestAttachMasquerades attaches an interface on a network with a masquerade: the masquerade
+// is built with the first attach, on the uplink, pinned beside the links, and kept by a sweep
+// and a detach; the attachment records it; a restarted service takes it over without a second
+// program on the uplink; and an interface attached first without it keeps it off.
+func TestAttachMasquerades(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	newUplink(t)
+
+	svc := masqueradingService(h)
+	g.Expect(uplinkPrograms(t)).To(g.BeEmpty(), "no masquerade before an attach")
+
+	first, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "sandbox"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 1), first)
+	g.Expect(first.Masquerade).To(g.BeTrue())
+	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1))
+	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox", "layout")).To(g.BeAnExistingFile())
+
+	live := vmidN(t, 1)
+	g.Expect(svc.Sweep(ctx, []string{live.UID()})).To(g.Succeed())
+	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox", "layout")).To(g.BeAnExistingFile(), "kept by a sweep")
+
+	// An interface whose guest was attached without the masquerade keeps it off.
+	without, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 2), Network: "sandbox", Address: "10.100.1.9/24", Recorded: true, Masquerade: false,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 2), without)
+	g.Expect(without.Masquerade).To(g.BeFalse())
+
+	// A restarted service takes the masquerade over with the first attach.
+	restarted := masqueradingService(h)
+	recorded := ports.RoutedAttachInput{
+		VMID: vmidN(t, 1), Network: "sandbox", Address: models.IPAddressCIDR(first.Address), MAC: first.MAC, Recorded: true,
+		Gateway: first.Gateway, MTU: first.RouteMTU, Egress: first.Egress, Masquerade: true,
+	}
+	again, err := restarted.Attach(ctx, recorded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(again.Index).To(g.Equal(first.Index), "adopted, not built again")
+	g.Expect(again.Masquerade).To(g.BeTrue())
+	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1), "taken over, not attached twice")
+
+	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
+	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1), "kept by a detach")
+}
+
+// TestDetachDoesNotBuildAMasquerade detaches an interface of a network whose masquerade was
+// never built, with an uplink that is not there: the detach succeeds and builds nothing.
+func TestDetachDoesNotBuildAMasquerade(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+
+	network := routed.Network{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/24"),
+		Mark: chaindrive.Mark{Mask: 0xff0000}, Masquerade: &routed.Masquerade{Uplink: "missing0"},
+	}
+	svc := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{network}})
+
+	// An IPv6 guest is attached without the masquerade, which is IPv4.
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "sandbox", Address: "fd00::2/128"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(got.Masquerade).To(g.BeFalse())
+
+	g.Expect(svc.Detach(ctx, detachInput(t, got))).To(g.Succeed())
+	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox")).NotTo(g.BeAnExistingFile())
+}
+
+// TestDetachForgetsWithoutTheUplink detaches a guest of a masquerade after a restart, with
+// the uplink gone: the detach forgets its connections through the pins of the masquerade, and
+// succeeds.
+func TestDetachForgetsWithoutTheUplink(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	newUplink(t)
+
+	got, err := masqueradingService(h).Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "sandbox"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(got.Masquerade).To(g.BeTrue())
+
+	uplink, err := netlink.LinkByName("up0")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(netlink.LinkDel(uplink)).To(g.Succeed())
+
+	restarted := masqueradingService(h)
+	g.Expect(restarted.Detach(ctx, ports.RoutedDetachInput{
+		VMID: vmidN(t, 1), HostDeviceName: got.HostDeviceName, Namespace: got.Namespace,
+	})).To(g.Succeed())
+}
+
+// TestSweepRemovesTheMasqueradeOfANetworkWithoutOne restarts the service with the network
+// without masquerade=: a guest that has the masquerade is refused, with what to do, and the
+// sweep removes the masquerade from the uplink and its pins.
+func TestSweepRemovesTheMasqueradeOfANetworkWithoutOne(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	newUplink(t)
+
+	got, err := masqueradingService(h).Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "sandbox"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(uplinkPrograms(t)).To(g.HaveLen(1))
+
+	without := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/24"), Allocate: true,
+		Mark: chaindrive.Mark{Mask: 0xff0000},
+	}}})
+	detachOnCleanup(t, without, vmidN(t, 1), got)
+
+	_, err = without.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 1), Network: "sandbox", Address: models.IPAddressCIDR(got.Address), MAC: got.MAC,
+		Recorded: true, Gateway: got.Gateway, MTU: got.RouteMTU, Egress: got.Egress, Masquerade: true,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("give the network masquerade= again")))
+
+	live := vmidN(t, 1)
+	g.Expect(without.Sweep(ctx, []string{live.UID()})).To(g.Succeed())
+	g.Expect(uplinkPrograms(t)).To(g.BeEmpty(), "the masquerade is off the uplink")
+	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox")).NotTo(g.BeAnExistingFile())
+	g.Expect(filepath.Join(h.pinRoot, live.UID(), "layout")).To(g.BeAnExistingFile(), "the link of the live microVM stays")
 }

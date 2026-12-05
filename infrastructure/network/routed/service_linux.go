@@ -30,6 +30,9 @@ const (
 	maxInterfaceName = 15
 	// maxNameservers is the number of DNS servers that DHCP gives the guest.
 	maxNameservers = 3
+	// masqueradePinPrefix starts the names of the pin directories of masquerades, which no
+	// UID starts with.
+	masqueradePinPrefix = "_masquerade-"
 )
 
 var (
@@ -39,6 +42,7 @@ var (
 	errNeedsDHCP      = errors.New("a guest that flintlockd does not configure needs DHCP")
 	errNotTheNetwork  = errors.New("the interface does not match its routed network")
 	errNoFreeAddress  = errors.New("no free address in the prefix of the routed network")
+	errNoMasquerade   = errors.New("the routed network has no masquerade")
 )
 
 // New returns the service of the routed networks in cfg.
@@ -48,6 +52,7 @@ func New(cfg *Config) ports.RoutedNetworkService {
 		namespaceDir: cfg.NamespaceDir,
 		pinRoot:      cfg.PinRoot,
 		links:        map[string]*chaindrive.Link{},
+		masquerades:  map[string]*chaindrive.Masquerade{},
 	}
 
 	if s.namespaceDir == "" {
@@ -72,6 +77,9 @@ type service struct {
 
 	// allocMu serialises the allocations of addresses with the routes of their links.
 	allocMu sync.Mutex
+
+	masqMu      sync.Mutex
+	masquerades map[string]*chaindrive.Masquerade
 
 	mu sync.Mutex
 	// links are the links this process built, by the name of their primary. Their programs
@@ -116,7 +124,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
-	egress, err := guest.egress.policy()
+	egress, masquerade, err := s.outside(network, guest)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +146,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		MTU:         guest.mtu,
 		Nameservers: guest.dhcpNameservers(),
 		Egress:      egress,
+		Masquerade:  masquerade,
 	}
 
 	attachment := &ports.RoutedAttachment{
@@ -149,6 +158,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Egress:         guest.egress.String(),
 		Nameservers:    guest.nameservers,
 		Address:        allocated,
+		Masquerade:     guest.masquerade,
 	}
 
 	if guest.gateway.IsValid() {
@@ -192,6 +202,19 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	}
 
 	return attachment, nil
+}
+
+// outside returns how the guest reaches the outside: its egress policy, and the masquerade
+// of the network when the guest has it.
+func (s *service) outside(network Network, guest guest) (*chaindrive.EgressPolicy, *chaindrive.Masquerade, error) {
+	egress, err := guest.egress.policy()
+	if err != nil || !guest.masquerade {
+		return egress, nil, err
+	}
+
+	masquerade, err := s.masqueradeOf(network)
+
+	return egress, masquerade, err
 }
 
 // adopt takes over the link that an earlier flintlockd pinned for spec, and reports whether
@@ -321,6 +344,17 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 	errs := make([]error, 0, len(pinned))
 
 	for _, uid := range pinned {
+		// The masquerades of networks are pinned beside the links, under names that no UID
+		// has. Those of networks that no longer have one go.
+		if network, ok := strings.CutPrefix(uid, masqueradePinPrefix); ok {
+			if configured, ok := s.networks[network]; !ok || configured.Masquerade == nil {
+				logger.Infof("removing the masquerade of network %s, which no longer has one", network)
+				errs = append(errs, chaindrive.DeletePinnedMasquerade(filepath.Join(s.pinRoot, uid)))
+			}
+
+			continue
+		}
+
 		if slices.Contains(live, uid) {
 			continue
 		}
@@ -337,6 +371,14 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 // service holds, the pins of one that it does not hold, and a primary of flintlock by that
 // name. The pins go first, so the pair drops the traffic of the microVM until it is gone.
 func (s *service) removeLink(uid, name string) error {
+	// The masquerades forget the connections of the link first, so that a late reply cannot
+	// reach a guest that gets its address later.
+	if primary, err := netlink.LinkByName(name); err == nil {
+		if err := s.forget(primary.Attrs().Index); err != nil {
+			return err
+		}
+	}
+
 	s.mu.Lock()
 	link, held := s.links[name]
 	delete(s.links, name)
@@ -395,6 +437,95 @@ func deleteLinkByName(name string) error {
 
 // guestAddress returns the address of the guest. The prefix length of the API does not
 // apply: the link routes the single address.
+// masqueradeOf returns the masquerade of a network, which it builds, or takes over from an
+// earlier flintlockd, the first time.
+func (s *service) masqueradeOf(network Network) (*chaindrive.Masquerade, error) {
+	// The masquerade is frozen in the link of a guest that has it, so the guest cannot be
+	// adopted without it.
+	if network.Masquerade == nil {
+		return nil, fmt.Errorf("%w: a guest of network %s was attached with its masquerade; "+
+			"give the network masquerade= again, or create the microVM again", errNoMasquerade, network.Name)
+	}
+
+	s.masqMu.Lock()
+	defer s.masqMu.Unlock()
+
+	if m, ok := s.masquerades[network.Name]; ok {
+		return m, nil
+	}
+
+	address := network.Masquerade.Address
+	if !address.IsValid() {
+		var err error
+		if address, err = firstIPv4(network.Masquerade.Uplink); err != nil {
+			return nil, err
+		}
+	}
+
+	m, err := chaindrive.NewMasquerade(chaindrive.MasqueradeSpec{
+		Uplink: network.Masquerade.Uplink, Address: address,
+		PinDir: s.masqueradePinDir(network),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the masquerade of network %s: %w", network.Name, err)
+	}
+
+	s.masquerades[network.Name] = m
+
+	return m, nil
+}
+
+func (s *service) masqueradePinDir(network Network) string {
+	return filepath.Join(s.pinRoot, masqueradePinPrefix+network.Name)
+}
+
+// forget makes every pinned masquerade forget the connections of the link with the primary
+// index. A masquerade that the service does not hold is reached through its pins, so a detach
+// needs neither its uplink nor the network that it was built for.
+func (s *service) forget(index int) error {
+	pinned, err := chaindrive.ListPinned(s.pinRoot)
+	if err != nil {
+		return err
+	}
+
+	errs := make([]error, 0, len(pinned))
+
+	for _, name := range pinned {
+		network, ok := strings.CutPrefix(name, masqueradePinPrefix)
+		if !ok {
+			continue
+		}
+
+		s.masqMu.Lock()
+		m, held := s.masquerades[network]
+		s.masqMu.Unlock()
+
+		if held {
+			errs = append(errs, m.Forget(index))
+		} else {
+			errs = append(errs, chaindrive.ForgetPinned(filepath.Join(s.pinRoot, name), index))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func firstIPv4(device string) (netip.Addr, error) {
+	uplink, err := netlink.LinkByName(device)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("finding uplink %s: %w", device, err)
+	}
+
+	addrs, err := netlink.AddrList(uplink, netlink.FAMILY_V4)
+	if err != nil || len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("%w: uplink %s has no IPv4 address", errNoMasquerade, device)
+	}
+
+	addr, _ := netip.AddrFromSlice(addrs[0].IP)
+
+	return addr.Unmap(), nil
+}
+
 // allocateFor allocates an address for an interface without one, on a network that
 // allocates, and returns it, or "" for an interface with an address. The address is free
 // until the link routes it, so allocations wait for each other: the caller calls unlock once
@@ -489,6 +620,7 @@ type guest struct {
 	mtu         int
 	egress      egressPolicy
 	nameservers []string
+	masquerade  bool
 }
 
 // dhcpNameservers are the IPv4 DNS servers that DHCP gives the guest.
@@ -512,6 +644,7 @@ func (g guest) dhcpNameservers() []netip.Addr {
 func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
 	result := guest{
 		gateway: network.Gateway, mtu: network.RouteMTU, egress: network.Egress, nameservers: input.Nameservers,
+		masquerade: network.Masquerade != nil,
 	}
 
 	if len(result.nameservers) == 0 && !input.Recorded {
@@ -521,7 +654,7 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 	}
 
 	if input.Recorded {
-		result.gateway, result.mtu = netip.Prefix{}, input.MTU
+		result.gateway, result.mtu, result.masquerade = netip.Prefix{}, input.MTU, input.Masquerade
 
 		if input.Gateway != "" {
 			gateway, err := netip.ParsePrefix(input.Gateway)
@@ -540,9 +673,10 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 		result.egress = egress
 	}
 
-	// The gateway is IPv4: an IPv6 guest keeps the link-local gateway fe80::1.
+	// The gateway and the masquerade are IPv4: an IPv6 guest keeps the link-local gateway
+	// fe80::1, and reaches the outside without the masquerade.
 	if !addr.Is4() {
-		result.gateway = netip.Prefix{}
+		result.gateway, result.masquerade = netip.Prefix{}, false
 	}
 
 	if !result.gateway.IsValid() {

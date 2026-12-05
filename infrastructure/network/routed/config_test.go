@@ -124,3 +124,40 @@ func TestParseNetworkAllocate(t *testing.T) {
 	_, err = routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate=maybe")
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")))
 }
+
+func TestParseNetworkMasquerade(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, err := routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,masquerade=eth0")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.Masquerade).To(g.Equal(&routed.Masquerade{Uplink: "eth0"}))
+
+	network, err = routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,masquerade=eth0@192.0.2.10")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.Masquerade).To(g.Equal(&routed.Masquerade{Uplink: "eth0", Address: netip.MustParseAddr("192.0.2.10")}))
+
+	_, err = routed.ParseNetwork("sandbox=vrf-sandbox,masquerade=eth0")
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("masquerade needs a gateway")))
+
+	for _, value := range []string{"masquerade=", "masquerade=@192.0.2.10", "masquerade=eth0@2001:db8::1", "masquerade=eth0@x"} {
+		_, err = routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16," + value)
+		g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")), value)
+	}
+}
+
+func TestParseNetworksRejectsTwoMasqueradesOnOneUplink(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	_, err := routed.ParseNetworks([]string{
+		"a=vrf-a,gateway=100.64.0.1/24,masquerade=eth0",
+		"b=vrf-b,gateway=100.64.1.1/24,masquerade=eth0@192.0.2.10",
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("network a masquerades out of eth0 already")))
+
+	networks, err := routed.ParseNetworks([]string{
+		"a=vrf-a,gateway=100.64.0.1/24,masquerade=eth0",
+		"b=vrf-b,gateway=100.64.1.1/24,masquerade=eth1",
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(networks).To(g.HaveLen(2))
+}

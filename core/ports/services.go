@@ -174,10 +174,11 @@ type RoutedAttachInput struct {
 	// Recorded is true when the interface was attached before: Gateway, MTU, Egress and
 	// Nameservers are then those it got, for the life of the microVM, empty or not, and the
 	// network does not change them.
-	Recorded bool
-	Gateway  string
-	MTU      int
-	Egress   string
+	Recorded   bool
+	Gateway    string
+	MTU        int
+	Egress     string
+	Masquerade bool
 	// CallerNetworkConfig is true when flintlockd does not write the network-config of the
 	// guest. The guest must then configure itself with DHCP, which needs a network with a
 	// gateway.
@@ -207,6 +208,9 @@ type RoutedAttachment struct {
 	// Address is the address that the network allocated, with its prefix, or empty for an
 	// interface with an address of its own.
 	Address string
+	// Masquerade is true when the guest reaches the outside through the masquerade of its
+	// network.
+	Masquerade bool
 }
 
 type RoutedDetachInput struct {

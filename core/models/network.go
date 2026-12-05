@@ -95,10 +95,13 @@ type NetworkInterfaceStatus struct {
 	// Nameservers are the DNS servers of the guest on a routed interface: those of its
 	// address, or of its network.
 	Nameservers []string `json:"nameservers,omitempty"`
+	// Masquerade is true when the guest on a routed interface reaches the outside through the
+	// masquerade of its network.
+	Masquerade bool `json:"masquerade,omitempty"`
 	// Address is the address of the guest on a routed interface without one in its spec,
 	// which its network allocated, with the prefix of the network.
 	Address string `json:"address,omitempty"`
-	// RouteMTU, Gateway, Egress, Nameservers and Address stay as they were when the interface
+	// RouteMTU, Gateway, Egress, Nameservers, Masquerade and Address stay as they were when the interface
 	// was attached first, for the life of the microVM: they are frozen in its link.
 }
 
