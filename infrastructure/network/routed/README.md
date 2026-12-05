@@ -18,10 +18,12 @@ What is in the spike:
 | Routed networks on the host, from flags | yes |
 | A field in the API that names the network | no: `bridge_name: network:<name>` stands in for it |
 | Cloud Hypervisor and Firecracker | yes, both in the e2e on Linux 7.2 |
-| Addresses | from the API; IPv4 tested, IPv6 generated but not tested in a guest |
+| Addresses | from the API, or allocated by the network with `allocate`; IPv4 tested, IPv6 generated but not tested in a guest |
 | A guest network that every distribution configures | yes, with a gateway in the prefix of the guests: checked with six distributions in [`hack/demo/routed-renderers`](../../../hack/demo/routed-renderers/README.md) |
 | DHCP for the guest | yes, IPv4, answered by the link; Cloud Hypervisor and Firecracker guests in the e2e |
 | Interfaces of a microVM on a routed network | one, the routed one |
+| An egress policy for each network, with DNS servers | yes: `egress=none\|internet\|allow`, `allow=`, `deny=`, `dns=` |
+| Reaching the internet from addresses that the outside does not route | yes: `masquerade=`, source NAT in eBPF, IPv4; Cloud Hypervisor and Firecracker guests in the e2e |
 | Pinning in bpffs and adoption after a restart | yes |
 | Replacing the programs on an upgrade, make-before-break | yes, in chaindrive's `Adopt`; not run across two real builds of flintlockd |
 | Removing the links and pins of microVMs that no longer exist, at start | yes |
@@ -44,6 +46,12 @@ flintlockd run \
 | `mtu=` | the MTU of the guests, such as the MTU of the overlay between hosts; none means the MTU of the link |
 | `gateway=ADDRESS/PREFIX` | the IPv4 gateway of the guests, in the prefix of their addresses; see [The network of the guest](#the-network-of-the-guest). Without it, guests reach a link-local gateway, which not every distribution configures |
 | `mark=VALUE[/MASK]` | the tenant mark of the network (ADR 1437); the mask defaults to `0xff0000` |
+| `egress=none\|internet\|allow` | the egress policy of the guests: nothing at all, public addresses only, or only what `allow=` gives. Without it there is no policy, and everything but the metadata services passes |
+| `allow=PREFIX[:PROTO:FIRST[-LAST][+...]]` | a destination of the policy, such as `allow=203.0.113.10/32:tcp:443`, repeated; with `internet`, an exception to the ranges it denies |
+| `deny=PREFIX` | a destination that the policy drops, also for replies, repeated |
+| `dns=ADDRESS` | a DNS server of the guests, repeated: DHCP and the network-config give it, and `internet` and `allow` let UDP and TCP 53 to it through |
+| `allocate` | give an interface without an address the first free address of the prefix of the gateway; needs `gateway=` |
+| `masquerade=UPLINK[@ADDRESS]` | send what the guests send to the outside from ADDRESS, or the first IPv4 address of UPLINK; needs `gateway=`, and one network for each uplink. See [Sandboxes](#sandboxes) |
 | `--routed-pin-root` | the directory in a bpffs that the links are pinned in, one directory for each microVM, named by its UID |
 
 The host also needs Linux 6.8 or later with netkit and VRF support, a bpffs
@@ -66,6 +74,72 @@ A microVM asks for a routed network with a tap interface whose bridge name is
 On a network with a gateway, the prefix of the address must be the one of the
 network, and a gateway in the address, if it has one, must be the gateway of
 the network. The link routes the single address to the guest either way.
+
+## Sandboxes
+
+An agent sandbox needs the internet, or a few APIs, and nothing else: no
+peers, no other sandboxes, no address that the network outside routes. A
+routed network gives that with four options and nothing outside flintlockd
+but the uplink of the host:
+
+```sh
+flintlockd run \
+  --routed-network sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate,egress=internet,dns=1.1.1.1,masquerade=eth0
+```
+
+and an interface with no address:
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "overrides": { "bridge_name": "network:sandbox" }
+}
+```
+
+```mermaid
+flowchart LR
+    subgraph ns["namespace of the microVM"]
+        g["guest 100.64.0.2<br/>allocated"]
+    end
+    subgraph host["host"]
+        out["guest_out<br/>egress=internet"]
+        vrf["VRF vrf-sandbox<br/>/32 routes of the guests"]
+        nat["masquerade<br/>NAT maps, pinned"]
+        up["eth0, the uplink<br/>192.0.2.1"]
+        in["uplink_in"]
+    end
+    net[("internet")]
+    g --> out
+    out -. "drop: private ranges,<br/>other sandboxes, the host" .-> vrf
+    out -- "public address" --> nat --> up --> net
+    net -- "reply to a port of the masquerade" --> in --> g
+```
+
+- **`allocate`** gives each interface the first address of the prefix that
+  no link of the network has. The routes that the links put in the VRF are
+  the record, so nothing else keeps state, and a microVM whose status was
+  lost gets the address of its link back.
+- **`egress=internet`** passes public addresses only. The guest cannot
+  reach the host, other sandboxes or anything in a private range; `allow=`
+  adds exceptions, such as an internal API.
+- **`dns=`** gives the guests a resolver over DHCP and in the network-config,
+  and lets them reach it, even in a private range. `egress=none` cuts a guest
+  off from its resolver too.
+- **`masquerade=`** sends what the guests send to public addresses out of the
+  uplink from its address, with source NAT in eBPF (see
+  [chaindrive](../chaindrive/README.md#the-masquerade)). The first attach on
+  the network builds it, and it is pinned under the pin root as
+  `_masquerade-NAME`, so connections live through a restart of flintlockd.
+  One program on the uplink serves every guest of the network, and only one
+  network can masquerade out of an uplink: two would take the same ports.
+  A detach makes the masquerade forget the connections of the link, through
+  its pins, so a detach needs neither the uplink nor the network.
+
+What the VRF routes stays in the VRF: a sandbox network whose prefix the
+fabric carries, with an `allow=` for the guests of other hosts, reaches them
+from the address of the guest, and only the rest goes through the
+masquerade.
 
 ## Creating a microVM
 
@@ -149,10 +223,15 @@ network-config of the caller that asks for DHCP on the interface by its MAC.
 The fallback of cloud-init is no help on every kernel: it takes the first
 interface with a carrier, which can be a `dummy0` that the kernel makes.
 
-The gateway and MTU of a guest are recorded in the status of its interface
-when it is attached first, and stay for its life: a later change of the
-network applies to new microVMs, and the link of a running guest is adopted
-as the guest knows it.
+The gateway, MTU, egress policy, DNS servers, masquerade and allocated
+address of a guest are recorded in the status of its interface when it is
+attached first, and stay for its life: they are frozen in its link, so a
+later change of the network applies to new microVMs, and the link of a
+running guest is adopted as the guest knows it. The masquerade is the
+exception: a guest that has it needs it. When `masquerade=` is taken off a
+network, its guests that have the masquerade are refused, with an error that
+says so, until the option is back or they are created again, and the sweep
+at start removes the masquerade from the uplink.
 
 [`hack/demo/routed-renderers`](../../../hack/demo/routed-renderers/README.md)
 renders this network-config with the cloud-init of six distributions,
@@ -264,8 +343,21 @@ Pinning is split between the two packages:
 ## Limits
 
 - **One routed interface** for each microVM, with no other interface.
-- **Static addresses.** Addresses from a CNI IPAM plugin are in ADR 1440, not
-  in the spike.
+- **Addresses** are static or allocated by the host. Each host allocates on
+  its own, so two hosts need prefixes of their own, and the API does not show
+  an allocated address yet: it is in the status that flintlockd keeps.
+  Addresses from a CNI IPAM plugin are in ADR 1440, not in the spike.
+- **The masquerade is IPv4 only**, and drops fragments, ICMP errors and ICMP
+  other than echo, so path MTU discovery through it does not work: the MTU of
+  the network must fit the path. An IPv6 guest gets no masquerade. The
+  address of the masquerade is read from the uplink when the masquerade is
+  built; if it changes, the network needs `masquerade=UPLINK@ADDRESS` or a
+  restart of flintlockd, and connections through the old address are lost.
+  A masquerade that is built again, as after its uplink was made again, has
+  new maps, and the guests that are adopted after it use them.
+- **The NAT table is shared**: one LRU table of 65,536 connections for every
+  guest of the masquerade, with no quota for each guest and no timeouts. A
+  guest that opens many connections pushes out the oldest of the others.
 - **Upgrades are tested within chaindrive**, with programs of another version
   made by a test seam, not with two real builds of flintlockd.
 - **A replacement loses the flows** of the old instance: replies to
@@ -282,7 +374,8 @@ Pinning is split between the two packages:
 
 | Test | What it shows |
 | ---- | ------------- |
-| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; in a network and mount namespace of their own, with a bpffs of their own |
+| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; in a network and mount namespace of their own, with a bpffs of their own |
+| `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, and destinations that the VRF routes staying in it |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
 | `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
 | `guest_linux_test.go` | the gateway, MTU and DNS servers of a guest, kept for its life, and the refusals of an address or gateway of the API that disagree with the network, and of a guest that needs DHCP on a network without a gateway |
@@ -291,4 +384,5 @@ Pinning is split between the two packages:
 | `hack/demo/routed-renderers` | the network-config of a guest, rendered and applied with the tools of six distributions |
 | `core/plans/microvm_routed_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
 | `infrastructure/microvm/*/routed_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
+| `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link |
 | `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |
