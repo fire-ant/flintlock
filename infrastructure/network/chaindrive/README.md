@@ -379,11 +379,11 @@ flowchart TB
 | --- | --- | --- |
 | Neighbours of a guest | The host only | Every guest on the bridge |
 | Broadcast, multicast, ARP and ND between guests | Dropped by the adapter | Carried; the guard must police MACs, ARP, ND, MLD, DHCP and VLAN tags |
-| Guest addresses | Static, set by the caller; each is a host route | Static, or learned in single-tenant segments (ADR 1438) |
+| Guest addresses | Set by the caller, or allocated by flintlockd on a network that allocates; each is a host route | Static, or learned in single-tenant segments (ADR 1438) |
 | Virtual IPs | Routes, moved by BGP or by the layer above flintlock | Gratuitous ARP within one L2 domain |
 | Across racks | Yes, the fabric carries the routes | Only as far as the L2 domain reaches |
 | Bare-metal nodes in the same cluster | On the routed fabric | On the same VLAN or VNI |
-| DHCP and SLAAC in the guest | No: static address, on-link default route | Possible |
+| DHCP and SLAAC in the guest | DHCP for IPv4, answered by the adapter for its own guest; no SLAAC | Possible, from a server or router on the segment |
 | Size of the guard | Source list and egress rules | Plus MAC, ARP, ND, DHCP and learning |
 
 ## Chained mode: another CNI owns the link
