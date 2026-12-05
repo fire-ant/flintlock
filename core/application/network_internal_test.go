@@ -3,14 +3,18 @@ package application
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/golang/mock/gomock"
 	g "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
+	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
 func microVMOn(name, network, group string, shared ...string) *models.MicroVM {
@@ -294,4 +298,48 @@ func TestCheckNetworksSameAddress(t *testing.T) {
 		To(g.Succeed())
 	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "infra", "10.2.0.5/24", "02:aa:00:00:00:05"))).
 		To(g.Succeed(), "another network")
+}
+
+// TestUpdateNetworkPolicyLogsTheChange logs a change of the policy of a guest at info level,
+// with what it was, what it is, and the caller of the request, for an audit.
+func TestUpdateNetworkPolicyLogsTheChange(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctrl := gomock.NewController(t)
+	repo, events := mock.NewMockMicroVMRepository(ctrl), mock.NewMockEventService(ctrl)
+	vm := microVMOn("cp", "infra", "")
+	vm.Spec.NetworkInterfaces[0].RateLimit = &models.RateLimit{EgressPacketsPerSecond: 100}
+	repo.EXPECT().Get(gomock.Any(), gomock.Any()).Return(vm, nil)
+	repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, saved *models.MicroVM) (*models.MicroVM, error) { return saved, nil })
+	events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	a := &app{ports: &ports.Collection{Repo: repo, EventService: events}}
+
+	logger, hook := logtest.NewNullLogger()
+	ctx := log.WithLogger(context.Background(), logrus.NewEntry(logger).WithField("caller", "192.0.2.9:50000"))
+
+	_, err := a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", models.NetworkPolicyUpdate{
+		SetEgress: true, Egress: &models.EgressPolicy{Mode: models.EgressNone},
+		SetRateLimit: true,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	var change *logrus.Entry
+
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == logrus.InfoLevel && strings.Contains(entry.Message, "changed the network policy") {
+			change = entry
+		}
+	}
+
+	g.Expect(change).NotTo(g.BeNil(), "an info entry for the change")
+	g.Expect(change.Data).To(g.SatisfyAll(
+		g.HaveKeyWithValue("caller", "192.0.2.9:50000"),
+		g.HaveKeyWithValue("uid", "uid-cp"),
+		g.HaveKeyWithValue("iface", "eth0"),
+		g.HaveKeyWithValue("egress_before", "the policy of the network"),
+		g.HaveKeyWithValue("egress_after", "mode=none allow=[] deny=[]"),
+		g.HaveKeyWithValue("rate_limit_before", "egress_packets=100/s"),
+		g.HaveKeyWithValue("rate_limit_after", "none"),
+	))
 }

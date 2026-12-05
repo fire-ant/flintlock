@@ -480,6 +480,8 @@ func (a *app) UpdateNetworkPolicy(
 		return nil, err
 	}
 
+	egressBefore, limitBefore := iface.Egress.Summary(), iface.RateLimit.Summary()
+
 	if update.SetEgress {
 		iface.Egress = update.Egress.Clone()
 	}
@@ -494,6 +496,21 @@ func (a *app) UpdateNetworkPolicy(
 	if err != nil {
 		return nil, fmt.Errorf("saving the network policy of microvm %s: %w", uid, err)
 	}
+
+	// A change of the policy of a guest is logged with what it was and what it is, for an
+	// audit of who changed what: the caller is a field of the logger of the request.
+	changed := logger.WithFields(logrus.Fields{"uid": uid, "iface": deviceID, "network": iface.Network})
+	if update.SetEgress {
+		changed = changed.WithFields(logrus.Fields{"egress_before": egressBefore, "egress_after": iface.Egress.Summary()})
+	}
+
+	if update.SetRateLimit {
+		changed = changed.WithFields(logrus.Fields{
+			"rate_limit_before": limitBefore, "rate_limit_after": iface.RateLimit.Summary(),
+		})
+	}
+
+	changed.Infof("changed the network policy of interface %s of microvm %s", deviceID, uid)
 
 	if err := a.ports.EventService.Publish(ctx, defaults.TopicMicroVMEvents, &events.MicroVMSpecUpdated{
 		ID:        found.ID.Name(),

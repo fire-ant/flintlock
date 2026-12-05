@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"fmt"
 	"testing"
 
 	g "github.com/onsi/gomega"
@@ -101,4 +102,34 @@ func TestValidatePortForwards(t *testing.T) {
 	} {
 		g.Expect(models.ValidatePortForwards(forwards)).To(g.MatchError(models.ErrInvalidPortForward), "%v", forwards)
 	}
+}
+
+func TestEgressPolicySummary(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	var none *models.EgressPolicy
+	g.Expect(none.Summary()).To(g.Equal("the policy of the network"))
+
+	policy := &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{
+		{Prefix: "10.0.0.0/8"},
+		{FQDN: "api.example.com", Ports: []models.PortRange{{Protocol: models.ProtocolTCP, First: 443, Last: 443}}},
+	}, Deny: []string{"10.9.0.0/16"}}
+	g.Expect(policy.Summary()).To(g.Equal("mode=allow allow=[10.0.0.0/8 api.example.com:tcp:443-443] deny=[10.9.0.0/16]"))
+
+	many := &models.EgressPolicy{Mode: models.EgressInternet}
+	for i := range 20 {
+		many.Deny = append(many.Deny, fmt.Sprintf("10.%d.0.0/16", i))
+	}
+
+	g.Expect(many.Summary()).To(g.HaveSuffix(" +4 more]"), "a long list is cut short")
+}
+
+func TestRateLimitSummary(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	var none *models.RateLimit
+	g.Expect(none.Summary()).To(g.Equal("none"))
+	g.Expect((&models.RateLimit{}).Summary()).To(g.Equal("none"))
+	g.Expect((&models.RateLimit{IngressBitsPerSecond: 16 << 20, NewConnectionsPerSecond: 50}).Summary()).
+		To(g.Equal("ingress=16777216bit/s new_connections=50/s"))
 }

@@ -281,3 +281,65 @@ func ValidatePortForwards(forwards []PortForward) error {
 
 	return nil
 }
+
+// maxSummaryRules is how many rules of each list Summary gives.
+const maxSummaryRules = 16
+
+// Summary describes the policy for a log: its mode and its rules, or "the policy of the
+// network" for none.
+func (p *EgressPolicy) Summary() string {
+	if p == nil {
+		return "the policy of the network"
+	}
+
+	allow := make([]string, 0, len(p.Allow))
+
+	for _, rule := range p.Allow {
+		destination := rule.Prefix
+		if rule.FQDN != "" {
+			destination = rule.FQDN
+		}
+
+		for _, ports := range rule.Ports {
+			destination += fmt.Sprintf(":%s:%d-%d", ports.Protocol, ports.First, ports.Last)
+		}
+
+		allow = append(allow, destination)
+	}
+
+	return fmt.Sprintf("mode=%s allow=%s deny=%s", p.Mode, summaryList(allow), summaryList(p.Deny))
+}
+
+func summaryList(items []string) string {
+	if len(items) <= maxSummaryRules {
+		return "[" + strings.Join(items, " ") + "]"
+	}
+
+	return fmt.Sprintf("[%s +%d more]", strings.Join(items[:maxSummaryRules], " "), len(items)-maxSummaryRules)
+}
+
+// Summary describes the rate limit for a log: its limits that are not zero, or "none".
+func (r *RateLimit) Summary() string {
+	if r.IsZero() {
+		return "none"
+	}
+
+	parts := make([]string, 0, 4)
+
+	for _, limit := range []struct {
+		name  string
+		value uint64
+		unit  string
+	}{
+		{"egress", r.EgressBitsPerSecond, "bit/s"},
+		{"ingress", r.IngressBitsPerSecond, "bit/s"},
+		{"egress_packets", uint64(r.EgressPacketsPerSecond), "/s"},
+		{"new_connections", uint64(r.NewConnectionsPerSecond), "/s"},
+	} {
+		if limit.value != 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d%s", limit.name, limit.value, limit.unit))
+		}
+	}
+
+	return strings.Join(parts, " ")
+}

@@ -7,11 +7,14 @@ import (
 
 	"github.com/golang/mock/gomock"
 	g "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/core/steps/network"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
+	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
 func linkedInterface() *models.NetworkInterface {
@@ -372,4 +375,38 @@ func TestLinkAttachLearnPrefixes(t *testing.T) {
 
 	_, err := network.NewLinkAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
+}
+
+// TestLinkPolicyLogsTheChange logs at info level the egress policy and the rate limit that the
+// step puts in place on a link.
+func TestLinkPolicyLogsTheChange(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := linkedInterface()
+	iface.Egress = &models.EgressPolicy{Mode: models.EgressNone}
+	iface.RateLimit = &models.RateLimit{NewConnectionsPerSecond: 5}
+	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", Egress: "internet"}
+	svc := mock.NewMockLinkService(gomock.NewController(t))
+	svc.EXPECT().UpdateEgress(gomock.Any(), gomock.Any()).Return("none", nil)
+	svc.EXPECT().UpdateLimits(gomock.Any(), gomock.Any()).Return(nil)
+
+	logger, hook := logtest.NewNullLogger()
+	ctx := log.WithLogger(context.Background(), logrus.NewEntry(logger))
+
+	_, err := network.NewLinkPolicy(vmid, iface, status, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	var messages []string
+
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == logrus.InfoLevel {
+			messages = append(messages, entry.Message)
+		}
+	}
+
+	g.Expect(messages).To(g.ContainElements(
+		"put the egress policy mode=none allow=[] deny=[] in place on link flnk00000001",
+		"put the rate limit new_connections=5/s in place on link flnk00000001",
+	))
 }

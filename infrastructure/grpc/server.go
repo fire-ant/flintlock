@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -280,6 +282,10 @@ func (s *server) UpdateNetworkPolicy(
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
 
+	// The caller goes with the logger of the request, so that the log of the change names it.
+	logger = logger.WithField("caller", callerOf(ctx))
+	ctx = log.WithLogger(ctx, logger)
+
 	logger.Infof("updating the network policy of interface %s of microvm %s", req.DeviceId, req.Uid)
 
 	updated, err := s.commandUC.UpdateNetworkPolicy(ctx, req.Uid, req.DeviceId, models.NetworkPolicyUpdate{
@@ -386,4 +392,22 @@ func convertInterfaceNetworkState(state ports.InterfaceNetworkState) *mvmv1.Inte
 	}
 
 	return converted
+}
+
+// callerOf describes the caller of a request for a log: its address, and the subject of its
+// client certificate when it authenticated with one.
+func callerOf(ctx context.Context) string {
+	caller, ok := peer.FromContext(ctx)
+	if !ok || caller.Addr == nil {
+		return "unknown"
+	}
+
+	text := caller.Addr.String()
+
+	if info, ok := caller.AuthInfo.(credentials.TLSInfo); ok && len(info.State.VerifiedChains) > 0 &&
+		len(info.State.VerifiedChains[0]) > 0 {
+		text += " " + info.State.VerifiedChains[0][0].Subject.String()
+	}
+
+	return text
 }

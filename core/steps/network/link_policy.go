@@ -74,6 +74,8 @@ func (s *linkPolicy) Do(ctx context.Context) ([]planner.Procedure, error) {
 			return nil, fmt.Errorf("updating the egress policy of interface %s: %w", s.iface.GuestDeviceName, err)
 		}
 
+		logger.Infof("put the egress policy %s in place on link %s", s.iface.Egress.Summary(), s.status.HostDeviceName)
+
 		s.status.Egress = text
 		s.status.Policy = s.iface.Egress.Clone()
 	}
@@ -85,6 +87,8 @@ func (s *linkPolicy) Do(ctx context.Context) ([]planner.Procedure, error) {
 		if err != nil {
 			return nil, fmt.Errorf("updating the rate limit of interface %s: %w", s.iface.GuestDeviceName, err)
 		}
+
+		logger.Infof("put the rate limit %s in place on link %s", s.iface.RateLimit.Summary(), s.status.HostDeviceName)
 
 		s.status.RateLimit = s.iface.RateLimit.Clone()
 	}
