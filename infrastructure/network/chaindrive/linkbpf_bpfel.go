@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [33]uint64
+	Values [37]uint64
 }
 
 type linkbpfDropEvent struct {
@@ -49,6 +49,24 @@ type linkbpfFlowKey struct {
 	Pad       uint16
 	Guest     [16]uint8
 	Peer      [16]uint8
+}
+
+type linkbpfLimitSettings struct {
+	_           structs.HostLayout
+	OutBits     uint64
+	InBits      uint64
+	Packets     uint32
+	Connections uint32
+}
+
+type linkbpfLimitState struct {
+	_                 structs.HostLayout
+	NextOut           uint64
+	NextIn            uint64
+	PacketsTime       uint64
+	PacketsTokens     uint64
+	ConnectionsTime   uint64
+	ConnectionsTokens uint64
 }
 
 type linkbpfLinkConfig struct {
@@ -148,6 +166,8 @@ const (
 	linkbpfMapEventBudget     = "event_budget"
 	linkbpfMapEvents          = "events"
 	linkbpfMapFlows           = "flows"
+	linkbpfMapLimitState      = "limit_state"
+	linkbpfMapLimits          = "limits"
 	linkbpfMapMasqConfig      = "masq_config"
 	linkbpfMapNatIn           = "nat_in"
 	linkbpfMapNatOut          = "nat_out"
@@ -220,6 +240,8 @@ type linkbpfMapSpecs struct {
 	EventBudget *ebpf.MapSpec `ebpf:"event_budget"`
 	Events      *ebpf.MapSpec `ebpf:"events"`
 	Flows       *ebpf.MapSpec `ebpf:"flows"`
+	LimitState  *ebpf.MapSpec `ebpf:"limit_state"`
+	Limits      *ebpf.MapSpec `ebpf:"limits"`
 	MasqConfig  *ebpf.MapSpec `ebpf:"masq_config"`
 	NatIn       *ebpf.MapSpec `ebpf:"nat_in"`
 	NatOut      *ebpf.MapSpec `ebpf:"nat_out"`
@@ -260,6 +282,8 @@ type linkbpfMaps struct {
 	EventBudget *ebpf.Map `ebpf:"event_budget"`
 	Events      *ebpf.Map `ebpf:"events"`
 	Flows       *ebpf.Map `ebpf:"flows"`
+	LimitState  *ebpf.Map `ebpf:"limit_state"`
+	Limits      *ebpf.Map `ebpf:"limits"`
 	MasqConfig  *ebpf.Map `ebpf:"masq_config"`
 	NatIn       *ebpf.Map `ebpf:"nat_in"`
 	NatOut      *ebpf.Map `ebpf:"nat_out"`
@@ -274,6 +298,8 @@ func (m *linkbpfMaps) Close() error {
 		m.EventBudget,
 		m.Events,
 		m.Flows,
+		m.LimitState,
+		m.Limits,
 		m.MasqConfig,
 		m.NatIn,
 		m.NatOut,

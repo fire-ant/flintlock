@@ -169,6 +169,12 @@ enum counter {
 	COUNTER_FWD6_OUT,
 	COUNTER_FWD6_IN,
 	COUNTER_NDP_PROXY,
+	// what the limits of the guest dropped: bandwidth further ahead than the
+	// horizon, either way, packets a second and new connections a second
+	COUNTER_RATE_DROP_OUT_BANDWIDTH,
+	COUNTER_RATE_DROP_IN_BANDWIDTH,
+	COUNTER_RATE_DROP_PACKETS,
+	COUNTER_RATE_DROP_CONNECTIONS,
 	COUNTER_MAX,
 };
 
@@ -315,6 +321,46 @@ struct {
 	__type(key, __u32);
 	__type(value, struct counter_values);
 } counters SEC(".maps");
+
+// The limits of the guest, which an update changes while it runs; zero for
+// none. Bandwidth is paced with the earliest departure time of each packet,
+// which the fq qdiscs of the peer and the tap keep to.
+struct limit_settings {
+	__u64 out_bits; // a second, what the guest sends
+	__u64 in_bits;  // a second, what the guest gets
+	__u32 packets;  // a second, what the guest sends
+	__u32 connections; // new ones a second, that the guest opens
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct limit_settings);
+} limits SEC(".maps");
+
+// The state of the limits: the earliest departure of the next packet either
+// way, and the token buckets. The CPUs share it without a lock: a race lets
+// a packet a little early, which is harmless.
+struct limit_state {
+	__u64 next_out;
+	__u64 next_in;
+	__u64 packets_time;
+	__u64 packets_tokens;
+	__u64 connections_time;
+	__u64 connections_tokens;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct limit_state);
+} limit_state SEC(".maps");
+
+// How far ahead a paced packet may leave; one further is dropped, so a guest
+// that sends faster than its limit fills no queue.
+#define PACING_HORIZON (2 * NS_PER_SEC)
 
 // Connections that the guest opened, from its side, with the time of their
 // last packet, for a guest that gets replies only.
@@ -536,6 +582,73 @@ static __always_inline int tap_drop(enum counter counter)
 
 	return TC_ACT_SHOT;
 }
+
+static __always_inline struct limit_settings *limit_settings(void)
+{
+	__u32 zero = 0;
+
+	return bpf_map_lookup_elem(&limits, &zero);
+}
+
+static __always_inline struct limit_state *limit_state_of(void)
+{
+	__u32 zero = 0;
+
+	return bpf_map_lookup_elem(&limit_state, &zero);
+}
+
+// pace gives a packet the earliest time it may leave at bits a second, after
+// the packets before it. It returns -1 for a packet further ahead than the
+// horizon.
+static __always_inline int pace(struct __sk_buff *skb, __u64 bits, __u64 *next)
+{
+	__u64 now, at, delay;
+
+	if (!bits)
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	delay = (__u64)skb->len * 8 * NS_PER_SEC / bits;
+
+	at = *next;
+	if (at < now)
+		at = now;
+	if (at - now > PACING_HORIZON)
+		return -1;
+
+	*next = at + delay;
+
+	if (at > now)
+		bpf_skb_set_tstamp(skb, at, BPF_SKB_CLOCK_MONOTONIC);
+
+	return 0;
+}
+
+// take takes a token of a bucket of rate a second, which holds a second of
+// them.
+static __always_inline int take(__u64 *time, __u64 *tokens, __u32 rate)
+{
+	__u64 now, added;
+
+	if (!rate)
+		return 1;
+
+	now = bpf_ktime_get_ns();
+	added = (now - *time) * rate / NS_PER_SEC;
+
+	if (added) {
+		*tokens = *tokens + added > rate ? rate : *tokens + added;
+		*time = now;
+	}
+
+	if (!*tokens)
+		return 0;
+
+	(*tokens)--;
+
+	return 1;
+}
+
 
 // The value of a shared address in the sources map, which another guest of
 // the group may hold.
@@ -970,6 +1083,16 @@ int tap_in(struct __sk_buff *skb)
 	// another MAC would reach the host as a frame for another host.
 	if (bpf_skb_store_bytes(skb, 0, zero, ETH_ALEN_, 0) < 0)
 		return tap_drop(COUNTER_TAP_DROP_L2);
+
+	// The bandwidth that the guest sends at: the fq qdisc of the peer keeps
+	// the time that the packet may leave at.
+	{
+		struct limit_settings *lim = limit_settings();
+		struct limit_state *st = limit_state_of();
+
+		if (lim && st && pace(skb, lim->out_bits, &st->next_out) < 0)
+			return tap_drop(COUNTER_RATE_DROP_OUT_BANDWIDTH);
+	}
 
 	count(COUNTER_TAP_FORWARD);
 
@@ -1428,7 +1551,9 @@ static __attribute__((noinline)) void record_out_flow(const struct packet *pkt)
 	struct flow_key key = {};
 	__u64 now;
 
-	if (!cfg.ingress_replies || !pkt->has_ports || pkt->fragment)
+	struct limit_settings *lim = limit_settings();
+
+	if ((!cfg.ingress_replies && !(lim && lim->connections)) || !pkt->has_ports || pkt->fragment)
 		return;
 
 	key.family = pkt->family;
@@ -1440,6 +1565,50 @@ static __attribute__((noinline)) void record_out_flow(const struct packet *pkt)
 
 	now = bpf_ktime_get_ns();
 	bpf_map_update_elem(&out_flows, &key, &now, BPF_ANY);
+}
+
+// opens reports whether a packet of the guest opens a connection.
+static __always_inline int opens(const struct packet *pkt)
+{
+	struct flow_key key = {};
+
+	if (pkt->protocol == IPPROTO_TCP)
+		return pkt->syn_only;
+
+	if (!pkt->has_ports || pkt->fragment)
+		return 0;
+	if (pkt->is_icmp &&
+	    pkt->icmp_type != (pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REQUEST_ : ICMPV6_ECHO_REQUEST_))
+		return 0;
+
+	key.family = pkt->family;
+	key.protocol = pkt->protocol;
+	key.guest_port = pkt->sport;
+	key.peer_port = pkt->dport;
+	__builtin_memcpy(key.guest, pkt->saddr, 16);
+	__builtin_memcpy(key.peer, pkt->daddr, 16);
+
+	return bpf_map_lookup_elem(&out_flows, &key) == NULL;
+}
+
+// within_limits takes the tokens of a packet of the guest, and returns the
+// counter of the limit that drops it, or 0.
+static __attribute__((noinline)) int within_limits(const struct packet *pkt)
+{
+	struct limit_settings *lim = limit_settings();
+	struct limit_state *st = limit_state_of();
+
+	if (!lim || !st || (!lim->packets && !lim->connections))
+		return 0;
+
+	if (!take(&st->packets_time, &st->packets_tokens, lim->packets))
+		return COUNTER_RATE_DROP_PACKETS;
+
+	if (lim->connections && opens(pkt) &&
+	    !take(&st->connections_time, &st->connections_tokens, lim->connections))
+		return COUNTER_RATE_DROP_CONNECTIONS;
+
+	return 0;
 }
 
 // out_forward passes what the policy allows, through the masquerade if it
@@ -1658,6 +1827,10 @@ int guest_out(struct __sk_buff *skb)
 	if (!bpf_map_lookup_elem(&sources, &key))
 		return out_drop(&pkt, COUNTER_OUT_DROP_SOURCE);
 
+	ret = within_limits(&pkt);
+	if (ret)
+		return out_drop(&pkt, (enum counter)ret);
+
 	if (pkt.source_route)
 		return out_drop(&pkt, COUNTER_OUT_DROP_PROTOCOL);
 
@@ -1769,6 +1942,18 @@ int guest_in(struct __sk_buff *skb)
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0) {
 		drop(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, &pkt);
 		return NETKIT_DROP_;
+	}
+
+	// The bandwidth that the guest gets at: the fq qdisc of the tap keeps the
+	// time that the packet may leave at.
+	{
+		struct limit_settings *lim = limit_settings();
+		struct limit_state *st = limit_state_of();
+
+		if (lim && st && pace(skb, lim->in_bits, &st->next_in) < 0) {
+			drop(COUNTER_RATE_DROP_IN_BANDWIDTH, DIRECTION_IN, &pkt);
+			return NETKIT_DROP_;
+		}
 	}
 
 	count(COUNTER_IN_FORWARD);

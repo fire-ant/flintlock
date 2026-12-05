@@ -19,9 +19,10 @@ const (
 const maxInterfaceName = 15
 
 var (
-	errInvalidSpec = errors.New("chaindrive: invalid link specification")
-	errNoSource    = errors.New("chaindrive: the guest has no address or routed prefix")
-	errDuplicate   = errors.New("chaindrive: an address or prefix is given twice")
+	errInvalidSpec   = errors.New("chaindrive: invalid link specification")
+	errInvalidLimits = errors.New("chaindrive: invalid limits")
+	errNoSource      = errors.New("chaindrive: the guest has no address or routed prefix")
+	errDuplicate     = errors.New("chaindrive: an address or prefix is given twice")
 )
 
 // Spec describes the link of one microVM in a routed segment (ADR 1437).
@@ -78,6 +79,9 @@ type Spec struct {
 	// leaves with the address of the masquerade. Nil means none. The link
 	// shares the state of the masquerade with the other links of its network.
 	Masquerade *Masquerade
+	// Limits are the limits of the bandwidth, packets and new connections of the guest. Nil
+	// is none. UpdateLimits changes them while the guest runs.
+	Limits *Limits
 	// IngressRepliesOnly lets the guest get only replies to the connections that it opened,
 	// and the ICMP errors about them: nobody can open a connection to it.
 	IngressRepliesOnly bool
@@ -101,6 +105,10 @@ func (s *Spec) setDefaults() {
 
 // validate checks a spec with its defaults set.
 func (s *Spec) validate() error {
+	if err := s.Limits.validate(); err != nil {
+		return err
+	}
+
 	for _, name := range []struct{ field, value string }{
 		{"HostName", s.HostName}, {"PeerName", s.PeerName}, {"TapName", s.TapName}, {"VRF", s.VRF},
 	} {
@@ -282,6 +290,40 @@ func validateInterfaceName(name string) error {
 		return fmt.Errorf("%q is not a valid name", name)
 	case strings.ContainsAny(name, "/: \t\n"):
 		return fmt.Errorf("%q contains a character that is not allowed", name)
+	}
+
+	return nil
+}
+
+// Limits are the limits of the traffic of a guest; zero is no limit. The bandwidth is paced:
+// a packet leaves at the earliest time that the bandwidth allows, and one that would leave
+// more than two seconds ahead is dropped. Packets and new connections a second are token
+// buckets that hold a second of tokens, and drop what finds none.
+type Limits struct {
+	// OutBitsPerSecond is the bandwidth that the guest sends at.
+	OutBitsPerSecond uint64
+	// InBitsPerSecond is the bandwidth that the guest gets at.
+	InBitsPerSecond uint64
+	// PacketsPerSecond is the packets that the guest sends a second.
+	PacketsPerSecond uint32
+	// ConnectionsPerSecond is the connections that the guest opens a second: TCP SYNs, and
+	// UDP and ICMP echo to a destination that it has not sent to lately.
+	ConnectionsPerSecond uint32
+}
+
+// minBitsPerSecond is the least bandwidth a limit can have: a packet of 64 KiB then leaves
+// within the two seconds of the horizon.
+const minBitsPerSecond = 64 << 10 * 8 / 2
+
+func (l *Limits) validate() error {
+	if l == nil {
+		return nil
+	}
+
+	for _, bits := range []uint64{l.OutBitsPerSecond, l.InBitsPerSecond} {
+		if bits != 0 && bits < minBitsPerSecond {
+			return fmt.Errorf("%w: a bandwidth of %d bits a second is less than %d", errInvalidLimits, bits, minBitsPerSecond)
+		}
 	}
 
 	return nil

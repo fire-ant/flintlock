@@ -22,7 +22,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 6
+var layoutVersion uint64 = 7
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
@@ -42,6 +42,8 @@ const (
 	pinEvents      = "map_events"
 	pinEventBudget = "map_event_budget"
 	pinOutFlows    = "map_out_flows"
+	pinLimits      = "map_limits"
+	pinLimitState  = "map_limit_state"
 )
 
 var (
@@ -68,7 +70,7 @@ var afterStage func() error
 func pinNames() []string {
 	return []string{
 		pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinEvents, pinEventBudget,
-		pinOutFlows, pinLayout,
+		pinOutFlows, pinLimits, pinLimitState, pinLayout,
 	}
 }
 
@@ -105,6 +107,8 @@ func (l *Link) pinnedMaps() map[string]**ebpf.Map {
 		pinEvents:      &l.objs.Events,
 		pinEventBudget: &l.objs.EventBudget,
 		pinOutFlows:    &l.objs.OutFlows,
+		pinLimits:      &l.objs.Limits,
+		pinLimitState:  &l.objs.LimitState,
 	}
 }
 
@@ -295,11 +299,20 @@ func Adopt(spec Spec) (*Link, error) {
 		err = l.detachStale(netns)
 	}
 
-	// The egress policy is not the identity of the link: an adoption puts the policy of the
-	// spec in place, as an update would, so that a crash between an update of the link and the
-	// record of the new policy cannot strand the link.
+	// The egress policy and the limits are not the identity of the link: an adoption puts
+	// those of the spec in place, as an update would, so that a crash between an update of
+	// the link and the record of the new values cannot strand the link.
 	if err == nil {
 		err = l.reconcileRules()
+	}
+
+	if err == nil {
+		err = l.objs.Limits.Put(uint32(0), l.spec.Limits.settings())
+	}
+
+	// A link built before its devices had fq qdiscs gets them, for the limits.
+	if err == nil {
+		err = l.inOwnNamespace(func() error { return l.pacingQdiscs() })
 	}
 
 	if err != nil {
@@ -612,6 +625,7 @@ func (l *Link) upgrade() error {
 	replacements := map[string]*ebpf.Map{
 		"sources": l.objs.Sources, "rules": l.objs.Rules, "flows": l.objs.Flows, "counters": l.objs.Counters,
 		"events": l.objs.Events, "event_budget": l.objs.EventBudget, "out_flows": l.objs.OutFlows,
+		"limits": l.objs.Limits, "limit_state": l.objs.LimitState,
 	}
 	for name, m := range l.masqueradeMaps() {
 		replacements[name] = m

@@ -329,6 +329,25 @@ too big: `guest_out` records each connection that the guest opens in
 it as `in_drop_unsolicited`. A guest with a public IPv6 address is then not
 reachable from the internet, as a masqueraded IPv4 guest is not.
 
+## Limits of a guest
+
+`Spec.Limits`, which `UpdateLimits` changes while the guest runs, limits the
+traffic of a guest; zero is no limit:
+
+| Limit | How |
+| ----- | --- |
+| `OutBitsPerSecond`, `InBitsPerSecond` | pacing: `tap_in` and `guest_in` give each packet the earliest time that it may leave at, after the packets before it, and the fq qdiscs of the peer and the tap, which the link gives them, keep to it. A packet that would leave more than two seconds ahead is dropped, so a guest that sends faster than its limit fills no queue, and TCP adapts as to any bottleneck |
+| `PacketsPerSecond` | a token bucket of a second of packets in `guest_out`; what finds none is dropped |
+| `ConnectionsPerSecond` | a token bucket of a second of new connections in `guest_out`: a TCP SYN, or UDP or ICMP echo to a destination that the guest has not sent to lately; a dropped SYN is sent again by the guest a second later, when the bucket has filled |
+
+The limits are in a map, not in the frozen configuration, so an adoption
+puts those of the spec in place, as it does the egress policy. The drops
+count as `rate_drop_out_bandwidth`, `rate_drop_in_bandwidth`,
+`rate_drop_packets` and `rate_drop_connections`, and are drop events. The
+fq qdiscs live on the devices of the namespace of the microVM, which
+flintlock owns; the host and its uplink need none. Chained links have no
+limits.
+
 ## Observing a link
 
 A link and a masquerade keep what shows how their traffic goes, in maps that

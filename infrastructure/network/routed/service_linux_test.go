@@ -232,7 +232,7 @@ func TestAttachAndDetach(t *testing.T) {
 	g.Expect(attachment.Namespace).To(g.Equal(filepath.Join(h.namespaceDir, "flintlock-01J0000000000000000000TEST")))
 	g.Expect(svc.Holds(ctx, attachment.HostDeviceName)).To(g.BeTrue())
 	g.Expect(pinsOf(t, h)).To(g.ConsistOf("link_tap_in", "link_guest_out", "link_guest_in",
-		"map_sources", "map_rules", "map_flows", "map_counters", "map_events", "map_event_budget", "map_out_flows", "layout"))
+		"map_sources", "map_rules", "map_flows", "map_counters", "map_events", "map_event_budget", "map_out_flows", "map_limits", "map_limit_state", "layout"))
 	g.Expect(attachment.TapName).To(g.Equal(chaindrive.DefaultTapName))
 	g.Expect(attachment.MAC).To(g.Equal("02:00:00:00:00:09"))
 	g.Expect(attachment.RouteMTU).To(g.Equal(1450))
@@ -392,7 +392,7 @@ func TestAttachRefusesAnotherPinnedLink(t *testing.T) {
 	primary, err := netlink.LinkByName(first.HostDeviceName)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(primary.Attrs().Index).To(g.Equal(first.Index), "the link is the one built first")
-	g.Expect(pinsOf(t, h)).To(g.HaveLen(11))
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(13))
 	g.Expect(after.Holds(ctx, first.HostDeviceName)).To(g.BeFalse())
 
 	g.Expect(after.Detach(ctx, detachInput(t, first))).To(g.Succeed())
@@ -424,7 +424,7 @@ func TestAttachRebuildsALinkThatIsGone(t *testing.T) {
 	second, err := after.Attach(ctx, input)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(second.Index).NotTo(g.Equal(first.Index), "a new link")
-	g.Expect(pinsOf(t, h)).To(g.HaveLen(11))
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(13))
 	g.Expect(after.Detach(ctx, detachInput(t, second))).To(g.Succeed())
 }
 

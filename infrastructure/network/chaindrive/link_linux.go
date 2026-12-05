@@ -82,6 +82,12 @@ type Counters struct {
 	Fwd6Out  uint64
 	Fwd6In   uint64
 	NDPProxy uint64
+	// What the limits of the guest dropped: bandwidth further ahead than the horizon either
+	// way, packets a second, and new connections a second.
+	RateDropOutBandwidth uint64
+	RateDropInBandwidth  uint64
+	RateDropPackets      uint64
+	RateDropConnections  uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -339,6 +345,10 @@ func (l *Link) setUpNamespace() error {
 			return fmt.Errorf("bringing %s up: %w", name, err)
 		}
 
+		if err := pacingQdisc(device); err != nil {
+			return err
+		}
+
 		if name == l.spec.TapName {
 			l.tapIndex = device.Attrs().Index
 		} else {
@@ -369,6 +379,43 @@ func forwarding(family, name string) bool {
 	raw, err := os.ReadFile("/proc/sys/net/" + family + "/conf/" + name + "/forwarding")
 
 	return err == nil && strings.TrimSpace(string(raw)) == "1"
+}
+
+// pacingQdiscs gives the tap and the peer of the link their fq qdiscs, in the namespace of
+// the microVM.
+func (l *Link) pacingQdiscs() error {
+	for _, name := range []string{l.spec.TapName, l.spec.PeerName} {
+		device, err := netlink.LinkByName(name)
+		if err != nil {
+			return fmt.Errorf("finding %s: %w", name, err)
+		}
+
+		if err := pacingQdisc(device); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// pacingQdisc gives a device of the namespace of the microVM an fq qdisc, which keeps to the
+// earliest departure times that the programs give the packets of a guest with limits on its
+// bandwidth: the peer for what the guest sends, the tap for what it gets. A packet without
+// one leaves at once.
+func pacingQdisc(device netlink.Link) error {
+	fq := &netlink.Fq{
+		QdiscAttrs: netlink.QdiscAttrs{
+			LinkIndex: device.Attrs().Index, Handle: netlink.MakeHandle(1, 0), Parent: netlink.HANDLE_ROOT,
+		},
+		Pacing:          1,
+		FlowPacketLimit: 1000,
+	}
+
+	if err := netlink.QdiscReplace(fq); err != nil {
+		return fmt.Errorf("giving %s an fq qdisc: %w", device.Attrs().Name, err)
+	}
+
+	return nil
 }
 
 // disableIPv6 turns IPv6 off on a device of the current network namespace.
@@ -543,6 +590,10 @@ func (l *Link) load() error {
 		return errors.Join(err, l.objs.Close())
 	}
 
+	if err := l.objs.Limits.Put(uint32(0), l.spec.Limits.settings()); err != nil {
+		return errors.Join(fmt.Errorf("writing the limits: %w", err), l.objs.Close())
+	}
+
 	return nil
 }
 
@@ -712,6 +763,40 @@ func (l *Link) route(prefix netip.Prefix) *netlink.Route {
 	}
 }
 
+// settings are the limits as the programs read them.
+func (l *Limits) settings() linkbpfLimitSettings {
+	if l == nil {
+		return linkbpfLimitSettings{}
+	}
+
+	return linkbpfLimitSettings{
+		OutBits: l.OutBitsPerSecond, InBits: l.InBitsPerSecond,
+		Packets: l.PacketsPerSecond, Connections: l.ConnectionsPerSecond,
+	}
+}
+
+// UpdateLimits puts limits in place on the link while the guest runs. Nil lifts them.
+func (l *Link) UpdateLimits(limits *Limits) error {
+	if err := limits.validate(); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return errClosed
+	}
+
+	if err := l.objs.Limits.Put(uint32(0), limits.settings()); err != nil {
+		return fmt.Errorf("writing the limits: %w", err)
+	}
+
+	l.spec.Limits = limits
+
+	return nil
+}
+
 // UpdateEgress replaces the egress policy. Every intermediate state is at
 // most as permissive as the old or the new policy. If a change fails, the
 // changes before it are rolled back, and the old policy stays.
@@ -812,6 +897,8 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		NATOut: total[21], NATDrop: total[22], NATIn: total[23], NATInMiss: total[24],
 		OutBytes: total[25], InBytes: total[26], EventSkipped: total[27], EventLost: total[28],
 		InDropUnsolicited: total[29], Fwd6Out: total[30], Fwd6In: total[31], NDPProxy: total[32],
+		RateDropOutBandwidth: total[33], RateDropInBandwidth: total[34], RateDropPackets: total[35],
+		RateDropConnections: total[36],
 	}, nil
 }
 
