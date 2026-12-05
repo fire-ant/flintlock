@@ -75,9 +75,14 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	// the guest matches: cloud-init applies it on the first boot of the instance only.
 	input := ports.RoutedAttachInput{
 		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
-		// What the guest saw of its link stays for its life.
-		Gateway: s.status.Gateway, MTU: s.status.RouteMTU,
 		CallerNetworkConfig: s.callerNetworkConfig,
+	}
+
+	// What the guest saw of its link stays for its life.
+	if s.status.HostDeviceName != "" {
+		input.Recorded = true
+		input.Gateway, input.MTU, input.Egress = s.status.Gateway, s.status.RouteMTU, s.status.Egress
+		input.Nameservers = s.status.Nameservers
 	}
 	if input.MAC == "" {
 		input.MAC = s.status.MACAddress
@@ -85,7 +90,9 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 
 	if s.iface.StaticAddress != nil {
 		input.Address = s.iface.StaticAddress.Address
-		input.Nameservers = s.iface.StaticAddress.Nameservers
+		if !input.Recorded {
+			input.Nameservers = s.iface.StaticAddress.Nameservers
+		}
 
 		if s.iface.StaticAddress.Gateway != nil {
 			input.AddressGateway = string(*s.iface.StaticAddress.Gateway)
@@ -104,6 +111,8 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.TapName = attachment.TapName
 	s.status.RouteMTU = attachment.RouteMTU
 	s.status.Gateway = attachment.Gateway
+	s.status.Egress = attachment.Egress
+	s.status.Nameservers = attachment.Nameservers
 
 	return nil, nil
 }

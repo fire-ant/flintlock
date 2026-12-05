@@ -139,6 +139,13 @@ type compiledRule struct {
 
 // compileEgress turns a policy into trie entries. A nil policy allows every
 // destination except the metadata services.
+// Validate reports whether the policy compiles to rules.
+func (p *EgressPolicy) Validate() error {
+	_, err := compileEgress(p)
+
+	return err
+}
+
 func compileEgress(p *EgressPolicy) ([]compiledRule, error) {
 	rules := ruleSet{}
 

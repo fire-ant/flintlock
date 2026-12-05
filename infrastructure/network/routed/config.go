@@ -45,6 +45,11 @@ type Network struct {
 	RouteMTU int
 	// Mark is the tenant mark of the network (ADR 1437).
 	Mark chaindrive.Mark
+	// Egress is the egress policy of the guests, with the DNS servers of the network allowed
+	// through it; empty allows every destination but the metadata services.
+	Egress egressPolicy
+	// DNS are the DNS servers that the guests get when their interface names none.
+	DNS []netip.Addr
 	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
 	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
 	// which every distribution can configure, and the link answers their DHCP. Zero means
@@ -52,17 +57,22 @@ type Network struct {
 	Gateway netip.Prefix
 }
 
-// ParseNetwork parses a routed network from
-// NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]][,gateway=ADDRESS/PREFIX], such as
-// infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000,gateway=10.100.1.1/24. The mask defaults to
-// DefaultMarkMask and the value to 0.
+// ParseNetwork parses a routed network from NAME=VRF and options, separated by commas:
+//
+//   - mtu=MTU: the MTU of the guests;
+//   - mark=VALUE[/MASK]: the tenant mark; the mask defaults to DefaultMarkMask;
+//   - gateway=ADDRESS/PREFIX: the gateway of the guests, in their prefix;
+//   - egress=none|internet|allow: the egress policy of the guests;
+//   - allow=PREFIX[:PROTO:FIRST[-LAST][+...]] and deny=PREFIX: rules of the policy, repeated;
+//   - dns=ADDRESS: a DNS server of the guests, repeated, which the policy lets through.
+//
+// For example: sandbox=vrf-sandbox,gateway=100.64.0.1/16,egress=internet,dns=100.64.0.53.
 func ParseNetwork(value string) (Network, error) {
 	fields := strings.Split(value, ",")
 
 	name, vrf, ok := strings.Cut(fields[0], "=")
 	if !ok || name == "" || vrf == "" {
-		return Network{}, fmt.Errorf("%w %q: want NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]][,gateway=ADDRESS/PREFIX]",
-			errInvalidNetwork, value)
+		return Network{}, fmt.Errorf("%w %q: want NAME=VRF[,OPTION=VALUE...]", errInvalidNetwork, value)
 	}
 
 	network := Network{Name: name, VRF: vrf, Mark: chaindrive.Mark{Mask: DefaultMarkMask}}
@@ -82,6 +92,16 @@ func ParseNetwork(value string) (Network, error) {
 			network.Mark, err = parseMark(val)
 		case "gateway":
 			network.Gateway, err = parseGateway(val)
+		case "egress":
+			network.Egress.mode = val
+		case "allow":
+			network.Egress.allow = append(network.Egress.allow, val)
+		case "deny":
+			network.Egress.deny = append(network.Egress.deny, val)
+		case "dns":
+			var server netip.Addr
+			server, err = netip.ParseAddr(val)
+			network.DNS = append(network.DNS, server)
 		default:
 			err = errors.New("unknown option")
 		}
@@ -89,6 +109,12 @@ func ParseNetwork(value string) (Network, error) {
 		if err != nil {
 			return Network{}, fmt.Errorf("%w %q: %s: %w", errInvalidNetwork, value, field, err)
 		}
+	}
+
+	network.Egress = network.Egress.withDNS(network.DNS)
+
+	if _, err := network.Egress.policy(); err != nil {
+		return Network{}, fmt.Errorf("%w %q: %w", errInvalidNetwork, value, err)
 	}
 
 	return network, nil

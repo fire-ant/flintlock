@@ -185,8 +185,13 @@ func configureRoutedEthernet(
 	eth.DHCP4 = firecracker.Bool(false)
 	eth.DHCP6 = firecracker.Bool(false)
 
-	if len(iface.StaticAddress.Nameservers) > 0 {
-		eth.Nameservers = network.Nameservers{Addresses: slices.Clone(iface.StaticAddress.Nameservers)}
+	nameservers := status.Nameservers
+	if len(nameservers) == 0 {
+		nameservers = iface.StaticAddress.Nameservers
+	}
+
+	if len(nameservers) > 0 {
+		eth.Nameservers = network.Nameservers{Addresses: slices.Clone(nameservers)}
 	}
 
 	return nil

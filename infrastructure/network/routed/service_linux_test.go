@@ -517,3 +517,50 @@ func TestSweepRemovesTheLinksOfMicroVMsThatAreGone(t *testing.T) {
 		VMID: *live, HostDeviceName: kept.HostDeviceName, Namespace: kept.Namespace,
 	})).To(g.Succeed())
 }
+
+// TestAttachKeepsWhatTheGuestGot restarts the service with a network whose gateway, MTU,
+// egress policy and DNS servers changed, and attaches an interface again with what its guest
+// got first, as the attach step does from its status: the link is adopted as the guest knows
+// it, and not refused for the new configuration of the network.
+func TestAttachKeepsWhatTheGuestGot(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+
+	before, err := routed.ParseNetwork(vrfName + "=" + vrfName +
+		",mtu=1450,gateway=10.100.1.1/24,egress=internet,dns=10.100.0.53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	before.Name = "sandbox"
+
+	after, err := routed.ParseNetwork(vrfName + "=" + vrfName +
+		",mtu=9000,gateway=10.100.0.1/16,egress=none,dns=10.100.0.54")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	after.Name = "sandbox"
+
+	first := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{before}})
+	input := ports.RoutedAttachInput{VMID: vmid(t), Network: "sandbox", Address: "10.100.1.2/24"}
+
+	got, err := first.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(got.Gateway).To(g.Equal("10.100.1.1/24"))
+	g.Expect(got.RouteMTU).To(g.Equal(1450))
+	g.Expect(got.Egress).To(g.Equal("internet;allow=10.100.0.53/32:udp:53+tcp:53"))
+	g.Expect(got.Nameservers).To(g.Equal([]string{"10.100.0.53"}))
+
+	restarted := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{after}})
+
+	recorded := input
+	recorded.MAC, recorded.Recorded = got.MAC, true
+	recorded.Gateway, recorded.MTU, recorded.Egress, recorded.Nameservers = got.Gateway, got.RouteMTU, got.Egress, got.Nameservers
+
+	again, err := restarted.Attach(ctx, recorded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(again.Index).To(g.Equal(got.Index), "adopted, not built again")
+	g.Expect(*again).To(g.Equal(*got))
+	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
+}

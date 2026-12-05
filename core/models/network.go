@@ -87,9 +87,16 @@ type NetworkInterfaceStatus struct {
 	RouteMTU int `json:"route_mtu,omitempty"`
 	// Gateway is the IPv4 gateway of the guest on a routed interface, with the prefix of the
 	// link, such as 10.100.1.1/24, or empty for the link-local gateway. With a gateway, the
-	// link answers DHCP of the guest. It and RouteMTU stay as they were when the interface
-	// was attached first, for the life of the microVM.
+	// link answers DHCP of the guest.
 	Gateway string `json:"gateway,omitempty"`
+	// Egress is the egress policy of the guest on a routed interface, as its network gave it,
+	// or empty for the default policy.
+	Egress string `json:"egress,omitempty"`
+	// Nameservers are the DNS servers of the guest on a routed interface: those of its
+	// address, or of its network.
+	Nameservers []string `json:"nameservers,omitempty"`
+	// RouteMTU, Gateway, Egress and Nameservers stay as they were when the interface was
+	// attached first, for the life of the microVM: they are frozen in its link.
 }
 
 // NetworkInterfaceStatuses is a collection of network interfaces.

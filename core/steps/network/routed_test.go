@@ -85,7 +85,7 @@ func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
 	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
 	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: reverseMACAddress,
-		Gateway: "10.100.0.1/16", MTU: 9000, CallerNetworkConfig: true,
+		Recorded: true, Gateway: "10.100.0.1/16", MTU: 9000, CallerNetworkConfig: true,
 	}).Return(&ports.RoutedAttachment{
 		HostDeviceName: "flnk00000001", MAC: reverseMACAddress, Gateway: "10.100.0.1/16", RouteMTU: 9000,
 	}, nil)

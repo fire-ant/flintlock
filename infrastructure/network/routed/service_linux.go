@@ -106,6 +106,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
+	egress, err := guest.egress.policy()
+	if err != nil {
+		return nil, err
+	}
+
 	uid := input.VMID.UID()
 	hostName := hostNameFor(uid)
 	namespace := s.namespacePath(uid)
@@ -121,7 +126,8 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		// A guest with a gateway in its prefix can configure itself with DHCP.
 		DHCP:        guest.gateway.IsValid(),
 		MTU:         guest.mtu,
-		Nameservers: guest.nameservers,
+		Nameservers: guest.dhcpNameservers(),
+		Egress:      egress,
 	}
 
 	attachment := &ports.RoutedAttachment{
@@ -130,6 +136,8 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		TapName:        chaindrive.DefaultTapName,
 		MAC:            mac.String(),
 		RouteMTU:       guest.mtu,
+		Egress:         guest.egress.String(),
+		Nameservers:    guest.nameservers,
 	}
 
 	if guest.gateway.IsValid() {
@@ -380,27 +388,57 @@ func deleteLinkByName(name string) error {
 type guest struct {
 	gateway     netip.Prefix
 	mtu         int
-	nameservers []netip.Addr
+	egress      egressPolicy
+	nameservers []string
 }
 
-// guestNetwork returns the gateway, MTU and DNS servers of the guest: those it got when the
-// interface was attached first, or those of the network. An address or gateway of the API
-// that disagrees with the gateway is an error, as is a guest that must use DHCP on a network
-// without a gateway.
-func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
-	result := guest{gateway: network.Gateway, mtu: network.RouteMTU}
+// dhcpNameservers are the IPv4 DNS servers that DHCP gives the guest.
+func (g guest) dhcpNameservers() []netip.Addr {
+	servers := []netip.Addr{}
 
-	if input.Gateway != "" {
-		gateway, err := netip.ParsePrefix(input.Gateway)
-		if err != nil {
-			return result, fmt.Errorf("parsing the gateway %s of the interface: %w", input.Gateway, err)
+	for _, value := range g.nameservers {
+		ns, err := netip.ParseAddr(value)
+		if err == nil && ns.Is4() && len(servers) < maxNameservers {
+			servers = append(servers, ns)
 		}
-
-		result.gateway = gateway
 	}
 
-	if input.MTU != 0 {
-		result.mtu = input.MTU
+	return servers
+}
+
+// guestNetwork returns the gateway, MTU, egress policy and DNS servers of the guest: those it
+// got when the interface was attached first, or those of the network and its address. An
+// address or gateway of the API that disagrees with the gateway is an error, as is a guest
+// that must use DHCP on a network without a gateway.
+func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
+	result := guest{
+		gateway: network.Gateway, mtu: network.RouteMTU, egress: network.Egress, nameservers: input.Nameservers,
+	}
+
+	if len(result.nameservers) == 0 && !input.Recorded {
+		for _, server := range network.DNS {
+			result.nameservers = append(result.nameservers, server.String())
+		}
+	}
+
+	if input.Recorded {
+		result.gateway, result.mtu = netip.Prefix{}, input.MTU
+
+		if input.Gateway != "" {
+			gateway, err := netip.ParsePrefix(input.Gateway)
+			if err != nil {
+				return result, fmt.Errorf("parsing the gateway %s of the interface: %w", input.Gateway, err)
+			}
+
+			result.gateway = gateway
+		}
+
+		egress, err := parseEgressText(input.Egress)
+		if err != nil {
+			return result, err
+		}
+
+		result.egress = egress
 	}
 
 	// The gateway is IPv4: an IPv6 guest keeps the link-local gateway fe80::1.
@@ -433,13 +471,6 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 		if gateway.Unmap() != result.gateway.Addr() {
 			return result, fmt.Errorf("%w: gateway %s, the gateway of the network is %s",
 				errNotTheNetwork, input.AddressGateway, result.gateway.Addr())
-		}
-	}
-
-	for _, value := range input.Nameservers {
-		ns, err := netip.ParseAddr(value)
-		if err == nil && ns.Is4() && len(result.nameservers) < maxNameservers {
-			result.nameservers = append(result.nameservers, ns)
 		}
 	}
 

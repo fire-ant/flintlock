@@ -169,12 +169,15 @@ type RoutedAttachInput struct {
 	// AddressGateway is the gateway of the address in the API, if it gives one. It must be
 	// the gateway of the network.
 	AddressGateway string
-	// Nameservers are the DNS servers that DHCP gives the guest.
+	// Nameservers are the DNS servers of the address. Empty means those of the network.
 	Nameservers []string
-	// Gateway and MTU are those that the interface got when it was attached first, which
-	// stay for the life of the microVM. Empty and 0 mean those of the network.
-	Gateway string
-	MTU     int
+	// Recorded is true when the interface was attached before: Gateway, MTU, Egress and
+	// Nameservers are then those it got, for the life of the microVM, empty or not, and the
+	// network does not change them.
+	Recorded bool
+	Gateway  string
+	MTU      int
+	Egress   string
 	// CallerNetworkConfig is true when flintlockd does not write the network-config of the
 	// guest. The guest must then configure itself with DHCP, which needs a network with a
 	// gateway.
@@ -197,6 +200,10 @@ type RoutedAttachment struct {
 	// Gateway is the IPv4 gateway of the guest with the prefix of the link, or empty for the
 	// link-local gateway.
 	Gateway string
+	// Egress is the egress policy of the guest, or empty for the default policy.
+	Egress string
+	// Nameservers are the DNS servers of the guest.
+	Nameservers []string
 }
 
 type RoutedDetachInput struct {

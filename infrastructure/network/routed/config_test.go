@@ -1,6 +1,7 @@
 package routed_test
 
 import (
+	"net/netip"
 	"testing"
 
 	g "github.com/onsi/gomega"
@@ -57,6 +58,49 @@ func TestParseNetworkRejects(t *testing.T) {
 	for _, value := range []string{
 		"", "infra", "=vrf", "infra=", "infra=vrf,mtu=abc", "infra=vrf,mtu=10", "infra=vrf,size=3",
 		"infra=vrf,mark=0x1", "infra=vrf,mark=0x10000/0", "infra=vrf,mark=x",
+	} {
+		t.Run(value, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			_, err := routed.ParseNetwork(value)
+			g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")))
+		})
+	}
+}
+
+func TestParseNetworkEgress(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, err := routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,egress=internet," +
+		"allow=192.168.7.0/24:tcp:443+tcp:8000-8100,deny=203.0.113.0/24,dns=100.64.0.53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.DNS).To(g.Equal([]netip.Addr{netip.MustParseAddr("100.64.0.53")}))
+	g.Expect(routed.EgressText(network)).To(g.Equal(
+		"internet;allow=192.168.7.0/24:tcp:443+tcp:8000-8100;allow=100.64.0.53/32:udp:53+tcp:53;deny=203.0.113.0/24"))
+
+	policy, err := routed.EgressPolicy(network)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(policy.Mode).To(g.Equal(chaindrive.EgressInternet))
+	g.Expect(policy.Allow).To(g.HaveLen(2))
+	g.Expect(policy.Allow[0].Ports).To(g.Equal([]chaindrive.PortRange{
+		{Protocol: chaindrive.ProtocolTCP, First: 443, Last: 443}, {Protocol: chaindrive.ProtocolTCP, First: 8000, Last: 8100},
+	}))
+	g.Expect(policy.Deny).To(g.Equal([]netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}))
+
+	plain, err := routed.ParseNetwork("plain=vrf-plain,dns=10.0.0.53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(routed.EgressText(plain)).To(g.BeEmpty(), "no policy, so nothing to let DNS through")
+}
+
+func TestParseNetworkEgressRejects(t *testing.T) {
+	for _, value := range []string{
+		"x=v,egress=everything",
+		"x=v,allow=10.0.0.0/8",
+		"x=v,egress=allow,allow=10.0.0.0/8:icmp:1",
+		"x=v,egress=allow,allow=10.0.0.0/8:tcp",
+		"x=v,egress=allow,allow=10.0.0.0/8:tcp:99999",
+		"x=v,egress=internet,deny=nonsense",
+		"x=v,dns=nonsense",
 	} {
 		t.Run(value, func(t *testing.T) {
 			g.RegisterTestingT(t)
