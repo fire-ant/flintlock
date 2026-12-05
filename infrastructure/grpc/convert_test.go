@@ -303,4 +303,11 @@ func TestConvert_PortForwardsRoundTrip(t *testing.T) {
 
 	model.Network = "sandbox"
 	g.Expect(convertModelToNetworkInterface(model).PortForwards).To(g.Equal(iface.PortForwards))
+
+	// A port beyond 65535 is not cut down to another port: it is refused.
+	tooBig := &types.NetworkInterface{DeviceId: "eth0", PortForwards: []*types.PortForward{
+		{Protocol: types.PortRange_TCP, Port: 65536 + 80, GuestPort: 8000},
+	}}
+	g.Expect(models.ValidatePortForwards(convertNetworkInterfaceToModel(tooBig).PortForwards)).
+		To(g.MatchError(models.ErrInvalidPortForward))
 }

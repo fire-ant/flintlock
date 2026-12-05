@@ -135,7 +135,8 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
-	if len(input.PortForwards) > 0 && (!guest.masquerade || !addr.Is4()) {
+	// A guest without an IPv4 address has no masquerade.
+	if len(input.PortForwards) > 0 && !guest.masquerade {
 		return nil, fmt.Errorf("%w: port forwards need the masquerade of network %s and an IPv4 address",
 			errNoMasquerade, network.Name)
 	}

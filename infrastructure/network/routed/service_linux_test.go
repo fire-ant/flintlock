@@ -1355,8 +1355,9 @@ func TestDNSProxyLearns(t *testing.T) {
 }
 
 // TestAttachForwardsPorts attaches a guest with a port forward on a network with a
-// masquerade: the masquerade forwards the port to it, the detach removes the forward, and a
-// network without a masquerade refuses port forwards.
+// masquerade: the masquerade forwards the port to it, and the detach removes the forward,
+// whether the service holds the masquerade or reaches it through its pins. A network without a
+// masquerade, and a guest without an IPv4 address, refuse port forwards.
 func TestAttachForwardsPorts(t *testing.T) {
 	if !inOwnNetns(t) {
 		return
@@ -1387,6 +1388,22 @@ func TestAttachForwardsPorts(t *testing.T) {
 	state, err = chaindrive.ReadPinnedMasquerade(pinDir, 0)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(state.Forwards).To(g.BeEmpty(), "removed with the link")
+
+	// A restarted service, which has not built the masquerade, removes them through its pins.
+	got, err = masquerading.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 2), Network: "sandbox", PortForwards: web})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(masqueradingService(h).Detach(ctx, detachInput(t, got))).To(g.Succeed())
+
+	state, err = chaindrive.ReadPinnedMasquerade(pinDir, 0)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Forwards).To(g.BeEmpty(), "removed through the pins")
+
+	v6only := vmidN(t, 3)
+	_, err = masquerading.Attach(ctx, ports.RoutedAttachInput{
+		VMID: v6only, Network: "sandbox", Address: "2001:db8::5/128", PortForwards: web,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("port forwards need the masquerade")))
+	g.Expect(filepath.Join(h.namespaceDir, "flintlock-"+v6only.UID())).NotTo(g.BeAnExistingFile())
 
 	refused := vmid(t)
 	_, err = svc.Attach(ctx, ports.RoutedAttachInput{

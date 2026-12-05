@@ -110,6 +110,10 @@ func TestLink_portForward(t *testing.T) {
 	inUse.Port = 30081
 	gt.Expect(m.Forward(inUse)).To(g.MatchError(g.ContainSubstring("in use on the host")))
 
+	zero := forward
+	zero.Port = 0
+	gt.Expect(m.Forward(zero)).To(g.MatchError(g.ContainSubstring("invalid port forward")))
+
 	other := forward
 	other.Guest = netip.MustParseAddr("10.1.0.6")
 	gt.Expect(m.Forward(other)).To(g.MatchError(g.ContainSubstring("another guest")))
@@ -128,6 +132,33 @@ func TestLink_portForward(t *testing.T) {
 	gt.Expect(m.Forward(stale)).To(g.Succeed())
 	gt.Expect(m.Forward(forward)).To(g.Succeed(), "replacing the forward to a link that is gone")
 	gt.Expect(reaches()).To(g.Succeed())
+
+	// Another address of the host keeps the port: the forward is of the masquerade's address.
+	up, err := netlink.LinkByName("up0")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(netlink.AddrAdd(up, &netlink.Addr{IPNet: ipnet("192.0.2.3/24")})).To(g.Succeed())
+
+	host, err := net.Listen("tcp4", "192.0.2.3:30080")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = host.Close() })
+
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if conn, err := host.Accept(); err == nil {
+			accepted <- struct{}{}
+			_ = conn.Close()
+		}
+	}()
+
+	gt.Expect(inNetns(in.netns, func() error {
+		conn, err := net.DialTimeout("tcp", "192.0.2.3:30080", refused)
+		if err == nil {
+			_ = conn.Close()
+		}
+
+		return err
+	})).To(g.Succeed())
+	gt.Eventually(accepted, 5*time.Second).Should(g.Receive(), "the host, not the guest, got the connection")
 }
 
 // TestLink_portForwardIsNotANATPort gives a masquerade a single port and forwards it: a

@@ -32,6 +32,7 @@ import (
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	u "github.com/liquidmetal-dev/flintlock/test/e2e/utils"
 )
 
@@ -307,8 +308,9 @@ func runSandbox(
 		g.Expect(stateDir).NotTo(BeAnExistingFile())
 		g.Expect(exec.Command("ip", "link", "show", primary).Run()).To(HaveOccurred(), "the primary is gone")
 
-		_, err := fetchForward()
-		g.Expect(err).To(HaveOccurred(), "the port forward is gone")
+		masquerade, err := chaindrive.ReadPinnedMasquerade(filepath.Join(routedPinRoot, "_masquerade-"+sandboxNetwork), 0)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(masquerade.Forwards).To(BeEmpty(), "the port forward is gone")
 
 		return nil
 	}, "120s").Should(Succeed())
