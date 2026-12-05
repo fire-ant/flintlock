@@ -69,6 +69,13 @@
 #define ICMPV6_ECHO_REPLY_ 129
 #define ICMPV6_NEIGH_SOLICIT_ 135
 #define ICMPV6_NEIGH_ADVERT_ 136
+#define ICMPV6_MLD_QUERY_ 130
+#define ICMPV6_MLD_REPORT_ 131
+#define ICMPV6_MLD_DONE_ 132
+#define ICMPV6_ROUTER_SOLICIT_ 133
+#define ICMPV6_ROUTER_ADVERT_ 134
+#define ICMPV6_REDIRECT_ 137
+#define ICMPV6_MLD2_REPORT_ 143
 #define ND_OPT_SOURCE_LL_ADDR_ 1
 #define ND_OPT_TARGET_LL_ADDR_ 2
 #define ND_HOP_LIMIT 255
@@ -180,6 +187,18 @@ enum counter {
 	COUNTER_OUT_PASS_LEARNED,
 	// connections to a port forward of the masquerade sent on to the guest
 	COUNTER_FORWARD_IN,
+	// a bridged link: frames of the guest with a VLAN tag or another type
+	// than ARP, IPv4 or IPv6; ARP and neighbour discovery that claim an
+	// address or a MAC that is not the guest's; what only the routers and
+	// servers of the segment send, such as router advertisements, redirects,
+	// MLD queries and DHCP answers; the ARP, neighbour discovery and MLD that
+	// passed; and frames for another MAC, which the bridge floods to every
+	// port while it has not learned where the MAC is
+	COUNTER_OUT_DROP_L2,
+	COUNTER_OUT_DROP_NEIGHBOUR,
+	COUNTER_OUT_DROP_ROUTER,
+	COUNTER_OUT_PASS_NEIGHBOUR,
+	COUNTER_IN_DROP_L2,
 	COUNTER_MAX,
 };
 
@@ -1108,6 +1127,19 @@ static __always_inline int is_neighbour_solicitation(struct __sk_buff *skb)
 	return type == ICMPV6_NEIGH_SOLICIT_;
 }
 
+// pace_out gives a frame of the guest the time that it may leave at, for the
+// bandwidth that the guest sends at: the fq qdisc of the peer keeps it.
+static __always_inline int pace_out(struct __sk_buff *skb)
+{
+	struct limit_settings *lim = limit_settings();
+	struct limit_state *st = limit_state_of();
+
+	if (lim && st)
+		return pace(skb, lim->out_bits, &st->next_out);
+
+	return 0;
+}
+
 SEC("tcx/ingress")
 int tap_in(struct __sk_buff *skb)
 {
@@ -1123,10 +1155,13 @@ int tap_in(struct __sk_buff *skb)
 	if (!equal_config(eth.h_source, cfg.guest_mac, ETH_ALEN_))
 		return tap_drop(COUNTER_TAP_DROP_MAC);
 
-	// The main plugin of the chain owns the neighbours and the policy of a
-	// device that carries Ethernet, so the frames of the guest go to it as
-	// they are.
+	// The main plugin of a chain, or the peer of a bridged link, gets the
+	// frames of the guest as they are: on a device that carries Ethernet,
+	// the guest has neighbours of its own.
 	if (cfg.outer_l2) {
+		if (pace_out(skb) < 0)
+			return tap_drop(COUNTER_RATE_DROP_OUT_BANDWIDTH);
+
 		count(COUNTER_TAP_FORWARD);
 		return bpf_redirect(cfg.peer_ifindex, 0);
 	}
@@ -1165,15 +1200,8 @@ int tap_in(struct __sk_buff *skb)
 	if (bpf_skb_store_bytes(skb, 0, zero, ETH_ALEN_, 0) < 0)
 		return tap_drop(COUNTER_TAP_DROP_L2);
 
-	// The bandwidth that the guest sends at: the fq qdisc of the peer keeps
-	// the time that the packet may leave at.
-	{
-		struct limit_settings *lim = limit_settings();
-		struct limit_state *st = limit_state_of();
-
-		if (lim && st && pace(skb, lim->out_bits, &st->next_out) < 0)
-			return tap_drop(COUNTER_RATE_DROP_OUT_BANDWIDTH);
-	}
+	if (pace_out(skb) < 0)
+		return tap_drop(COUNTER_RATE_DROP_OUT_BANDWIDTH);
 
 	count(COUNTER_TAP_FORWARD);
 
@@ -1921,13 +1949,80 @@ static __attribute__((noinline)) int learned_allows(const struct packet *pkt)
 	       port_allowed(&entry->rule, pkt->protocol, pkt->dport);
 }
 
+// egress is the policy for an IP packet of the guest, which parse read into
+// pkt: its source, its limits and the rules for its destination.
+static __always_inline int egress(struct __sk_buff *skb, struct packet *pkt)
+{
+	enum counter reason = COUNTER_OUT_DROP_DENIED;
+	struct lpm_key key;
+	struct rule *rule;
+	int ret;
+
+	lpm_key(&key, pkt->family, pkt->saddr);
+	if (!bpf_map_lookup_elem(&sources, &key))
+		return out_drop(pkt, COUNTER_OUT_DROP_SOURCE);
+
+	ret = within_limits(pkt);
+	if (ret)
+		return out_drop(pkt, (enum counter)ret);
+
+	if (pkt->source_route)
+		return out_drop(pkt, COUNTER_OUT_DROP_PROTOCOL);
+
+	// An ICMP error, such as packet too big from a guest that routes a
+	// prefix, is checked as the packet that it answers, which must also be
+	// from a source of the guest. An error that quotes another kind of
+	// packet is checked as itself: only an allow of all traffic passes it.
+	if (is_icmp_error(pkt) && quoted_packet(skb, pkt) == 0) {
+		lpm_key(&key, pkt->family, pkt->saddr);
+		if (!bpf_map_lookup_elem(&sources, &key))
+			return out_drop(pkt, COUNTER_OUT_DROP_SOURCE);
+	}
+
+	lpm_key(&key, pkt->family, pkt->daddr);
+	rule = bpf_map_lookup_elem(&rules, &key);
+
+	if (rule && rule->action == ACTION_BLOCK)
+		return out_drop(pkt, COUNTER_OUT_DROP_BLOCKED);
+
+	// An address of a name that a rule allows, which the guest resolved,
+	// passes for the ports of the rule. A block, such as of the metadata
+	// services, decides before it.
+	if (learned_allows(pkt))
+		return out_forward(skb, pkt, COUNTER_OUT_PASS_LEARNED);
+
+	if (!rule)
+		return out_drop(pkt, COUNTER_OUT_DROP_DENIED);
+
+	if (rule->action == ACTION_ALLOW) {
+		if (rule->nports == 0)
+			return out_forward(skb, pkt, COUNTER_OUT_PASS);
+		if (pkt->fragment)
+			return out_drop(pkt, COUNTER_OUT_DROP_FRAGMENT);
+		if (pkt->has_ports && !pkt->is_icmp && port_allowed(rule, pkt->protocol, pkt->dport))
+			return out_forward(skb, pkt, COUNTER_OUT_PASS);
+		reason = COUNTER_OUT_DROP_PORT;
+	}
+
+	// A reply to a connection that a peer opened goes back the way the
+	// connection came: through the host, or, for a peer of the internet that
+	// came through a port forward, out of the masquerade from the port of the
+	// forward.
+	if (is_reply(pkt)) {
+		ret = masquerade(skb, pkt);
+		if (ret >= 0)
+			return ret;
+
+		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
+	}
+
+	return out_drop(pkt, reason);
+}
+
 SEC("netkit/peer")
 int guest_out(struct __sk_buff *skb)
 {
-	enum counter reason = COUNTER_OUT_DROP_DENIED;
 	struct packet pkt = {};
-	struct lpm_key key;
-	struct rule *rule;
 	int ret;
 
 	ret = parse(skb, &pkt);
@@ -1936,65 +2031,187 @@ int guest_out(struct __sk_buff *skb)
 	if (ret < 0)
 		return out_drop(&pkt, COUNTER_OUT_DROP_MALFORMED);
 
-	lpm_key(&key, pkt.family, pkt.saddr);
-	if (!bpf_map_lookup_elem(&sources, &key))
-		return out_drop(&pkt, COUNTER_OUT_DROP_SOURCE);
+	return egress(skb, &pkt);
+}
 
-	ret = within_limits(&pkt);
-	if (ret)
-		return out_drop(&pkt, (enum counter)ret);
+// ---------------------------------------------------------------------------
+// guest_out_l2: what the guest of a bridged link sends. The guest has the
+// neighbours of the segment, so it sends ARP, neighbour discovery and MLD,
+// which must not claim an address or a MAC that is not its own, and must not
+// speak for the routers and servers of the segment. Its IP goes through the
+// policy of a routed link, and on to the bridge.
 
-	if (pkt.source_route)
-		return out_drop(&pkt, COUNTER_OUT_DROP_PROTOCOL);
+static __always_inline int l2_drop(enum counter counter)
+{
+	count(counter);
+	report(counter, DIRECTION_OUT, 0, 0, 0, 0, NULL, NULL);
 
-	// An ICMP error, such as packet too big from a guest that routes a
-	// prefix, is checked as the packet that it answers, which must also be
-	// from a source of the guest. An error that quotes another kind of
-	// packet is checked as itself: only an allow of all traffic passes it.
-	if (is_icmp_error(&pkt) && quoted_packet(skb, &pkt) == 0) {
-		lpm_key(&key, pkt.family, pkt.saddr);
-		if (!bpf_map_lookup_elem(&sources, &key))
-			return out_drop(&pkt, COUNTER_OUT_DROP_SOURCE);
+	return NETKIT_DROP_;
+}
+
+static __always_inline int is_source(__u8 family, const __u8 *addr)
+{
+	struct lpm_key key;
+
+	lpm_key(&key, family, addr);
+
+	return bpf_map_lookup_elem(&sources, &key) != NULL;
+}
+
+static __always_inline int is_ipv6_link_local(const __u8 *addr)
+{
+	return addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80;
+}
+
+// l2_arp checks the ARP of the guest: a request or reply for IPv4 over
+// Ethernet, from the MAC of the guest and an address of it, or a probe from no
+// address.
+static __noinline int l2_arp(struct __sk_buff *skb)
+{
+	struct arp_ipv4 arp;
+
+	if (bpf_skb_load_bytes(skb, sizeof(struct ethhdr), &arp, sizeof(arp)) < 0 ||
+	    arp.htype != bpf_htons(1) || arp.ptype != bpf_htons(ETH_P_IP) || arp.hlen != ETH_ALEN_ ||
+	    arp.plen != 4 || (arp.oper != bpf_htons(1) && arp.oper != bpf_htons(2)))
+		return l2_drop(COUNTER_OUT_DROP_L2);
+
+	if (!equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
+		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+
+	if (!(arp.spa == 0 && arp.oper == bpf_htons(1)) && !is_source(FAMILY_IPV4, (const __u8 *)&arp.spa))
+		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+
+	return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+}
+
+// l2_link_layer_options checks that each link-layer address option of a
+// neighbour discovery message, from offset on, is the MAC of the guest. It
+// returns -1 for a message with one that is not, or that it cannot read,
+// and otherwise the number of them.
+static __always_inline int l2_link_layer_options(struct __sk_buff *skb, __u32 offset)
+{
+	struct nd_option opt;
+	int found = 0;
+
+#pragma unroll
+	for (int i = 0; i < 4; i++) {
+		if (offset + 2 > skb->len)
+			return found;
+		if (bpf_skb_load_bytes(skb, offset, &opt, 2) < 0 || opt.len == 0)
+			return -1;
+		if (opt.type == 1 || opt.type == 2) {
+			if (opt.len != 1 || bpf_skb_load_bytes(skb, offset, &opt, sizeof(opt)) < 0 ||
+			    !equal_config(opt.mac, cfg.guest_mac, ETH_ALEN_))
+				return -1;
+			found++;
+		}
+		offset += (__u32)opt.len * 8;
 	}
 
-	lpm_key(&key, pkt.family, pkt.daddr);
-	rule = bpf_map_lookup_elem(&rules, &key);
+	// More options than a guest sends.
+	return offset + 2 > skb->len ? found : -1;
+}
 
-	if (rule && rule->action == ACTION_BLOCK)
-		return out_drop(&pkt, COUNTER_OUT_DROP_BLOCKED);
+// l2_neighbour checks the neighbour discovery and MLD of the guest, which
+// parse read into pkt. It returns -1 for a packet of another kind, which is
+// IP like any other, and otherwise the verdict.
+static __noinline int l2_neighbour(struct __sk_buff *skb, const struct packet *pkt)
+{
+	__u8 target[16];
+	int options;
 
-	// An address of a name that a rule allows, which the guest resolved,
-	// passes for the ports of the rule. A block, such as of the metadata
-	// services, decides before it.
-	if (learned_allows(&pkt))
-		return out_forward(skb, &pkt, COUNTER_OUT_PASS_LEARNED);
+	if (pkt->family != FAMILY_IPV6 || pkt->protocol != IPPROTO_ICMPV6 || pkt->fragment)
+		return -1;
 
-	if (!rule)
-		return out_drop(&pkt, COUNTER_OUT_DROP_DENIED);
-
-	if (rule->action == ACTION_ALLOW) {
-		if (rule->nports == 0)
-			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
-		if (pkt.fragment)
-			return out_drop(&pkt, COUNTER_OUT_DROP_FRAGMENT);
-		if (pkt.has_ports && !pkt.is_icmp && port_allowed(rule, pkt.protocol, pkt.dport))
-			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
-		reason = COUNTER_OUT_DROP_PORT;
+	switch (pkt->icmp_type) {
+	case ICMPV6_ROUTER_ADVERT_:
+	case ICMPV6_REDIRECT_:
+	case ICMPV6_MLD_QUERY_:
+		return l2_drop(COUNTER_OUT_DROP_ROUTER);
+	case ICMPV6_MLD_REPORT_:
+	case ICMPV6_MLD_DONE_:
+	case ICMPV6_MLD2_REPORT_:
+		// A report may come from no address, while the guest checks that
+		// its link-local address is not taken.
+		if (!is_unspecified(pkt->saddr) && !is_ipv6_link_local(pkt->saddr) &&
+		    !is_source(FAMILY_IPV6, pkt->saddr))
+			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+		return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+	case ICMPV6_ROUTER_SOLICIT_:
+	case ICMPV6_NEIGH_SOLICIT_:
+	case ICMPV6_NEIGH_ADVERT_:
+		break;
+	default:
+		return -1;
 	}
 
-	// A reply to a connection that a peer opened goes back the way the
-	// connection came: through the host, or, for a peer of the internet that
-	// came through a port forward, out of the masquerade from the port of the
-	// forward.
-	if (is_reply(&pkt)) {
-		ret = masquerade(skb, &pkt);
-		if (ret >= 0)
-			return ret;
+	// From an address of the guest or a link-local one; a solicitation may
+	// come from no address, to detect a duplicate, without a link-layer
+	// address.
+	if (!is_ipv6_link_local(pkt->saddr) && !is_source(FAMILY_IPV6, pkt->saddr) &&
+	    !(is_unspecified(pkt->saddr) && pkt->icmp_type != ICMPV6_NEIGH_ADVERT_))
+		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
 
-		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
+	options = l2_link_layer_options(skb, pkt->l4_offset + (pkt->icmp_type == ICMPV6_ROUTER_SOLICIT_ ? 8 : 24));
+	if (options < 0 || (options > 0 && is_unspecified(pkt->saddr)))
+		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+
+	// An advertisement speaks for its target, which must be the guest's.
+	if (pkt->icmp_type == ICMPV6_NEIGH_ADVERT_) {
+		if (bpf_skb_load_bytes(skb, pkt->l4_offset + 8, target, sizeof(target)) < 0)
+			return l2_drop(COUNTER_OUT_DROP_L2);
+		if (!is_ipv6_link_local(target) && !is_source(FAMILY_IPV6, target))
+			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
 	}
 
-	return out_drop(&pkt, reason);
+	return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+}
+
+// is_dhcp_server reports whether a packet answers DHCP or DHCPv6, as only the
+// servers and relays of the segment do.
+static __always_inline int is_dhcp_server(const struct packet *pkt)
+{
+	return pkt->protocol == IPPROTO_UDP && !pkt->fragment &&
+	       ((pkt->family == FAMILY_IPV4 && pkt->sport == 67) || (pkt->family == FAMILY_IPV6 && pkt->sport == 547));
+}
+
+SEC("netkit/peer")
+int guest_out_l2(struct __sk_buff *skb)
+{
+	struct packet pkt = {};
+	struct ethhdr eth;
+	int ret;
+
+	// tap_in checks the MAC and the tags of the frames of the guest; the
+	// segment is checked again here, where the frame leaves for the bridge.
+	if (skb->vlan_present || bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0)
+		return l2_drop(COUNTER_OUT_DROP_L2);
+
+	if (!equal_config(eth.h_source, cfg.guest_mac, ETH_ALEN_))
+		return l2_drop(COUNTER_OUT_DROP_L2);
+
+	switch (bpf_ntohs(eth.h_proto)) {
+	case ETH_P_ARP:
+		return l2_arp(skb);
+	case ETH_P_IP:
+	case ETH_P_IPV6:
+		break;
+	default:
+		return l2_drop(COUNTER_OUT_DROP_L2);
+	}
+
+	ret = parse(skb, &pkt);
+	if (ret < 0)
+		return out_drop(&pkt, COUNTER_OUT_DROP_MALFORMED);
+
+	ret = l2_neighbour(skb, &pkt);
+	if (ret >= 0)
+		return ret;
+
+	if (is_dhcp_server(&pkt))
+		return out_drop(&pkt, COUNTER_OUT_DROP_ROUTER);
+
+	return egress(skb, &pkt);
 }
 
 // ---------------------------------------------------------------------------
@@ -2100,6 +2317,94 @@ int guest_in(struct __sk_buff *skb)
 	// netkit has set the device of the packet to the peer, so the tap
 	// resolves in the namespace of the microVM.
 	return bpf_redirect(cfg.tap_ifindex, 0);
+}
+
+// ---------------------------------------------------------------------------
+// guest_in_l2: what the bridge sends to the guest of a bridged link.
+
+static __always_inline int in_deliver(struct __sk_buff *skb)
+{
+	count(COUNTER_IN_FORWARD);
+	count_by(COUNTER_IN_BYTES, skb->len);
+
+	return bpf_redirect(cfg.tap_ifindex, 0);
+}
+
+// is_neighbour_message reports whether an ICMPv6 packet is neighbour
+// discovery or MLD, which the guest needs from its segment whatever it asked
+// for.
+static __always_inline int is_neighbour_message(const struct packet *pkt)
+{
+	return pkt->family == FAMILY_IPV6 && pkt->protocol == IPPROTO_ICMPV6 && !pkt->fragment &&
+	       ((pkt->icmp_type >= ICMPV6_MLD_QUERY_ && pkt->icmp_type <= ICMPV6_REDIRECT_) ||
+		pkt->icmp_type == ICMPV6_MLD2_REPORT_);
+}
+
+SEC("netkit/primary")
+int guest_in_l2(struct __sk_buff *skb)
+{
+	struct packet pkt = {};
+	struct ethhdr eth;
+	int ret;
+
+	if (skb->vlan_present || bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0) {
+		count(COUNTER_IN_DROP_L2);
+		return NETKIT_DROP_;
+	}
+
+	// The bridge floods a frame for a MAC that it has not learned to every
+	// port: the guest gets the frames for its own MAC, broadcast and
+	// multicast only. A flood is ordinary on a segment, so it is counted
+	// without an event.
+	if (!(eth.h_dest[0] & 1) && !equal_config(eth.h_dest, cfg.guest_mac, ETH_ALEN_)) {
+		count(COUNTER_IN_DROP_L2);
+		return NETKIT_DROP_;
+	}
+
+	switch (bpf_ntohs(eth.h_proto)) {
+	case ETH_P_ARP:
+		return in_deliver(skb);
+	case ETH_P_IP:
+	case ETH_P_IPV6:
+		break;
+	default:
+		count(COUNTER_IN_DROP_L2);
+		return NETKIT_DROP_;
+	}
+
+	ret = parse(skb, &pkt);
+	if (ret < 0) {
+		drop(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, &pkt);
+		return NETKIT_DROP_;
+	}
+
+	if (is_neighbour_message(&pkt))
+		return in_deliver(skb);
+
+	// A guest that gets replies only gets those of the connections that it
+	// opened, and the ICMP errors about them.
+	if (cfg.ingress_replies && !answers_guest(&pkt)) {
+		struct packet quoted = pkt;
+
+		if (!is_icmp_error(&pkt) || quoted_packet(skb, &quoted) != 0 || !answers_guest(&quoted)) {
+			drop(COUNTER_IN_DROP_UNSOLICITED, DIRECTION_IN, &pkt);
+			return NETKIT_DROP_;
+		}
+	}
+
+	record_flow(&pkt);
+
+	{
+		struct limit_settings *lim = limit_settings();
+		struct limit_state *st = limit_state_of();
+
+		if (lim && st && pace(skb, lim->in_bits, &st->next_in) < 0) {
+			drop(COUNTER_RATE_DROP_IN_BANDWIDTH, DIRECTION_IN, &pkt);
+			return NETKIT_DROP_;
+		}
+	}
+
+	return in_deliver(skb);
 }
 
 // ---------------------------------------------------------------------------

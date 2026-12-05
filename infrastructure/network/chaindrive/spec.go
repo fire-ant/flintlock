@@ -37,8 +37,15 @@ type Spec struct {
 	// DefaultTapName.
 	PeerName string
 	TapName  string
-	// VRF is the VRF device of the segment on the host. It must exist.
-	VRF string
+	// VRF is the VRF device of a routed segment on the host, or Bridge the bridge of a
+	// bridged one: exactly one of them, which must exist. The primary of a routed link is
+	// in the VRF, which routes the addresses of the guest to it. The primary of a bridged
+	// link is a port of the bridge, and the guest has the neighbours of the segment: it
+	// answers ARP and neighbour discovery itself, the link checks that it claims only its
+	// own MAC and addresses, and the segment has its routers and DHCP servers, so a bridged
+	// link has no Gateway, DHCP or Masquerade.
+	VRF    string
+	Bridge string
 	// GuestMAC is the MAC address of the virtio-net interface of the guest.
 	GuestMAC net.HardwareAddr
 	// Addresses are the static addresses of the guest. The link routes each
@@ -109,8 +116,17 @@ func (s *Spec) validate() error {
 		return err
 	}
 
+	segment := struct{ field, value string }{"VRF", s.VRF}
+	if s.Bridge != "" {
+		segment = struct{ field, value string }{"Bridge", s.Bridge}
+
+		if err := s.validateBridged(); err != nil {
+			return err
+		}
+	}
+
 	for _, name := range []struct{ field, value string }{
-		{"HostName", s.HostName}, {"PeerName", s.PeerName}, {"TapName", s.TapName}, {"VRF", s.VRF},
+		{"HostName", s.HostName}, {"PeerName", s.PeerName}, {"TapName", s.TapName}, segment,
 	} {
 		if err := validateInterfaceName(name.value); err != nil {
 			return fmt.Errorf("%w: %s: %w", errInvalidSpec, name.field, err)
@@ -153,6 +169,59 @@ func (s *Spec) validate() error {
 	_, err := compileEgress(s.Egress)
 
 	return err
+}
+
+// programsOfKind puts the policy programs of the kind of the link in the places of guest_out
+// and guest_in, and closes the others, so that the rest of the package needs not know the
+// kind.
+func (s *Spec) programsOfKind(progs linkbpfPrograms) linkbpfPrograms {
+	if s.bridged() {
+		_ = progs.GuestOut.Close()
+		_ = progs.GuestIn.Close()
+		progs.GuestOut, progs.GuestIn = progs.GuestOutL2, progs.GuestInL2
+	} else {
+		_ = progs.GuestOutL2.Close()
+		_ = progs.GuestInL2.Close()
+	}
+
+	progs.GuestOutL2, progs.GuestInL2 = nil, nil
+
+	return progs
+}
+
+// outName and inName are the names of the policy programs of the kind of the link.
+func (s *Spec) outName() string {
+	if s.bridged() {
+		return "guest_out_l2"
+	}
+
+	return "guest_out"
+}
+
+func (s *Spec) inName() string {
+	if s.bridged() {
+		return "guest_in_l2"
+	}
+
+	return "guest_in"
+}
+
+// bridged reports whether the link is a port of a bridge.
+func (s *Spec) bridged() bool {
+	return s.Bridge != ""
+}
+
+func (s *Spec) validateBridged() error {
+	switch {
+	case s.VRF != "":
+		return fmt.Errorf("%w: a bridged link has a Bridge, not a VRF", errInvalidSpec)
+	case s.Gateway.IsValid(), s.DHCP:
+		return fmt.Errorf("%w: a bridged link has no Gateway or DHCP: the segment has its own", errInvalidSpec)
+	case s.Masquerade != nil:
+		return fmt.Errorf("%w: a bridged link has no Masquerade", errInvalidSpec)
+	}
+
+	return nil
 }
 
 // guestIPv4 returns the IPv4 address of the guest that DHCP gives it.
@@ -273,6 +342,10 @@ func (s *Spec) sources() map[netip.Prefix]uint8 {
 // routes returns the prefixes the link routes to the guest. Shared addresses
 // are routed by whoever moves them.
 func (s *Spec) routes() []netip.Prefix {
+	if s.bridged() {
+		return nil
+	}
+
 	routes := make([]netip.Prefix, 0, len(s.Addresses)+len(s.Routed))
 
 	for _, addr := range s.Addresses {

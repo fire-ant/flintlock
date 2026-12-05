@@ -561,38 +561,75 @@ its pods can send through it, and it can answer with ICMP errors such as
 
 ## Routed and bridged segments
 
-ADR 1437 makes a segment either routed (L3) or bridged (L2). This spike
-builds routed links. A bridged segment keeps ADR 1434: the netkit pair is in
-L2 mode, the tap and the peer are joined with tc redirects, the primary
-joins a bridge, and the guard checks MACs, ARP and neighbour discovery and
-can learn addresses (ADR 1438).
+ADR 1437 makes a segment either routed (L3) or bridged (L2). A link with
+`Spec.VRF` is routed; a link with `Spec.Bridge` is bridged: its netkit pair
+is in L2 mode, its primary is a port of the bridge, and the guest has the
+neighbours, routers and DHCP servers of the segment.
 
 ```mermaid
 flowchart TB
-    subgraph routed["Routed: this spike"]
+    subgraph routed["Routed: Spec.VRF"]
         direction LR
-        rg1["guest 1"] --> rt1["tap + adapter"] --> rp1["netkit L3"] --> rv["VRF<br/>/32 and /128 host routes"]
-        rg2["guest 2"] --> rt2["tap + adapter"] --> rp2["netkit L3"] --> rv
+        rg1["guest 1"] --> rt1["tap_in<br/>answers ARP, ND, DHCP"] --> rp1["netkit L3<br/>guest_out, guest_in"] --> rv["VRF<br/>/32 and /128 host routes"]
+        rg2["guest 2"] --> rt2["tap_in"] --> rp2["netkit L3"] --> rv
         rv --> rf["routed fabric"]
     end
-    subgraph bridged["Bridged: ADR 1434"]
+    subgraph bridged["Bridged: Spec.Bridge"]
         direction LR
-        bg1["guest 1"] --> bt1["tap + tc redirect"] --> bp1["netkit L2<br/>guard"] --> br["bridge<br/>one broadcast domain"]
-        bg2["guest 2"] --> bt2["tap + tc redirect"] --> bp2["netkit L2<br/>guard"] --> br
-        br --> bf["VLAN or VNI"]
+        bg1["guest 1"] --> bt1["tap_in<br/>MAC and tags"] --> bp1["netkit L2<br/>guest_out_l2, guest_in_l2"] --> br["bridge<br/>one broadcast domain"]
+        bg2["guest 2"] --> bt2["tap_in"] --> bp2["netkit L2"] --> br
+        br --> bf["router, DHCP, VLAN or VNI"]
     end
 ```
+
+A bridged link has the programs `guest_out_l2` and `guest_in_l2` in place of
+`guest_out` and `guest_in`; `tap_in` sends the frames of the guest on as they
+are, after it checks their source MAC and drops VLAN tags, and paces them for
+the limits. What the guest sends:
+
+| Frame | Passes when | Counter when dropped |
+| --- | --- | --- |
+| Any | from the MAC of the guest, untagged, ARP, IPv4 or IPv6 | `out_drop_l2` |
+| ARP | a request or reply for IPv4 over Ethernet, from the MAC of the guest and a source of the guest, or a probe from no address | `out_drop_neighbour` |
+| Neighbour solicitation, router solicitation | from a source of the guest or a link-local address, or a solicitation from no address without a link-layer address, to detect a duplicate; every link-layer address option the MAC of the guest | `out_drop_neighbour` |
+| Neighbour advertisement | from a source of the guest or a link-local address, for a target that is one of them, with the MAC of the guest | `out_drop_neighbour` |
+| MLD report or done | from a source of the guest, a link-local address or no address | `out_drop_neighbour` |
+| Router advertisement, redirect, MLD query, DHCP or DHCPv6 answer | never: only the routers and servers of the segment send them | `out_drop_router` |
+| Other IP | the sources, limits and rules of a routed link | as on a routed link |
+
+Neighbour discovery is found behind extension headers, as `parse` walks them,
+and fragmented neighbour discovery is IP like any other, so a link-local
+source drops it. What passed as ARP, neighbour discovery or MLD counts
+`out_pass_neighbour`, and is not also IP.
+
+What the bridge sends: `guest_in_l2` passes the frames for the MAC of the
+guest, broadcast and multicast; a frame for another MAC, which the bridge
+floods while it has not learned where the MAC is, counts `in_drop_l2`
+without an event. ARP, neighbour discovery and MLD pass whatever the guest
+asked for; IP of a guest that gets replies only must answer a connection that
+it opened, as on a routed link. Frames reach the guest as they are.
+
+The pair, the peer and the tap take the MTU of the bridge, so that a new port
+does not lower it, and the programs are attached before the primary joins the
+bridge. An adoption puts the primary back on its bridge when the bridge was
+made again, which releases its ports; a pinned link of the other kind is not
+adopted. A bridge without an address of its own takes the lowest MAC of its
+ports, which changes as links come and go: give the bridge a fixed MAC.
 
 | | Routed (L3) | Bridged (L2) |
 | --- | --- | --- |
 | Neighbours of a guest | The host only | Every guest on the bridge |
-| Broadcast, multicast, ARP and ND between guests | Dropped by the adapter | Carried; the guard must police MACs, ARP, ND, MLD, DHCP and VLAN tags |
-| Guest addresses | Set by the caller, or allocated by flintlockd on a network that allocates; each is a host route | Static, or learned in single-tenant segments (ADR 1438) |
-| Virtual IPs | Routes, moved by BGP or by the layer above flintlock | Gratuitous ARP within one L2 domain |
+| Broadcast, multicast, ARP and ND between guests | Dropped by the adapter | Carried; ARP and ND checked against the MAC and sources of the guest |
+| Guest addresses | Set by the caller, or allocated by flintlockd on a network that allocates; each is a host route | Static, from the caller |
+| Virtual IPs | Routes, moved by BGP or by the layer above flintlock | Gratuitous ARP within one L2 domain, for a shared address of the guest |
 | Across racks | Yes, the fabric carries the routes | Only as far as the L2 domain reaches |
 | Bare-metal nodes in the same cluster | On the routed fabric | On the same VLAN or VNI |
-| DHCP and SLAAC in the guest | DHCP for IPv4, answered by the adapter for its own guest; no SLAAC | Possible, from a server or router on the segment |
-| Size of the guard | Source list and egress rules | Plus MAC, ARP, ND, DHCP and learning |
+| DHCP and SLAAC in the guest | DHCP for IPv4, answered by the adapter for its own guest; no SLAAC | From a server or router on the segment |
+| Masquerade, port forwards, DNS proxy | Yes | No: the segment has its own router |
+
+Not done: the learning of addresses on single-tenant segments (ADR 1438). A
+bridged guest has the addresses of its spec, and a guest that takes another
+from a DHCP server of the segment reaches nobody from it.
 
 ## Chained mode: another CNI owns the link
 

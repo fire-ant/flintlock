@@ -360,6 +360,10 @@ func (v *vm) configureGuest() error {
 		return v.configureOrdinaryGuest(eth0)
 	}
 
+	if v.spec.Bridge != "" {
+		return v.configureBridgedGuest(eth0)
+	}
+
 	for _, addr := range v.spec.Addresses {
 		if err := addAddress(eth0, addr.String()); err != nil {
 			return err
@@ -410,6 +414,27 @@ func (v *vm) configureOrdinaryGuest(eth0 netlink.Link) error {
 	for _, addr := range v.spec.Addresses {
 		if !addr.Is4() {
 			return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: chaindrive.GatewayIPv6.AsSlice()})
+		}
+	}
+
+	return nil
+}
+
+// configureBridgedGuest sets up the guest stack of a bridged link: its addresses in the
+// prefixes of the segment, /24 and /64, whose router is the first address.
+func (v *vm) configureBridgedGuest(eth0 netlink.Link) error {
+	for _, addr := range v.spec.Addresses {
+		bits := 24
+		if addr.Is6() {
+			bits = 64
+		}
+
+		err := netlink.AddrAdd(eth0, &netlink.Addr{
+			IPNet: &net.IPNet{IP: addr.AsSlice(), Mask: net.CIDRMask(bits, addr.BitLen())},
+			Flags: unix.IFA_F_NODAD,
+		})
+		if err != nil {
+			return err
 		}
 	}
 

@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [39]uint64
+	Values [44]uint64
 }
 
 type linkbpfDropEvent struct {
@@ -216,7 +216,9 @@ const (
 	linkbpfMapSources         = "sources"
 	linkbpfProgDevIn          = "dev_in"
 	linkbpfProgGuestIn        = "guest_in"
+	linkbpfProgGuestInL2      = "guest_in_l2"
 	linkbpfProgGuestOut       = "guest_out"
+	linkbpfProgGuestOutL2     = "guest_out_l2"
 	linkbpfProgTapIn          = "tap_in"
 	linkbpfProgUplinkIn       = "uplink_in"
 	linkbpfVarCfg             = "cfg"
@@ -265,11 +267,13 @@ type linkbpfSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfProgramSpecs struct {
-	DevIn    *ebpf.ProgramSpec `ebpf:"dev_in"`
-	GuestIn  *ebpf.ProgramSpec `ebpf:"guest_in"`
-	GuestOut *ebpf.ProgramSpec `ebpf:"guest_out"`
-	TapIn    *ebpf.ProgramSpec `ebpf:"tap_in"`
-	UplinkIn *ebpf.ProgramSpec `ebpf:"uplink_in"`
+	DevIn      *ebpf.ProgramSpec `ebpf:"dev_in"`
+	GuestIn    *ebpf.ProgramSpec `ebpf:"guest_in"`
+	GuestInL2  *ebpf.ProgramSpec `ebpf:"guest_in_l2"`
+	GuestOut   *ebpf.ProgramSpec `ebpf:"guest_out"`
+	GuestOutL2 *ebpf.ProgramSpec `ebpf:"guest_out_l2"`
+	TapIn      *ebpf.ProgramSpec `ebpf:"tap_in"`
+	UplinkIn   *ebpf.ProgramSpec `ebpf:"uplink_in"`
 }
 
 // linkbpfMapSpecs contains maps before they are loaded into the kernel.
@@ -370,18 +374,22 @@ type linkbpfVariables struct {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfPrograms struct {
-	DevIn    *ebpf.Program `ebpf:"dev_in"`
-	GuestIn  *ebpf.Program `ebpf:"guest_in"`
-	GuestOut *ebpf.Program `ebpf:"guest_out"`
-	TapIn    *ebpf.Program `ebpf:"tap_in"`
-	UplinkIn *ebpf.Program `ebpf:"uplink_in"`
+	DevIn      *ebpf.Program `ebpf:"dev_in"`
+	GuestIn    *ebpf.Program `ebpf:"guest_in"`
+	GuestInL2  *ebpf.Program `ebpf:"guest_in_l2"`
+	GuestOut   *ebpf.Program `ebpf:"guest_out"`
+	GuestOutL2 *ebpf.Program `ebpf:"guest_out_l2"`
+	TapIn      *ebpf.Program `ebpf:"tap_in"`
+	UplinkIn   *ebpf.Program `ebpf:"uplink_in"`
 }
 
 func (p *linkbpfPrograms) Close() error {
 	return _LinkbpfClose(
 		p.DevIn,
 		p.GuestIn,
+		p.GuestInL2,
 		p.GuestOut,
+		p.GuestOutL2,
 		p.TapIn,
 		p.UplinkIn,
 	)

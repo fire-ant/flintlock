@@ -22,7 +22,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 9
+var layoutVersion uint64 = 10
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
@@ -268,7 +268,7 @@ func Adopt(spec Spec) (*Link, error) {
 
 	l := &Link{spec: spec, rules: rules}
 
-	if err := l.resolveVRF(); err != nil {
+	if err := l.resolveSegment(); err != nil {
 		return nil, err
 	}
 
@@ -317,6 +317,10 @@ func Adopt(spec Spec) (*Link, error) {
 		err = l.inOwnNamespace(func() error { return l.pacingQdiscs() })
 	}
 
+	if err == nil {
+		err = l.rejoinBridge()
+	}
+
 	if err != nil {
 		return nil, errors.Join(err, l.close())
 	}
@@ -326,6 +330,26 @@ func Adopt(spec Spec) (*Link, error) {
 	}
 
 	return l, nil
+}
+
+// rejoinBridge puts the primary of a bridged link back on its bridge, when the bridge was
+// made again since, which releases its ports. The pair drops nothing it would not: its
+// programs are attached.
+func (l *Link) rejoinBridge() error {
+	if !l.spec.bridged() {
+		return nil
+	}
+
+	primary, err := netlink.LinkByIndex(l.primaryIndex)
+	if err != nil {
+		return fmt.Errorf("finding %s: %w", l.spec.HostName, err)
+	}
+
+	if primary.Attrs().MasterIndex == l.masterIndex {
+		return nil
+	}
+
+	return l.join()
 }
 
 // reconcileRules brings the rules of the link from what its map holds to the policy of the
@@ -513,12 +537,12 @@ func (l *Link) detachStale(netns *os.File) error {
 			return err
 		}
 
-		outPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPeer, "guest_out")
+		outPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPeer, l.spec.outName())
 		if err != nil {
 			return err
 		}
 
-		inPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPrimary, "guest_in")
+		inPending, err := detach(l.primaryIndex, ebpf.AttachNetkitPrimary, l.spec.inName())
 		if err != nil {
 			return err
 		}
@@ -640,6 +664,7 @@ func (l *Link) upgrade() error {
 
 	_ = progs.DevIn.Close()
 	_ = progs.UplinkIn.Close()
+	progs = l.spec.programsOfKind(progs)
 
 	// The tag of a program leaves out its maps, so a guest_out of the same code that uses the
 	// maps of a masquerade that was built again since is replaced too.

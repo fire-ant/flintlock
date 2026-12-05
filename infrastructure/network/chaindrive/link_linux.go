@@ -32,6 +32,7 @@ const (
 
 var (
 	errNotVRF       = errors.New("chaindrive: the segment device is not a VRF")
+	errNotBridge    = errors.New("chaindrive: the segment device is not a bridge")
 	errClosed       = errors.New("chaindrive: the link is closed")
 	errCheck        = errors.New("chaindrive: the link is not as built")
 	errAddressInUse = errors.New("chaindrive: an address or prefix is already routed in the segment")
@@ -93,15 +94,28 @@ type Counters struct {
 	OutPassLearned uint64
 	// Connections to a port forward of the masquerade sent on to the guest.
 	ForwardIn uint64
+	// A bridged link: frames of the guest with a VLAN tag or another type than ARP, IPv4 or
+	// IPv6; ARP and neighbour discovery that claim an address or a MAC that is not the
+	// guest's; what only the routers and servers of the segment send, such as router
+	// advertisements, redirects, MLD queries and DHCP answers; the ARP, neighbour discovery
+	// and MLD that passed; and frames for another MAC, which the bridge floods.
+	OutDropL2        uint64
+	OutDropNeighbour uint64
+	OutDropRouter    uint64
+	OutPassNeighbour uint64
+	InDropL2         uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
 type Link struct {
 	mu sync.Mutex
 
-	spec         Spec
-	table        uint32
-	vrfIndex     int
+	spec  Spec
+	table uint32
+	// masterIndex is the index of the VRF or the bridge of the segment, and mtu the MTU of
+	// the bridge, which the devices of a bridged link take.
+	masterIndex  int
+	mtu          int
 	primaryIndex int
 	peerIndex    int
 	tapIndex     int
@@ -182,7 +196,7 @@ func Create(spec Spec) (*Link, error) {
 		}
 	}()
 
-	if err := l.resolveVRF(); err != nil {
+	if err := l.resolveSegment(); err != nil {
 		return nil, err
 	}
 
@@ -239,6 +253,27 @@ func Create(spec Spec) (*Link, error) {
 	return l, nil
 }
 
+// resolveSegment finds the VRF or the bridge of the segment of the link.
+func (l *Link) resolveSegment() error {
+	if !l.spec.bridged() {
+		return l.resolveVRF()
+	}
+
+	bridge, err := netlink.LinkByName(l.spec.Bridge)
+	if err != nil {
+		return fmt.Errorf("finding bridge %s: %w", l.spec.Bridge, err)
+	}
+
+	if _, ok := bridge.(*netlink.Bridge); !ok {
+		return fmt.Errorf("%w: %s is a %s", errNotBridge, l.spec.Bridge, bridge.Type())
+	}
+
+	l.masterIndex = bridge.Attrs().Index
+	l.mtu = bridge.Attrs().MTU
+
+	return nil
+}
+
 func (l *Link) resolveVRF() error {
 	vrf, err := netlink.LinkByName(l.spec.VRF)
 	if err != nil {
@@ -251,7 +286,7 @@ func (l *Link) resolveVRF() error {
 	}
 
 	l.table = table.Table
-	l.vrfIndex = vrf.Attrs().Index
+	l.masterIndex = vrf.Attrs().Index
 
 	return nil
 }
@@ -259,9 +294,16 @@ func (l *Link) resolveVRF() error {
 // createPair creates the netkit pair with its peer in the namespace of the
 // microVM. Both ends drop traffic while no program is attached.
 func (l *Link) createPair(netns *os.File) error {
+	// A bridged link carries the Ethernet of the segment, at the MTU of the bridge, which
+	// would otherwise take the smaller MTU of a new port.
+	mode := netlink.NETKIT_MODE_L3
+	if l.spec.bridged() {
+		mode = netlink.NETKIT_MODE_L2
+	}
+
 	pair := &netlink.Netkit{
-		LinkAttrs:  netlink.LinkAttrs{Name: l.spec.HostName},
-		Mode:       netlink.NETKIT_MODE_L3,
+		LinkAttrs:  netlink.LinkAttrs{Name: l.spec.HostName, MTU: l.mtu},
+		Mode:       mode,
 		Policy:     netlink.NETKIT_POLICY_BLACKHOLE,
 		PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE,
 		// Clear the mark and other metadata of packets that cross between
@@ -272,7 +314,7 @@ func (l *Link) createPair(netns *os.File) error {
 		Scrub:     netlink.NETKIT_SCRUB_DEFAULT,
 		PeerScrub: netlink.NETKIT_SCRUB_DEFAULT,
 	}
-	pair.SetPeerAttrs(&netlink.LinkAttrs{Name: l.spec.PeerName, Namespace: netlink.NsFd(netns.Fd())})
+	pair.SetPeerAttrs(&netlink.LinkAttrs{Name: l.spec.PeerName, MTU: l.mtu, Namespace: netlink.NsFd(netns.Fd())})
 
 	if err := netlink.LinkAdd(pair); err != nil {
 		return fmt.Errorf("creating netkit pair %s: %w", l.spec.HostName, err)
@@ -308,7 +350,7 @@ func (l *Link) deletePair() error {
 func (l *Link) createTap(netns *os.File) error {
 	return inNetns(netns, func() error {
 		tap := &netlink.Tuntap{
-			LinkAttrs: netlink.LinkAttrs{Name: l.spec.TapName},
+			LinkAttrs: netlink.LinkAttrs{Name: l.spec.TapName, MTU: l.mtu},
 			Mode:      netlink.TUNTAP_MODE_TAP,
 			// A tap of that name that exists already is an error, not a
 			// tap to take over.
@@ -523,6 +565,11 @@ func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 	copy(cfg.GuestMac[:], l.spec.GuestMAC)
 	copy(cfg.GatewayMac[:], GatewayMAC)
 
+	// tap_in sends the frames of the guest of a bridged link on as they are.
+	if l.spec.bridged() {
+		cfg.OuterL2 = 1
+	}
+
 	if l.spec.Gateway.IsValid() {
 		cfg.GatewayIpv4 = ipv4NetworkOrder(l.spec.Gateway.Addr())
 		cfg.OnlinkPrefix = ipv4NetworkOrder(l.spec.Gateway.Masked().Addr())
@@ -582,6 +629,8 @@ func (l *Link) load() error {
 	if err := spec.LoadAndAssign(&l.objs, &ebpf.CollectionOptions{MapReplacements: l.masqueradeMaps()}); err != nil {
 		return fmt.Errorf("loading programs: %w", err)
 	}
+
+	l.objs.linkbpfPrograms = l.spec.programsOfKind(l.objs.linkbpfPrograms)
 
 	l.rulesWriter = l.objs.Rules
 
@@ -660,15 +709,32 @@ func (l *Link) detach() error {
 	return errors.Join(errs...)
 }
 
-// join puts the primary in the VRF of the segment and brings it up.
+// join puts the primary in the VRF or the bridge of the segment and brings it up. Its programs
+// are attached first: the pair drops traffic until they are.
 func (l *Link) join() error {
 	primary, err := netlink.LinkByIndex(l.primaryIndex)
 	if err != nil {
 		return fmt.Errorf("finding %s: %w", l.spec.HostName, err)
 	}
 
-	if err := netlink.LinkSetMasterByIndex(primary, l.vrfIndex); err != nil {
-		return fmt.Errorf("putting %s in VRF %s: %w", l.spec.HostName, l.spec.VRF, err)
+	// The primary of a bridged link is a port: the host has no address on it, so that it
+	// sends no neighbour discovery or MLD of its own to the guest.
+	if l.spec.bridged() {
+		if err := disableIPv6(l.spec.HostName); err != nil {
+			return err
+		}
+	}
+
+	if err := netlink.LinkSetMasterByIndex(primary, l.masterIndex); err != nil {
+		return fmt.Errorf("putting %s in %s: %w", l.spec.HostName, l.segmentName(), err)
+	}
+
+	if l.spec.bridged() {
+		if err := netlink.LinkSetUp(primary); err != nil {
+			return fmt.Errorf("bringing %s up: %w", l.spec.HostName, err)
+		}
+
+		return nil
 	}
 
 	// The primary routes the traffic of the guest, and the route lookups of the programs
@@ -684,6 +750,15 @@ func (l *Link) join() error {
 	return nil
 }
 
+// segmentName names the VRF or the bridge of the segment, for errors.
+func (l *Link) segmentName() string {
+	if l.spec.bridged() {
+		return "bridge " + l.spec.Bridge
+	}
+
+	return "VRF " + l.spec.VRF
+}
+
 // routesMu serialises the check for overlapping routes and the adding of
 // routes, so that two links of one segment cannot both pass the check.
 //
@@ -695,6 +770,10 @@ var routesMu sync.Mutex
 // fails, so an address cannot be given to two microVMs of one segment, and
 // a more specific prefix cannot take the traffic of another microVM.
 func (l *Link) addRoutes() error {
+	if l.spec.bridged() {
+		return nil
+	}
+
 	routesMu.Lock()
 	defer routesMu.Unlock()
 
@@ -937,6 +1016,8 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		InDropUnsolicited: total[29], Fwd6Out: total[30], Fwd6In: total[31], NDPProxy: total[32],
 		RateDropOutBandwidth: total[33], RateDropInBandwidth: total[34], RateDropPackets: total[35],
 		RateDropConnections: total[36], OutPassLearned: total[37], ForwardIn: total[38],
+		OutDropL2: total[39], OutDropNeighbour: total[40], OutDropRouter: total[41], OutPassNeighbour: total[42],
+		InDropL2: total[43],
 	}, nil
 }
 
@@ -1044,15 +1125,17 @@ func (l *Link) checkPrimary() error {
 	switch {
 	case !ok || !pair.IsPrimary():
 		return fmt.Errorf("%w: %s is not the primary of a netkit pair", errCheck, l.spec.HostName)
-	case pair.Mode != netlink.NETKIT_MODE_L3:
+	case pair.Mode != netlink.NETKIT_MODE_L3 && !l.spec.bridged():
 		return fmt.Errorf("%w: %s is not in L3 mode", errCheck, l.spec.HostName)
+	case pair.Mode != netlink.NETKIT_MODE_L2 && l.spec.bridged():
+		return fmt.Errorf("%w: %s is not in L2 mode", errCheck, l.spec.HostName)
 	case pair.Policy != netlink.NETKIT_POLICY_BLACKHOLE || pair.PeerPolicy != netlink.NETKIT_POLICY_BLACKHOLE:
 		return fmt.Errorf("%w: %s does not drop traffic by default", errCheck, l.spec.HostName)
 	case pair.SupportsScrub() &&
 		(pair.Scrub != netlink.NETKIT_SCRUB_DEFAULT || pair.PeerScrub != netlink.NETKIT_SCRUB_DEFAULT):
 		return fmt.Errorf("%w: %s does not clear the mark of packets", errCheck, l.spec.HostName)
-	case primary.Attrs().MasterIndex != l.vrfIndex:
-		return fmt.Errorf("%w: %s is not in VRF %s", errCheck, l.spec.HostName, l.spec.VRF)
+	case primary.Attrs().MasterIndex != l.masterIndex:
+		return fmt.Errorf("%w: %s is not in %s", errCheck, l.spec.HostName, l.segmentName())
 	case primary.Attrs().Flags&net.FlagUp == 0:
 		return fmt.Errorf("%w: %s is down", errCheck, l.spec.HostName)
 	}
@@ -1066,6 +1149,10 @@ func (l *Link) checkPrimary() error {
 // shared addresses belong to whoever moves them, and may point at the
 // guest.
 func (l *Link) checkRoutes() error {
+	if l.spec.bridged() {
+		return nil
+	}
+
 	allowed := make(map[netip.Prefix]bool)
 
 	for _, prefix := range l.spec.routes() {

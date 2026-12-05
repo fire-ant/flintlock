@@ -32,6 +32,7 @@ var counterNames = [...]string{
 	"in_drop_unsolicited", "fwd6_out", "fwd6_in", "ndp_proxy",
 	"rate_drop_out_bandwidth", "rate_drop_in_bandwidth", "rate_drop_packets", "rate_drop_connections",
 	"out_pass_learned", "forward_in",
+	"out_drop_l2", "out_drop_neighbour", "out_drop_router", "out_pass_neighbour", "in_drop_l2",
 }
 
 // ByName returns the counters by their names, such as out_drop_denied.
@@ -58,6 +59,7 @@ func (c Counters) values() [len(counterNames)]uint64 {
 		c.InDropUnsolicited, c.Fwd6Out, c.Fwd6In, c.NDPProxy,
 		c.RateDropOutBandwidth, c.RateDropInBandwidth, c.RateDropPackets, c.RateDropConnections,
 		c.OutPassLearned, c.ForwardIn,
+		c.OutDropL2, c.OutDropNeighbour, c.OutDropRouter, c.OutPassNeighbour, c.InDropL2,
 	}
 }
 
