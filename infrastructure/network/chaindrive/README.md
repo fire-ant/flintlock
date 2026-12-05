@@ -373,6 +373,49 @@ Not forwarded: IPv6, which reaches a guest without NAT and needs no forward;
 ICMP and fragments; and connections from the host itself or from a guest to
 the address of the masquerade, which do not pass `uplink_in`.
 
+## The filter of an uplink
+
+A `Filter` is an XDP program on an uplink of the host, in front of the stack
+and of the tcx programs of the uplink, such as the masquerade: the earliest
+place to drop what nobody on the host should get.
+
+```mermaid
+flowchart LR
+    nic["uplink"] --> xdp["uplink_filter (XDP)<br/>blocked sources, SYN rates"]
+    xdp -- "drop" --> gone["dropped, counted"]
+    xdp -- "pass" --> tcx["uplink_in (tcx)<br/>masquerade, forwards, IPv6"]
+    tcx --> stack["host stack"]
+    tcx --> guests["links of the guests"]
+```
+
+- **What it drops.** IPv4 and IPv6 from a source of `FilterSpec.Blocked`, an
+  LPM trie of up to 4096 prefixes, fragments included; and TCP SYNs over
+  `SYNPerSource` a second of a source, an IPv4 address or an IPv6 /64, or over
+  `SYNPerDestination` a second to an address and port of the host from all
+  sources, so that SYNs from spoofed sources, which have a bucket each, still
+  meet a limit. A bucket holds a second of SYNs.
+- **What it parses.** Up to two VLAN tags, and up to four IPv6 extension
+  headers before TCP, so a SYN behind them counts; a later fragment has no
+  TCP header and is no SYN. What it cannot parse, such as ARP or a third VLAN
+  tag, passes and counts as `pass_unparsed`.
+- **Mode.** `FilterNative` attaches it in the driver, with support for frames
+  in several buffers such as jumbo frames; `FilterGeneric` attaches it to any
+  device, after the kernel has an skb. A filter is attached in the mode of its
+  spec or not at all. A generic program that takes frames in several buffers
+  makes the tcx programs behind it miss what it passes (Linux 7.2), so a
+  generic filter is loaded without; a generic program gets every frame in one
+  buffer anyway.
+- **Life.** It is pinned in its own directory with its own layout version,
+  so it keeps filtering while its owner is stopped, and `NewFilter` takes it
+  over and puts the blocklist and limits of the spec in place, adding before
+  it removes. `NewFilter` refuses an uplink with an XDP program of another
+  owner, and a filter of another mode is replaced. `Delete`, or
+  `DeletePinnedFilter`, takes it off the uplink; so does removing its pin
+  directory by hand.
+
+Tested on veth only, in both modes, with an empty filter under every test of
+the masquerade, the port forwards and IPv6.
+
 ## Learned addresses
 
 `Link.Learn` lets a guest reach an address, for the ports of a rule, until a

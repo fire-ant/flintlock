@@ -26,3 +26,13 @@ go run github.com/cilium/ebpf/cmd/bpf2go \
 	-cc clang \
 	-cflags "-O2 -g -Wall -Werror -I${BPF_INCLUDE}" \
 	linkbpf bpf/link.c
+
+# The filter of the uplinks of the host, an object of its own, so that it changes without the
+# programs of the links.
+go run github.com/cilium/ebpf/cmd/bpf2go \
+	-go-package chaindrive \
+	-target bpfel,bpfeb \
+	-type filter_key -type filter_settings -type syn_source -type syn_destination -type filter_counters \
+	-cc clang \
+	-cflags "-O2 -g -Wall -Werror -I${BPF_INCLUDE}" \
+	filterbpf bpf/filter.c

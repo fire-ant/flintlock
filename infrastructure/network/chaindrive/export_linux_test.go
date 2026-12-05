@@ -280,3 +280,51 @@ func SetAfterStage(err error) func() {
 
 	return func() { afterStage = nil }
 }
+
+// FilterProgram is the program of a filter, loaded with its maps but not attached, for tests
+// that run single frames through it.
+type FilterProgram struct {
+	filter *Filter
+}
+
+// LoadFilterProgram loads the program of a filter with the blocklist and limits of spec.
+func LoadFilterProgram(spec FilterSpec) (*FilterProgram, error) {
+	if err := spec.validate(); err != nil {
+		return nil, err
+	}
+
+	f := &Filter{spec: spec}
+
+	loaded, err := loadFilterbpf()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := loaded.LoadAndAssign(&f.objs, nil); err != nil {
+		return nil, err
+	}
+
+	if err := f.configure(); err != nil {
+		return nil, errors.Join(err, f.objs.Close())
+	}
+
+	return &FilterProgram{filter: f}, nil
+}
+
+// Run runs the program on a frame and returns its verdict.
+func (p *FilterProgram) Run(frame []byte) (uint32, error) {
+	return p.filter.objs.UplinkFilter.Run(&ebpf.RunOptions{Data: frame})
+}
+
+// Counters returns the counters of the program.
+func (p *FilterProgram) Counters() (FilterCounters, error) {
+	return p.filter.Counters()
+}
+
+// Close releases the program.
+func (p *FilterProgram) Close() error {
+	return p.filter.objs.Close()
+}
+
+// ErrForeignXDP is the error of an uplink with an XDP program of another owner.
+var ErrForeignXDP = errForeignXDP

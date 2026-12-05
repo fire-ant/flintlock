@@ -80,6 +80,17 @@ func newInternet(t *testing.T) *internet {
 		})).To(g.Succeed())
 	}
 
+	// With CHAINDRIVE_TEST_UPLINK_FILTER set, an empty filter is on the uplink, so that the tests
+	// of the masquerade show that it changes nothing.
+	if os.Getenv("CHAINDRIVE_TEST_UPLINK_FILTER") != "" {
+		filter, err := chaindrive.NewFilter(chaindrive.FilterSpec{
+			Uplink: "up0", Mode: chaindrive.FilterMode(os.Getenv("CHAINDRIVE_TEST_UPLINK_FILTER")),
+			PinDir: filepath.Join(pinRoot(t), "_filter-up0"),
+		})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+		t.Cleanup(func() { _ = filter.Delete() })
+	}
+
 	in := &internet{remotes: make(chan string, 64), netns: inet}
 
 	var (
