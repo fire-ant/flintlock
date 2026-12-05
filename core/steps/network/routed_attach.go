@@ -127,6 +127,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Masquerade = attachment.Masquerade
 	s.status.Address6 = attachment.Address6
 	s.status.RepliesOnly = attachment.RepliesOnly
+	s.status.Bridged = attachment.Bridged
 	s.status.Policy = s.iface.Egress.Clone()
 	s.status.RateLimit = s.iface.RateLimit.Clone()
 

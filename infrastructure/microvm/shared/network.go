@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/firecracker-microvm/firecracker-go-sdk"
 	"gopkg.in/yaml.v2"
@@ -169,6 +170,8 @@ func configureRoutedEthernet(
 	addr = addr.Unmap()
 
 	switch {
+	case status.Bridged:
+		configureBridgedAddress(iface, status, address, addr, eth)
 	case addr.Is6():
 		eth.Addresses = []string{netip.PrefixFrom(addr, 128).String()}
 		eth.Routes = []route{{To: "::/0", Via: chaindrive.GatewayIPv6.String()}}
@@ -213,6 +216,39 @@ func configureRoutedEthernet(
 	}
 
 	return nil
+}
+
+// configureBridgedAddress configures the guest on a bridged link, which is on the segment of
+// the bridge: its address with the prefix that the API gives, and a default route through
+// the router of the segment, its network's gateway or the gateway of the address. An IPv6
+// guest learns its router from the advertisements of the segment.
+func configureBridgedAddress(
+	iface *models.NetworkInterface, status *models.NetworkInterfaceStatus, address string, addr netip.Addr,
+	eth *ethernet,
+) {
+	eth.Addresses = []string{address}
+	eth.MTU = status.RouteMTU
+
+	candidates := []string{status.Gateway}
+	if iface.StaticAddress != nil && iface.StaticAddress.Gateway != nil {
+		candidates = append(candidates, string(*iface.StaticAddress.Gateway))
+	}
+
+	for _, candidate := range candidates {
+		gateway, err := netip.ParseAddr(strings.Split(candidate, "/")[0])
+		if err != nil || gateway.Is4() != addr.Is4() {
+			continue
+		}
+
+		to := "0.0.0.0/0"
+		if gateway.Is6() {
+			to = "::/0"
+		}
+
+		eth.Routes = []route{{To: to, Via: gateway.String()}}
+
+		return
+	}
 }
 
 func getMacAddress(iface *models.NetworkInterface, status *models.NetworkInterfaceStatus) string {

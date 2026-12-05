@@ -188,9 +188,12 @@ func linksIn(t *testing.T, path string) []string {
 func detachInput(t *testing.T, attachment *ports.RoutedAttachment) ports.RoutedDetachInput {
 	t.Helper()
 
-	return ports.RoutedDetachInput{
-		VMID: vmid(t), HostDeviceName: attachment.HostDeviceName, Namespace: attachment.Namespace,
-	}
+	return detachInputOf(vmid(t), attachment)
+}
+
+// detachInputOf is the input that detaches the attachment of the microVM vm.
+func detachInputOf(vm models.VMID, attachment *ports.RoutedAttachment) ports.RoutedDetachInput {
+	return ports.RoutedDetachInput{VMID: vm, HostDeviceName: attachment.HostDeviceName, Namespace: attachment.Namespace}
 }
 
 // pinsOf returns the names of the pins of the link of the test microVM.
@@ -1383,7 +1386,7 @@ func TestAttachForwardsPorts(t *testing.T) {
 		PrimaryIndex: got.Index,
 	}))
 
-	g.Expect(masquerading.Detach(ctx, detachInput(t, got))).To(g.Succeed())
+	g.Expect(masquerading.Detach(ctx, detachInputOf(vmidN(t, 1), got))).To(g.Succeed())
 
 	state, err = chaindrive.ReadPinnedMasquerade(pinDir, 0)
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -1392,7 +1395,7 @@ func TestAttachForwardsPorts(t *testing.T) {
 	// A restarted service, which has not built the masquerade, removes them through its pins.
 	got, err = masquerading.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 2), Network: "sandbox", PortForwards: web})
 	g.Expect(err).NotTo(g.HaveOccurred())
-	g.Expect(masqueradingService(h).Detach(ctx, detachInput(t, got))).To(g.Succeed())
+	g.Expect(masqueradingService(h).Detach(ctx, detachInputOf(vmidN(t, 2), got))).To(g.Succeed())
 
 	state, err = chaindrive.ReadPinnedMasquerade(pinDir, 0)
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -1412,4 +1415,127 @@ func TestAttachForwardsPorts(t *testing.T) {
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("port forwards need the masquerade")))
 	g.Expect(filepath.Join(h.namespaceDir, "flintlock-"+refused.UID())).NotTo(g.BeAnExistingFile(),
 		"refused before the link is built")
+}
+
+// bridgedService is a service with the routed network infra and the bridged network ci, on
+// the bridge br-ci, whose router is 10.2.0.1.
+func bridgedService(t *testing.T, h host) ports.RoutedNetworkService {
+	t.Helper()
+
+	if _, err := netlink.LinkByName("br-ci"); err != nil {
+		bridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: "br-ci"}}
+		g.Expect(netlink.LinkAdd(bridge)).To(g.Succeed())
+		g.Expect(netlink.LinkSetUp(bridge)).To(g.Succeed())
+	}
+
+	networks, err := routed.ParseAllNetworks(
+		[]string{"infra=" + vrfName + ",mark=0x10000"}, []string{"ci=br-ci,gateway=10.2.0.1/24", "lab=br-ci"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	return routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: networks})
+}
+
+// TestAttachBridged attaches a guest to a bridged network: its primary is a port of the
+// bridge, the VRF has no route to it, and the attachment records the router of the segment.
+// A restarted service adopts it, a sweep treats it as any link, and allow rules by name, which
+// need a DNS proxy, are refused at the attach and at an update.
+func TestAttachBridged(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	svc := bridgedService(t, h)
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "ci", Address: "10.2.0.5/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 1), got)
+	g.Expect(got.Bridged).To(g.BeTrue())
+	g.Expect(got.Gateway).To(g.Equal("10.2.0.1/24"), "the router of the segment")
+	g.Expect(got.Masquerade).To(g.BeFalse())
+
+	primary, err := netlink.LinkByName(got.HostDeviceName)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	bridge, err := netlink.LinkByName("br-ci")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(primary.Attrs().MasterIndex).To(g.Equal(bridge.Attrs().Index), "a port of the bridge")
+
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{Table: vrfTable}, netlink.RT_FILTER_TABLE)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	for _, route := range routes {
+		g.Expect(route.LinkIndex).NotTo(g.Equal(primary.Attrs().Index), "no route of the VRF to a bridged guest")
+	}
+
+	_, err = svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 2), Network: "ci", Address: "10.2.0.6/16"})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("the prefix of the network is /24")))
+
+	// A guest that configures itself, as from a DHCP server of the segment, needs no gateway
+	// of the network.
+	own, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 4), Network: "lab", Address: "10.2.0.8/24", CallerNetworkConfig: true,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(svc.Detach(ctx, detachInputOf(vmidN(t, 4), own))).To(g.Succeed())
+
+	byName := &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{FQDN: "api.example.com"}}}
+
+	_, err = svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 3), Network: "ci", Address: "10.2.0.7/24", Policy: byName,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs the DNS proxy")))
+
+	_, err = svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
+		VMID: vmidN(t, 1), Network: "ci", HostDeviceName: got.HostDeviceName, Policy: byName,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs the DNS proxy")))
+
+	// A restarted service adopts the link.
+	restarted := bridgedService(t, h)
+	adopted, err := restarted.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 1), Network: "ci", Address: "10.2.0.5/24", MAC: got.MAC,
+		Recorded: true, Gateway: got.Gateway, MTU: got.RouteMTU, Egress: got.Egress,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(adopted.Index).To(g.Equal(got.Index), "the same primary")
+	g.Expect(restarted.Holds(ctx, got.HostDeviceName)).To(g.BeTrue())
+
+	state, err := restarted.State(ctx, ports.RoutedLinkInput{
+		VMID: vmidN(t, 1), Network: "ci", HostDeviceName: got.HostDeviceName, Index: got.Index,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Counters).To(g.HaveKey("out_drop_neighbour"))
+
+	g.Expect(restarted.Sweep(ctx, nil)).To(g.Succeed())
+	g.Expect(netlink.LinkByName(got.HostDeviceName)).Error().To(g.HaveOccurred(), "swept as any link")
+}
+
+// TestAllowByNameNeedsTheProxy refuses allow rules by name on a routed network without a DNS
+// proxy, at the attach and at an update.
+func TestAllowByNameNeedsTheProxy(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, _ := newService(t)
+	byName := &models.EgressPolicy{Mode: models.EgressAllow, Allow: []models.EgressRule{{FQDN: "api.example.com"}}}
+
+	_, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", Policy: byName})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs the DNS proxy")))
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmid(t), got)
+
+	_, err = svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
+		VMID: vmid(t), Network: "infra", HostDeviceName: got.HostDeviceName, Policy: byName,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs the DNS proxy")))
 }

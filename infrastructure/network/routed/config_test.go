@@ -249,3 +249,37 @@ func TestNameRuleMatches(t *testing.T) {
 	g.Expect(routed.NameRuleMatches("*.example.com", "example.com")).To(g.BeFalse(), "not the name itself")
 	g.Expect(routed.NameRuleMatches("*.example.com", "badexample.com")).To(g.BeFalse())
 }
+
+// TestParseBridgedNetwork parses a bridged network with the options that apply to it, and
+// refuses those that make the host a router or a server of the segment.
+func TestParseBridgedNetwork(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, err := routed.ParseBridgedNetwork("ci=br-ci,gateway=10.2.0.1/24,egress=allow,allow=10.2.0.0/24,ingress=replies,mtu=9000")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.Name).To(g.Equal("ci"))
+	g.Expect(network.Bridge).To(g.Equal("br-ci"))
+	g.Expect(network.VRF).To(g.BeEmpty())
+	g.Expect(network.IngressRepliesOnly).To(g.BeTrue())
+
+	for _, value := range []string{
+		"ci",
+		"ci=br-ci,allocate",
+		"ci=br-ci,gateway=10.2.0.1/24,masquerade=eth0",
+		"ci=br-ci,prefix6=2001:db8:2::/64",
+		"ci=br-ci,dnsproxy=10.2.0.53",
+		"ci=br-ci,upstream=1.1.1.1",
+		"ci=br-ci,egress=allow,allow=api.example.com",
+		"ci=br-ci,colour=blue",
+	} {
+		_, err := routed.ParseBridgedNetwork(value)
+		g.Expect(err).To(g.HaveOccurred(), value)
+	}
+
+	networks, err := routed.ParseAllNetworks([]string{"sandbox=vrf-sandbox"}, []string{"ci=br-ci"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(networks).To(g.HaveLen(2))
+
+	_, err = routed.ParseAllNetworks([]string{"ci=vrf-ci"}, []string{"ci=br-ci"})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("network ci is given twice")), "names across kinds")
+}

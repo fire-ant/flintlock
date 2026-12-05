@@ -125,8 +125,14 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
-	guest, err := guestNetwork(network, input, addr)
+	provider := providerOf(network)
+
+	guest, err := provider.guest(network, input, addr)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := needsProxy(network, guest.egress); err != nil {
 		return nil, err
 	}
 
@@ -145,28 +151,24 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	hostName := hostNameFor(uid)
 	namespace := s.namespacePath(uid)
 	spec := chaindrive.Spec{
-		HostName:  hostName,
-		Namespace: namespace,
-		VRF:       network.VRF,
-		GuestMAC:  mac,
-		Addresses: guest.addresses(addr),
-		Shared:    guest.shared,
-		Routed:    guest.routed,
-		Mark:      network.Mark,
-		PinDir:    s.pinDir(uid),
-		Gateway:   guest.gateway,
-		// A guest with a gateway in its prefix can configure itself with DHCP.
-		DHCP:        guest.gateway.IsValid(),
-		MTU:         guest.mtu,
-		Nameservers: guest.dhcpNameservers(),
-		Egress:      egress,
-		Masquerade:  masquerade,
+		HostName:   hostName,
+		Namespace:  namespace,
+		GuestMAC:   mac,
+		Addresses:  guest.addresses(addr),
+		Shared:     guest.shared,
+		Routed:     guest.routed,
+		Mark:       network.Mark,
+		PinDir:     s.pinDir(uid),
+		Egress:     egress,
+		Masquerade: masquerade,
 
 		IngressRepliesOnly: guest.repliesOnly,
 		Limits:             limitsOf(input.RateLimit),
 	}
+	provider.segment(&spec, network, guest)
 
 	attachment := guest.attachment(hostName, namespace, mac, allocated)
+	attachment.Bridged = network.bridged()
 
 	adopted, err := s.adopt(spec)
 	if err != nil {
@@ -531,6 +533,10 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 	egress := network.Egress
 	if input.Policy != nil {
 		egress = egressFromModel(input.Policy).withDNS(network.resolvers()).withOwnPrefixes(network)
+	}
+
+	if err := needsProxy(network, egress); err != nil {
+		return "", err
 	}
 
 	policy, err := egress.policy()

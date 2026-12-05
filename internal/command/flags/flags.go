@@ -17,6 +17,7 @@ const (
 	parentIfaceFlag           = "parent-iface"
 	bridgeNameFlag            = "bridge-name"
 	routedNetworkFlag         = "routed-network"
+	bridgedNetworkFlag        = "bridged-network"
 	routedPinRootFlag         = "routed-pin-root"
 	disableReconcileFlag      = "disable-reconcile"
 	disableAPIFlag            = "disable-api"
@@ -144,6 +145,14 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 		nil,
 		"A routed network of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]; repeat it for more. "+
 			"A tap interface whose network is NAME attaches to it (experimental, needs Linux 6.8)")
+
+	cmd.Flags().StringArrayVar(
+		&cfg.BridgedNetworks,
+		bridgedNetworkFlag,
+		nil,
+		"A bridged network of the host, as NAME=BRIDGE[,gateway=ROUTER/PREFIX][,egress=...]; repeat it for more. "+
+			"A tap interface whose network is NAME is a port of the bridge, behind eBPF that checks its "+
+			"MAC, ARP and neighbour discovery and applies its policy (experimental, needs Linux 6.8)")
 
 	cmd.Flags().StringVar(
 		&cfg.RoutedPinRoot,

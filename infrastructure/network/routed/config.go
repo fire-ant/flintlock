@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,12 +35,16 @@ type Config struct {
 	PinRoot string
 }
 
-// Network is a routed network of the host.
+// Network is a network of the host that flintlockd links microVMs to with eBPF: a routed
+// network, whose guests the host routes in a VRF, or a bridged one, whose guests are ports of
+// a bridge and have the neighbours, routers and DHCP servers of its segment.
 type Network struct {
 	// Name is the name that the interfaces of microVMs give.
 	Name string
-	// VRF is the VRF device of the network on the host. It must exist.
-	VRF string
+	// VRF is the VRF device of a routed network on the host, or Bridge the bridge of a bridged
+	// one: exactly one of them, which must exist.
+	VRF    string
+	Bridge string
 	// RouteMTU is the MTU of the default route of the guests, such as the MTU of the overlay
 	// between hosts. 0 means the MTU of the link.
 	RouteMTU int
@@ -75,8 +80,15 @@ type Network struct {
 	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
 	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
 	// which every distribution can configure, and the link answers their DHCP. Zero means
-	// the link-local gateway, which only guests that render on-link routes reach.
+	// the link-local gateway, which only guests that render on-link routes reach. On a
+	// bridged network it is the router of the segment, which the guests get as their default
+	// route; zero leaves them without one.
 	Gateway netip.Prefix
+}
+
+// bridged reports whether the guests of the network are ports of a bridge.
+func (network Network) bridged() bool {
+	return network.Bridge != ""
 }
 
 // ParseNetwork parses a routed network from NAME=VRF and options, separated by commas:
@@ -139,14 +151,70 @@ func ParseNetwork(value string) (Network, error) {
 	return network, nil
 }
 
+// ParseBridgedNetwork parses a bridged network from NAME=BRIDGE and the options of
+// ParseNetwork that apply to it: mtu, mark, gateway (the router of the segment), egress,
+// allow and deny by prefix, dns and ingress. The segment has its own routers and DHCP
+// servers, so it has none of the options that make the host one: allocate, masquerade,
+// prefix6, dnsproxy and upstream, nor allow rules by name, which need dnsproxy.
+//
+// For example: ci=br-ci,gateway=10.2.0.1/24,egress=allow,allow=10.2.0.0/24,ingress=replies.
+func ParseBridgedNetwork(value string) (Network, error) {
+	fields := strings.Split(value, ",")
+
+	name, bridge, ok := strings.Cut(fields[0], "=")
+	if !ok || name == "" || bridge == "" {
+		return Network{}, fmt.Errorf("%w %q: want NAME=BRIDGE[,OPTION=VALUE...]", errInvalidNetwork, value)
+	}
+
+	network := Network{Name: name, Bridge: bridge, Mark: chaindrive.Mark{Mask: DefaultMarkMask}}
+
+	for _, field := range fields[1:] {
+		key, val, _ := strings.Cut(field, "=")
+
+		switch key {
+		case "allocate", "masquerade", "prefix6", "dnsproxy", "upstream":
+			return Network{}, fmt.Errorf("%w %q: %s: a bridged network has its own routers and servers",
+				errInvalidNetwork, value, key)
+		}
+
+		if err := setOption(&network, key, val); err != nil {
+			return Network{}, fmt.Errorf("%w %q: %s: %w", errInvalidNetwork, value, field, err)
+		}
+	}
+
+	network.Egress = network.Egress.withDNS(network.resolvers()).withOwnPrefixes(network)
+
+	if names, _ := network.Egress.names(); len(names) > 0 {
+		return Network{}, fmt.Errorf("%w %q: an allow rule by name needs dnsproxy, which a bridged network has not",
+			errInvalidNetwork, value)
+	}
+
+	if _, err := network.Egress.policy(); err != nil {
+		return Network{}, fmt.Errorf("%w %q: %w", errInvalidNetwork, value, err)
+	}
+
+	return network, nil
+}
+
 // ParseNetworks parses routed networks with ParseNetwork. Names must be unique.
 func ParseNetworks(values []string) ([]Network, error) {
-	networks := make([]Network, 0, len(values))
+	return ParseAllNetworks(values, nil)
+}
+
+// ParseAllNetworks parses routed networks with ParseNetwork and bridged ones with
+// ParseBridgedNetwork. Names must be unique across both.
+func ParseAllNetworks(routedValues, bridgedValues []string) ([]Network, error) {
+	networks := make([]Network, 0, len(routedValues)+len(bridgedValues))
 	seen := map[string]bool{}
 	uplinks := map[string]string{}
 
-	for _, value := range values {
-		network, err := ParseNetwork(value)
+	for i, value := range append(slices.Clone(routedValues), bridgedValues...) {
+		parse := ParseNetwork
+		if i >= len(routedValues) {
+			parse = ParseBridgedNetwork
+		}
+
+		network, err := parse(value)
 		if err != nil {
 			return nil, err
 		}

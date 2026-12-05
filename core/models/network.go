@@ -134,6 +134,10 @@ type NetworkInterfaceStatus struct {
 	// Address is the address of the guest on a routed interface without one in its spec,
 	// which its network allocated, with the prefix of the network.
 	Address string `json:"address,omitempty"`
+	// Bridged is true when the link of the interface is a port of the bridge of a bridged
+	// network: the guest has the neighbours of its segment, keeps the prefix of its address,
+	// and Gateway is the router of the segment.
+	Bridged bool `json:"bridged,omitempty"`
 	// RouteMTU, Gateway, Egress, Nameservers, Masquerade and Address stay as they were when the interface
 	// was attached first, for the life of the microVM: they are frozen in its link.
 }
@@ -213,6 +217,10 @@ var (
 	// ErrAddressOfAnotherGroup is the error of a shared address that a microVM of another
 	// group on the same network has.
 	ErrAddressOfAnotherGroup = errors.New("the address is shared by another group")
+	// ErrAddressInUse is the error of a static address or a MAC that another microVM on the
+	// same network has. On a bridged network nothing else catches it: the other guest would
+	// lose its traffic to the new one.
+	ErrAddressInUse = errors.New("another microvm on the network has the address")
 )
 
 // IfaceType is a type representing the supported network interface types.

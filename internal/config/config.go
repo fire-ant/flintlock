@@ -53,6 +53,8 @@ type Config struct {
 	BridgeName string
 	// RoutedNetworks are the routed networks of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]].
 	RoutedNetworks []string
+	// BridgedNetworks are the bridged networks of the host, as NAME=BRIDGE[,OPTION=VALUE...].
+	BridgedNetworks []string
 	// RoutedPinRoot is the directory in a bpffs that the links of routed interfaces are pinned in.
 	RoutedPinRoot string
 	// CtrSnapshotterKernel is the name of the containerd snapshotter to use for kernel images.

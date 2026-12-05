@@ -308,6 +308,9 @@ type RoutedAttachment struct {
 	Address6 string
 	// RepliesOnly is true when the guest gets only replies to the connections it opened.
 	RepliesOnly bool
+	// Bridged is true when the link is a port of the bridge of a bridged network: the guest
+	// has the neighbours of its segment, and Gateway is the router of the segment.
+	Bridged bool
 }
 
 type RoutedDetachInput struct {

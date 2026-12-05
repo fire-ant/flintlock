@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 	"sigs.k8s.io/yaml"
@@ -328,7 +330,8 @@ func (a *app) addMetadataInterface(mvm *models.MicroVM) {
 }
 
 // checkNetworks checks the networks of the interfaces of a new microVM, and refuses a shared
-// address that a microVM of another group on the same network of this host has (ADR 1436).
+// address that a microVM of another group on the same network of this host has (ADR 1436),
+// and a static address or a MAC that another microVM on the same network has.
 // The repository is the record, so the check holds across restarts of flintlockd. It covers
 // this host only: the layer above flintlock owns the groups across hosts.
 func (a *app) checkNetworks(ctx context.Context, mvm *models.MicroVM) error {
@@ -340,7 +343,8 @@ func (a *app) checkNetworks(ctx context.Context, mvm *models.MicroVM) error {
 			return err
 		}
 
-		shared = shared || len(iface.SharedAddresses) > 0 || len(iface.PortForwards) > 0
+		shared = shared || len(iface.SharedAddresses) > 0 || len(iface.PortForwards) > 0 ||
+			(iface.Network != "" && (iface.StaticAddress != nil || iface.GuestMAC != ""))
 	}
 
 	if !shared {
@@ -373,6 +377,10 @@ func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM)
 			continue
 		}
 
+		if err := checkSameAddress(iface, theirs, other); err != nil {
+			return err
+		}
+
 		for _, forward := range iface.PortForwards {
 			for _, taken := range theirs.PortForwards {
 				if taken.Protocol == forward.Protocol && taken.Port == forward.Port {
@@ -392,6 +400,32 @@ func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM)
 					models.ErrAddressOfAnotherGroup, address, iface.Network, theirs.Group, other.ID)
 			}
 		}
+	}
+
+	return nil
+}
+
+// checkSameAddress refuses the static address and the MAC of iface that theirs, an interface of
+// other on the same network, has.
+func checkSameAddress(iface, theirs *models.NetworkInterface, other *models.MicroVM) error {
+	if iface.GuestMAC != "" && strings.EqualFold(iface.GuestMAC, theirs.GuestMAC) {
+		return fmt.Errorf("%w: MAC %s on network %s is microvm %s's", models.ErrAddressInUse,
+			iface.GuestMAC, iface.Network, other.ID)
+	}
+
+	if iface.StaticAddress == nil || theirs.StaticAddress == nil {
+		return nil
+	}
+
+	mine, err := netip.ParsePrefix(string(iface.StaticAddress.Address))
+	if err != nil {
+		return nil //nolint:nilerr // validation refuses the address
+	}
+
+	their, err := netip.ParsePrefix(string(theirs.StaticAddress.Address))
+	if err == nil && mine.Addr().Unmap() == their.Addr().Unmap() {
+		return fmt.Errorf("%w: %s on network %s is microvm %s's", models.ErrAddressInUse, mine.Addr(), iface.Network,
+			other.ID)
 	}
 
 	return nil

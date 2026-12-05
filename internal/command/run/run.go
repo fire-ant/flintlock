@@ -62,8 +62,8 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 				return errors.New("you must supply at least one of parent interface, bridge name")
 			}
 
-			if _, err := routed.ParseNetworks(cfg.RoutedNetworks); err != nil {
-				return fmt.Errorf("validating routed networks: %w", err)
+			if _, err := routed.ParseAllNetworks(cfg.RoutedNetworks, cfg.BridgedNetworks); err != nil {
+				return fmt.Errorf("validating routed and bridged networks: %w", err)
 			}
 
 			if err := config.ValidateSocketDir(cfg.SocketDir); err != nil {

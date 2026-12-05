@@ -185,6 +185,15 @@ private registry tests use the first of the providers.
   runs a web server, which the internet must reach through port 30080 of the
   masquerade, also after the restart, while the guest gets replies only and
   a ping of it fails; the deletion must remove the port forward.
+- `TestE2EBridgedNetwork`: starts flintlockd with a bridged network on a bridge
+  `br-e2e-seg` whose router is the host, at 10.3.0.1. For each provider, the
+  guest at 10.3.0.5/24 must get that prefix and the router as its default
+  route, its primary must be a port of the bridge with no route, and the host
+  must ping it on the segment. The guest gives itself 10.3.0.77 and pings the
+  router from it: the link must drop it, and the host must not learn the
+  address. The guest must answer while flintlockd is stopped and after the
+  next one adopts its link, and the deletion must remove the link and its
+  pins. A Firecracker guest must read its cloud-init data from MMDS.
 
 ### What shows that a MicroVM is running
 

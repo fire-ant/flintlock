@@ -335,3 +335,23 @@ func TestRoutedAttachForwardsPorts(t *testing.T) {
 	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
+
+// TestRoutedAttachRecordsABridgedLink records that the link is a port of a bridge, which the
+// network configuration of the guest follows.
+func TestRoutedAttachRecordsABridgedLink(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	status := &models.NetworkInterfaceStatus{}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.RoutedAttachment{
+		HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Gateway: "10.2.0.1/24", Bridged: true,
+	}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.Bridged).To(g.BeTrue())
+	g.Expect(status.Gateway).To(g.Equal("10.2.0.1/24"))
+}

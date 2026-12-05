@@ -109,7 +109,7 @@ func networkConfig(cfg *config.Config) *network.Config {
 // routed networks as well, so that flintlockd still detaches the links of microvms that
 // were created when it had them.
 func routedNetworkService(cfg *config.Config) (ports.RoutedNetworkService, error) {
-	networks, err := routed.ParseNetworks(cfg.RoutedNetworks)
+	networks, err := routed.ParseAllNetworks(cfg.RoutedNetworks, cfg.BridgedNetworks)
 	if err != nil {
 		return nil, err
 	}

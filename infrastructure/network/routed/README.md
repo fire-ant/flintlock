@@ -27,6 +27,7 @@ What is in the spike:
 | Pinning in bpffs and adoption after a restart | yes |
 | Replacing the programs on an upgrade, make-before-break | yes, in chaindrive's `Adopt`; not run across two real builds of flintlockd |
 | Removing the links and pins of microVMs that no longer exist, at start | yes |
+| Bridged networks, with the same links and policy on a bridge | yes: `--bridged-network`; Cloud Hypervisor and Firecracker guests in the e2e |
 | Addresses from a CNI IPAM plugin, chained networks | no (ADR 1440) |
 
 ## Configuring a host
@@ -306,6 +307,53 @@ pinned with the masquerade, so they live through a restart of flintlockd.
 They are set when the microVM is created; `UpdateNetworkPolicy` does not
 change them (see
 [chaindrive](../chaindrive/README.md#port-forwards)).
+
+## Bridged networks
+
+A bridged network links the guests to a bridge of the host instead of a VRF:
+the guests are on its segment, with its other hosts, routers and DHCP
+servers, as for a CI runner that needs the caches and services of a lab
+network, or the bare-metal nodes of a cluster on one VLAN. Its links are
+those of a routed network, pinned and adopted in the same way, with the same
+egress policy, rate limits, replies only, state and events; the programs on
+the link check what a guest of a segment can claim instead (see
+[chaindrive](../chaindrive/README.md#routed-and-bridged-segments)):
+
+```sh
+flintlockd run \
+  --bridged-network ci=br-ci,gateway=10.2.0.1/24,egress=allow,allow=10.2.0.0/24,allow=0.0.0.0/0:tcp:443,ingress=replies
+```
+
+`NAME=BRIDGE` names the network and its bridge, which must exist; its
+options are those of a routed network that apply to a segment:
+
+- **`gateway=`** is the router of the segment, which the guests get as their
+  default route, with the prefix of their addresses. The link does not
+  answer for it: the router does. Without it, the guests get no default
+  route from flintlockd.
+- **`mtu=`**, **`mark=`**, **`egress=`**, **`allow=`** and **`deny=`** by
+  prefix, **`dns=`** and **`ingress=replies`** are those of a routed network.
+
+flintlockd refuses `allocate`, `masquerade`, `prefix6`, `dnsproxy` and
+`upstream`, and allow rules by name, which need a DNS proxy: on a segment,
+the router and the servers of the segment do that. A network name is unique
+across `--routed-network` and `--bridged-network`, and the interfaces name
+it as any network, with `network`.
+
+A guest has the static address of its interface, with its prefix: the link
+lets it send from that address, its shared addresses and its routed
+prefixes, and claim them in ARP and neighbour discovery, and nothing else.
+flintlockd refuses a microVM whose static address or MAC another microVM on
+the same network of the host has, since on a segment nothing else would
+catch it: the other guest would lose its traffic. A guest that configures
+itself, without the network-config of flintlockd, may take its address from
+a DHCP server of the segment, which must give it the address of its spec.
+
+The guest gets its address with the prefix of the API, a default route
+through `gateway`, or through the gateway of its address, and its DNS
+servers. An IPv6 guest learns its router from the advertisements of the
+segment. A Firecracker guest reaches its metadata service as on a routed
+network.
 
 ## Sandboxes
 
@@ -638,6 +686,11 @@ Pinning is split between the two packages:
 - **IPv6 is static only**: a single address and fe80::1 from the
   network-config of flintlockd, without DHCP or router advertisements.
 - **The gateway answers ARP, not pings**, and DHCP gives one IPv4 address.
+- **A bridged guest has static addresses only**: the learning of the
+  addresses of a single-tenant segment (ADR 1438) is not done. It may claim
+  any link-local address in neighbour discovery, with its own MAC. Give the
+  bridge a fixed MAC, or it takes the lowest MAC of its ports, which changes
+  as links come and go.
 - **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not
   hairpin: neither the host nor a guest reaches a forward at the address of
   the masquerade.

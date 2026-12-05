@@ -279,3 +279,41 @@ ethernets:
       via: fe80::1
 `))
 }
+
+// TestGenerateNetworkConfig_Bridged checks the configuration of a guest on a bridged link: its
+// address with the prefix of the API, a default route through the router of the segment, its
+// network's or its address's of the same family, and none otherwise.
+func TestGenerateNetworkConfig_Bridged(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, networkGateway string
+		routes                        []any
+	}{
+		{"the router of the network", "10.2.0.5/24", "10.2.0.1/24",
+			[]any{map[any]any{"to": "0.0.0.0/0", "via": "10.2.0.1"}}},
+		{"the gateway of the address", "10.100.1.2/24", "",
+			[]any{map[any]any{"to": "0.0.0.0/0", "via": "10.100.1.1"}}},
+		{"IPv6, which learns its router from the segment", "2001:db8:2::5/64", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			vm := vmWithRoutedInterface(tc.address, 1500)
+			status := vm.Status.NetworkInterfaces["eth0"]
+			status.Bridged = true
+			status.Gateway = tc.networkGateway
+
+			encoded, err := shared.GenerateNetworkConfig(vm)
+			g.Expect(err).NotTo(g.HaveOccurred())
+
+			eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+			g.Expect(eth0["addresses"]).To(g.Equal([]any{tc.address}), "the prefix of the API")
+			g.Expect(eth0["mtu"]).To(g.Equal(1500))
+
+			if tc.routes == nil {
+				g.Expect(eth0).NotTo(g.HaveKey("routes"))
+			} else {
+				g.Expect(eth0["routes"]).To(g.Equal(tc.routes))
+			}
+		})
+	}
+}

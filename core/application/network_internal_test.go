@@ -261,3 +261,37 @@ func TestCheckNetworksPortForwards(t *testing.T) {
 	elsewhere.Spec.NetworkInterfaces[0].PortForwards = []models.PortForward{web}
 	g.Expect(a.checkNetworks(context.Background(), elsewhere)).To(g.Succeed())
 }
+
+// TestCheckNetworksSameAddress refuses a static address or a MAC that another microVM on the
+// same network has, and not one of another network.
+func TestCheckNetworksSameAddress(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	on := func(name, network, address, mac string) *models.MicroVM {
+		vm := microVMOn(name, network, "")
+		vm.Spec.NetworkInterfaces[0].GuestMAC = mac
+
+		if address != "" {
+			vm.Spec.NetworkInterfaces[0].StaticAddress = &models.StaticAddress{Address: models.IPAddressCIDR(address)}
+		}
+
+		return vm
+	}
+
+	existing := []*models.MicroVM{on("runner-1", "ci", "10.2.0.5/24", "02:aa:00:00:00:05"), on("v6", "ci", "2001:db8:2::5/64", "")}
+
+	repo := mock.NewMockMicroVMRepository(gomock.NewController(t))
+	repo.EXPECT().GetAll(gomock.Any(), models.ListMicroVMQuery{}).Return(existing, nil).AnyTimes()
+	a := &app{ports: &ports.Collection{Repo: repo}}
+
+	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "ci", "10.2.0.5/24", ""))).
+		To(g.MatchError(models.ErrAddressInUse), "the address")
+	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "ci", "2001:db8:2:0::5/64", ""))).
+		To(g.MatchError(models.ErrAddressInUse), "the address, written another way")
+	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "ci", "10.2.0.6/24", "02:AA:00:00:00:05"))).
+		To(g.MatchError(models.ErrAddressInUse), "the MAC")
+	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "ci", "10.2.0.6/24", "02:aa:00:00:00:06"))).
+		To(g.Succeed())
+	g.Expect(a.checkNetworks(context.Background(), on("runner-2", "infra", "10.2.0.5/24", "02:aa:00:00:00:05"))).
+		To(g.Succeed(), "another network")
+}
