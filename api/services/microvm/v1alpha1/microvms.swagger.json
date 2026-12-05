@@ -692,6 +692,14 @@
         "rateLimit": {
           "$ref": "#/definitions/typesRateLimit",
           "description": "RateLimit limits the traffic of the guest on its network. It needs a network.\nUpdateNetworkPolicy changes it while the microVM runs."
+        },
+        "portForwards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/typesPortForward"
+          },
+          "description": "PortForwards are ports of the address of the masquerade of the network, which the\nconnections that peers open to them reach ports of the guest through. They need a\nnetwork with a masquerade, and an IPv4 address."
         }
       }
     },
@@ -722,6 +730,25 @@
         }
       },
       "description": "NetworkOverrides represents override values for a network interface."
+    },
+    "typesPortForward": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "$ref": "#/definitions/PortRangeProtocol"
+        },
+        "port": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Port is the port of the masquerade."
+        },
+        "guestPort": {
+          "type": "integer",
+          "format": "int64",
+          "description": "GuestPort is the port of the guest."
+        }
+      },
+      "description": "PortForward forwards a port of the address of the masquerade of a network to a port of the\nguest. A port of the address of the host must be outside its local port range and unused."
     },
     "typesPortRange": {
       "type": "object",

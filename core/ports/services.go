@@ -252,6 +252,8 @@ type RoutedAttachInput struct {
 	// RateLimit is the rate limit of the spec of the interface, which an adopted link gets
 	// whatever it had. Nil is none.
 	RateLimit *models.RateLimit
+	// PortForwards are ports of the masquerade of the network forwarded to the guest.
+	PortForwards []models.PortForward
 	// Address6 is the IPv6 address that the network allocated the guest first, recorded.
 	// Empty allocates one for a new guest of a network with an IPv6 prefix.
 	Address6 string

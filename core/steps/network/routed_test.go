@@ -317,3 +317,21 @@ func TestRoutedPolicyRateLimit(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeFalse())
 }
+
+// TestRoutedAttachForwardsPorts asks for the port forwards of the spec.
+func TestRoutedAttachForwardsPorts(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.PortForwards = []models.PortForward{{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000}}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress, PortForwards: iface.PortForwards,
+	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+}

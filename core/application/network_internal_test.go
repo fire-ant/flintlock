@@ -239,3 +239,25 @@ func TestUpdateNetworkPolicyRateLimit(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(updated.Spec.NetworkInterfaces[0].RateLimit).To(g.BeNil(), "zeros lift it")
 }
+
+// TestCheckNetworksPortForwards refuses a port forward of a port that a microVM has on the
+// same network, and not one of another network.
+func TestCheckNetworksPortForwards(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	web := models.PortForward{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000}
+	existing := microVMOn("web", "sandbox", "")
+	existing.Spec.NetworkInterfaces[0].PortForwards = []models.PortForward{web}
+
+	repo := mock.NewMockMicroVMRepository(gomock.NewController(t))
+	repo.EXPECT().GetAll(gomock.Any(), models.ListMicroVMQuery{}).Return([]*models.MicroVM{existing}, nil).AnyTimes()
+	a := &app{ports: &ports.Collection{Repo: repo}}
+
+	same := microVMOn("other", "sandbox", "")
+	same.Spec.NetworkInterfaces[0].PortForwards = []models.PortForward{web}
+	g.Expect(a.checkNetworks(context.Background(), same)).To(g.MatchError(models.ErrInvalidPortForward))
+
+	elsewhere := microVMOn("other", "infra", "")
+	elsewhere.Spec.NetworkInterfaces[0].PortForwards = []models.PortForward{web}
+	g.Expect(a.checkNetworks(context.Background(), elsewhere)).To(g.Succeed())
+}

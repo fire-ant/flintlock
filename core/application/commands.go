@@ -340,7 +340,7 @@ func (a *app) checkNetworks(ctx context.Context, mvm *models.MicroVM) error {
 			return err
 		}
 
-		shared = shared || len(iface.SharedAddresses) > 0
+		shared = shared || len(iface.SharedAddresses) > 0 || len(iface.PortForwards) > 0
 	}
 
 	if !shared {
@@ -364,11 +364,25 @@ func (a *app) checkNetworks(ctx context.Context, mvm *models.MicroVM) error {
 }
 
 // checkSharedAddresses refuses the shared addresses of iface that an interface of other has
-// on the same network, in another group.
+// on the same network, in another group, and the ports of its port forwards that an
+// interface of other has on the same network.
 func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM) error {
 	for j := range other.Spec.NetworkInterfaces {
 		theirs := &other.Spec.NetworkInterfaces[j]
-		if theirs.Network != iface.Network || theirs.Group == iface.Group {
+		if theirs.Network != iface.Network {
+			continue
+		}
+
+		for _, forward := range iface.PortForwards {
+			for _, taken := range theirs.PortForwards {
+				if taken.Protocol == forward.Protocol && taken.Port == forward.Port {
+					return fmt.Errorf("%w: port %s/%d of network %s is forwarded to microvm %s",
+						models.ErrInvalidPortForward, forward.Protocol, forward.Port, iface.Network, other.ID)
+				}
+			}
+		}
+
+		if theirs.Group == iface.Group {
 			continue
 		}
 

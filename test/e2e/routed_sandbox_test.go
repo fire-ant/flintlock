@@ -74,6 +74,10 @@ const (
 	// and sandboxUpstream the resolver of the test that it asks.
 	sandboxDNSProxy = "100.64.1.53"
 	sandboxUpstream = "127.0.0.1:5353"
+	// sandboxForward is the port of the masquerade that is forwarded to the web server of the
+	// guest, at sandboxGuestPort.
+	sandboxForward   = 30080
+	sandboxGuestPort = 8000
 )
 
 // TestE2ERoutedSandbox boots a microvm on a sandbox network with each of the providers: a
@@ -156,6 +160,9 @@ func runSandbox(
 	iface.DeviceId = "eth0"
 	iface.Address = nil
 	iface.Network = pointy(sandboxNetwork)
+	iface.PortForwards = []*types.PortForward{
+		{Protocol: types.PortRange_TCP, Port: sandboxForward, GuestPort: sandboxGuestPort},
+	}
 	spec.Interfaces = []*types.NetworkInterface{iface}
 
 	log.Printf("TEST STEP: creating MicroVM on sandbox network %s", sandboxNetwork)
@@ -205,6 +212,10 @@ func runSandbox(
 	log.Println("TEST STEP: verifying that the guest gets replies only: the internet cannot reach it")
 	Expect(pingFromInternet(guest6)).NotTo(Succeed(), "a ping of the guest from the internet")
 
+	log.Printf("TEST STEP: reaching the web server of the guest from the internet, through port %d of the masquerade",
+		sandboxForward)
+	Eventually(fetchForward, "60s", "2s").Should(ContainSubstring(sandboxMarker))
+
 	log.Println("TEST STEP: reading the network state of the guest with GetNetworkState")
 	expectNetworkState(flintlockClient, uid)
 
@@ -234,6 +245,7 @@ func runSandbox(
 	restarted := waitForProbe(stateDir, provider, stopped.n, "60s")
 	Expect(uplinkPrograms(t)).To(HaveLen(1), "the masquerade is taken over, not attached again")
 	server.expectMasqueraded(guest6)
+	Expect(fetchForward()).To(ContainSubstring(sandboxMarker), "the port forward after the restart")
 
 	// The policy of the interface changes while the microVM runs, and stays through a restart
 	// of flintlockd.
@@ -295,6 +307,9 @@ func runSandbox(
 		g.Expect(stateDir).NotTo(BeAnExistingFile())
 		g.Expect(exec.Command("ip", "link", "show", primary).Run()).To(HaveOccurred(), "the primary is gone")
 
+		_, err := fetchForward()
+		g.Expect(err).To(HaveOccurred(), "the port forward is gone")
+
 		return nil
 	}, "120s").Should(Succeed())
 
@@ -325,10 +340,24 @@ func sandboxProbeCommand() string {
 		` rm -f /tmp/payload /tmp/payload6; sleep 3; done`,
 		url, sandboxMarker, url6, blocked)
 
+	// A web server, which the internet reaches through the port forward.
+	web := fmt.Sprintf(`mkdir -p /srv/sandbox-web && echo "%s" >/srv/sandbox-web/index.html &&`+
+		` systemd-run --unit sandbox-web python3 -m http.server %d --directory /srv/sandbox-web; `,
+		sandboxMarker, sandboxGuestPort)
+
 	// The script goes in base64, so that no shell of cloud-init expands it.
-	return fmt.Sprintf(`command -v curl >/dev/null || echo "%s curl-missing" >/dev/console; `+
+	return web + fmt.Sprintf(`command -v curl >/dev/null || echo "%s curl-missing" >/dev/console; `+
 		`echo %s | base64 -d >/usr/local/bin/sandbox-probe && systemd-run --unit sandbox-probe /bin/sh /usr/local/bin/sandbox-probe`,
 		sandboxMarker, base64.StdEncoding.EncodeToString([]byte(script)))
+}
+
+// fetchForward fetches the page of the web server of the guest from the internet, through the
+// port forward of the masquerade.
+func fetchForward() (string, error) {
+	out, err := exec.Command("ip", "netns", "exec", sandboxInternet, "curl", "-s", "-m", "5",
+		fmt.Sprintf("http://%s:%d/", sandboxUplinkAddress, sandboxForward)).Output()
+
+	return string(out), err
 }
 
 func updateRateLimit(client v1alpha1.MicroVMClient, uid string, limit *types.RateLimit) {

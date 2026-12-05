@@ -77,6 +77,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
 		Shared: s.iface.SharedAddresses, Routed: s.iface.RoutedPrefixes, Policy: s.iface.Egress,
 		RateLimit:           s.iface.RateLimit,
+		PortForwards:        s.iface.PortForwards,
 		CallerNetworkConfig: s.callerNetworkConfig,
 	}
 

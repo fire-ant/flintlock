@@ -44,6 +44,8 @@ type NetworkInterface struct {
 	Egress *EgressPolicy `json:"egress,omitempty"`
 	// RateLimit limits the traffic of the guest on its network. Nil is no limit.
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
+	// PortForwards are ports of the masquerade of the network forwarded to the guest.
+	PortForwards []PortForward `json:"port_forwards,omitempty"`
 }
 
 // StaticAddress specifies a static IP address configuration.
@@ -154,7 +156,7 @@ func (n *NetworkInterface) RoutedNetwork() (string, bool) {
 func (n *NetworkInterface) ValidateNetwork() error {
 	if n.Network == "" {
 		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 || n.Egress != nil ||
-			n.RateLimit != nil {
+			n.RateLimit != nil || len(n.PortForwards) > 0 {
 			return fmt.Errorf("%w: interface %s has a group, shared addresses, routed prefixes or an egress policy",
 				ErrNetworkRequired, n.GuestDeviceName)
 		}
@@ -176,6 +178,10 @@ func (n *NetworkInterface) ValidateNetwork() error {
 	}
 
 	if err := n.RateLimit.Validate(); err != nil {
+		return fmt.Errorf("interface %s: %w", n.GuestDeviceName, err)
+	}
+
+	if err := ValidatePortForwards(n.PortForwards); err != nil {
 		return fmt.Errorf("interface %s: %w", n.GuestDeviceName, err)
 	}
 

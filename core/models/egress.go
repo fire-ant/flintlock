@@ -242,3 +242,42 @@ type NetworkPolicyUpdate struct {
 	SetRateLimit bool
 	RateLimit    *RateLimit
 }
+
+// ErrInvalidPortForward is the error of a port forward that is not valid.
+var ErrInvalidPortForward = errors.New("invalid port forward")
+
+// PortForward forwards a port of the address of the masquerade of a network to a port of the
+// guest.
+type PortForward struct {
+	// Protocol is ProtocolTCP or ProtocolUDP.
+	Protocol string `json:"protocol"`
+	// Port is the port of the masquerade.
+	Port uint16 `json:"port"`
+	// GuestPort is the port of the guest.
+	GuestPort uint16 `json:"guest_port"`
+}
+
+// ValidatePortForwards checks the protocols and ports of port forwards, and that no two have
+// one port of the masquerade.
+func ValidatePortForwards(forwards []PortForward) error {
+	seen := map[PortForward]bool{}
+
+	for _, forward := range forwards {
+		if forward.Protocol != ProtocolTCP && forward.Protocol != ProtocolUDP {
+			return fmt.Errorf("%w: protocol %q", ErrInvalidPortForward, forward.Protocol)
+		}
+
+		if forward.Port == 0 || forward.GuestPort == 0 {
+			return fmt.Errorf("%w: port %d to %d", ErrInvalidPortForward, forward.Port, forward.GuestPort)
+		}
+
+		key := PortForward{Protocol: forward.Protocol, Port: forward.Port}
+		if seen[key] {
+			return fmt.Errorf("%w: port %s/%d is forwarded twice", ErrInvalidPortForward, forward.Protocol, forward.Port)
+		}
+
+		seen[key] = true
+	}
+
+	return nil
+}

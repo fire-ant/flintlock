@@ -280,6 +280,33 @@ token buckets that hold a second of them. A rate limit of zeros lifts it.
 limits drop, and `WatchNetworkEvents` shows it (see
 [chaindrive](../chaindrive/README.md#limits-of-a-guest)).
 
+## Port forwards of an interface
+
+An interface on a network with a masquerade can forward ports of the address
+of the masquerade to its guest, for a guest that serves something to the
+internet while it gets replies only otherwise:
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "network": "sandbox",
+  "port_forwards": [
+    {"protocol": "TCP", "port": 30080, "guest_port": 8000}
+  ]
+}
+```
+
+flintlockd refuses a port that another microVM on the same network of the
+host forwards, a port twice, and port forwards on a network without a
+masquerade or for a guest without an IPv4 address. The masquerade refuses,
+at the attach, a port of the host's own address in its local port range or
+that a socket of the host has. The forwards go with the microVM, and are
+pinned with the masquerade, so they live through a restart of flintlockd.
+They are set when the microVM is created; `UpdateNetworkPolicy` does not
+change them (see
+[chaindrive](../chaindrive/README.md#port-forwards)).
+
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no
@@ -611,6 +638,9 @@ Pinning is split between the two packages:
 - **IPv6 is static only**: a single address and fe80::1 from the
   network-config of flintlockd, without DHCP or router advertisements.
 - **The gateway answers ARP, not pings**, and DHCP gives one IPv4 address.
+- **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not
+  hairpin: neither the host nor a guest reaches a forward at the address of
+  the masquerade.
 
 ## Tests
 

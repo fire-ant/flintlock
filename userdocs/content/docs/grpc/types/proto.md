@@ -26,6 +26,7 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/types/microv
     - [NetworkInterface](#flintlock-types-NetworkInterface)
     - [NetworkInterfaceStatus](#flintlock-types-NetworkInterfaceStatus)
     - [NetworkOverrides](#flintlock-types-NetworkOverrides)
+    - [PortForward](#flintlock-types-PortForward)
     - [PortRange](#flintlock-types-PortRange)
     - [RateLimit](#flintlock-types-RateLimit)
     - [StaticAddress](#flintlock-types-StaticAddress)
@@ -354,6 +355,7 @@ Mount represents a volume mount point.
 | routed_prefixes | [string](#string) | repeated | RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod network (ADR 1436). The network routes them to the guest. They need a network. |
 | egress | [EgressPolicy](#flintlock-types-EgressPolicy) | optional | Egress is the egress policy of the guest on its network, in place of the policy of the network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
 | rate_limit | [RateLimit](#flintlock-types-RateLimit) | optional | RateLimit limits the traffic of the guest on its network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
+| port_forwards | [PortForward](#flintlock-types-PortForward) | repeated | PortForwards are ports of the address of the masquerade of the network, which the connections that peers open to them reach ports of the guest through. They need a network with a masquerade, and an IPv4 address. |
 
 
 
@@ -386,6 +388,24 @@ NetworkOverrides represents override values for a network interface.
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | bridge_name | [string](#string) | optional | BridgeName is the name of the Linux bridge to attach TAP devices to. This overrides any value set at the overall flintlock level. |
+
+
+
+
+
+
+<a name="flintlock-types-PortForward"></a>
+
+### PortForward
+PortForward forwards a port of the address of the masquerade of a network to a port of the
+guest. A port of the address of the host must be outside its local port range and unused.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| protocol | [PortRange.Protocol](#flintlock-types-PortRange-Protocol) |  |  |
+| port | [uint32](#uint32) |  | Port is the port of the masquerade. |
+| guest_port | [uint32](#uint32) |  | GuestPort is the port of the guest. |
 
 
 

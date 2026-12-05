@@ -85,3 +85,20 @@ func TestRateLimit(t *testing.T) {
 	g.Expect(limit.Equal(&models.RateLimit{NewConnectionsPerSecond: 6})).To(g.BeFalse())
 	g.Expect(limit.Equal(nil)).To(g.BeFalse())
 }
+
+func TestValidatePortForwards(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	web := models.PortForward{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000}
+	g.Expect(models.ValidatePortForwards([]models.PortForward{web, {Protocol: models.ProtocolUDP, Port: 30080, GuestPort: 53}})).
+		To(g.Succeed(), "one port of each protocol")
+
+	for _, forwards := range [][]models.PortForward{
+		{{Protocol: "sctp", Port: 1, GuestPort: 1}},
+		{{Protocol: models.ProtocolTCP, Port: 0, GuestPort: 80}},
+		{{Protocol: models.ProtocolTCP, Port: 80, GuestPort: 0}},
+		{web, {Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 9000}},
+	} {
+		g.Expect(models.ValidatePortForwards(forwards)).To(g.MatchError(models.ErrInvalidPortForward), "%v", forwards)
+	}
+}

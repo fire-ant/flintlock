@@ -174,6 +174,20 @@ message NetworkInterface {
   // RateLimit limits the traffic of the guest on its network. It needs a network.
   // UpdateNetworkPolicy changes it while the microVM runs.
   optional RateLimit rate_limit = 12;
+  // PortForwards are ports of the address of the masquerade of the network, which the
+  // connections that peers open to them reach ports of the guest through. They need a
+  // network with a masquerade, and an IPv4 address.
+  repeated PortForward port_forwards = 13;
+}
+
+// PortForward forwards a port of the address of the masquerade of a network to a port of the
+// guest. A port of the address of the host must be outside its local port range and unused.
+message PortForward {
+  PortRange.Protocol protocol = 1;
+  // Port is the port of the masquerade.
+  uint32 port = 2;
+  // GuestPort is the port of the guest.
+  uint32 guest_port = 3;
 }
 
 // RateLimit limits the traffic of a guest; zero is no limit. Bandwidth is paced: a packet

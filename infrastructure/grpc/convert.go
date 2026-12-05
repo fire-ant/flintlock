@@ -135,6 +135,17 @@ func convertNetworkInterfaceToModel(netInt *types.NetworkInterface) *models.Netw
 	converted.Egress = convertEgressPolicyToModel(netInt.Egress)
 	converted.RateLimit = convertRateLimitToModel(netInt.RateLimit)
 
+	for _, forward := range netInt.PortForwards {
+		protocol := models.ProtocolTCP
+		if forward.GetProtocol() == types.PortRange_UDP {
+			protocol = models.ProtocolUDP
+		}
+
+		converted.PortForwards = append(converted.PortForwards, models.PortForward{
+			Protocol: protocol, Port: clampPort(forward.GetPort()), GuestPort: clampPort(forward.GetGuestPort()),
+		})
+	}
+
 	switch netInt.Type {
 	case types.NetworkInterface_MACVTAP:
 		converted.Type = models.IfaceTypeMacvtap
@@ -325,6 +336,17 @@ func convertModelToNetworkInterface(modelNetInt *models.NetworkInterface) *types
 
 	converted.Egress = convertModelToEgressPolicy(modelNetInt.Egress)
 	converted.RateLimit = convertModelToRateLimit(modelNetInt.RateLimit)
+
+	for _, forward := range modelNetInt.PortForwards {
+		protocol := types.PortRange_TCP
+		if forward.Protocol == models.ProtocolUDP {
+			protocol = types.PortRange_UDP
+		}
+
+		converted.PortForwards = append(converted.PortForwards, &types.PortForward{
+			Protocol: protocol, Port: uint32(forward.Port), GuestPort: uint32(forward.GuestPort),
+		})
+	}
 
 	return converted
 }

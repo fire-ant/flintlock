@@ -286,3 +286,21 @@ func TestConvert_RateLimitRoundTrip(t *testing.T) {
 	g.Expect(convertRateLimitToModel(&types.RateLimit{})).To(g.BeNil(), "zeros are no limit")
 	g.Expect(convertModelToRateLimit(nil)).To(g.BeNil())
 }
+
+func TestConvert_PortForwardsRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	iface := &types.NetworkInterface{DeviceId: "eth0", PortForwards: []*types.PortForward{
+		{Protocol: types.PortRange_TCP, Port: 30080, GuestPort: 8000},
+		{Protocol: types.PortRange_UDP, Port: 30053, GuestPort: 53},
+	}}
+
+	model := convertNetworkInterfaceToModel(iface)
+	g.Expect(model.PortForwards).To(g.Equal([]models.PortForward{
+		{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000},
+		{Protocol: models.ProtocolUDP, Port: 30053, GuestPort: 53},
+	}))
+
+	model.Network = "sandbox"
+	g.Expect(convertModelToNetworkInterface(model).PortForwards).To(g.Equal(iface.PortForwards))
+}

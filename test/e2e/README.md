@@ -178,7 +178,13 @@ private registry tests use the first of the providers.
   also while flintlockd is stopped. `UpdateNetworkPolicy` then cuts the guest
   off with mode `NONE`: `WatchNetworkEvents` must show its drops, and its
   probes must fail, also after a restart of flintlockd, until mode `NETWORK`
-  gives it the policy of the network again.
+  gives it the policy of the network again. A rate limit of 16 Mbit/s must
+  slow its download to about four seconds, and lifting it must speed it up
+  again; an allow list by name must let it reach the name that a resolver of
+  the test answers through the DNS proxy, and not another. The guest also
+  runs a web server, which the internet must reach through port 30080 of the
+  masquerade, also after the restart, while the guest gets replies only and
+  a ping of it fails; the deletion must remove the port forward.
 
 ### What shows that a MicroVM is running
 

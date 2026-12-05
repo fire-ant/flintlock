@@ -135,6 +135,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, err
 	}
 
+	if len(input.PortForwards) > 0 && (!guest.masquerade || !addr.Is4()) {
+		return nil, fmt.Errorf("%w: port forwards need the masquerade of network %s and an IPv4 address",
+			errNoMasquerade, network.Name)
+	}
+
 	uid := input.VMID.UID()
 	hostName := hostNameFor(uid)
 	namespace := s.namespacePath(uid)
@@ -170,14 +175,53 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	if adopted {
 		logger.Infof("adopted the pinned routed link %s", hostName)
 
-		return attachment, errors.Join(s.setIndex(attachment), s.useProxy(network, uid, spec.Addresses, guest.egress))
+		if err := s.setIndex(attachment); err != nil {
+			return nil, err
+		}
+
+		return attachment, s.connect(network, uid, addr, attachment.Index, guest, input.PortForwards)
 	}
 
 	if err := s.build(spec, uid, attachment); err != nil {
 		return nil, err
 	}
 
-	return attachment, s.useProxy(network, uid, spec.Addresses, guest.egress)
+	return attachment, s.connect(network, uid, addr, attachment.Index, guest, input.PortForwards)
+}
+
+// connect gives an attached guest what its network serves it apart from its link: the DNS
+// proxy, and the port forwards of the masquerade.
+func (s *service) connect(
+	network Network, uid string, addr netip.Addr, index int, guest guest, forwards []models.PortForward,
+) error {
+	if err := s.useProxy(network, uid, guest.addresses(addr), guest.egress); err != nil {
+		return err
+	}
+
+	if len(forwards) == 0 {
+		return nil
+	}
+
+	masquerade, err := s.masqueradeOf(network)
+	if err != nil {
+		return err
+	}
+
+	for _, forward := range forwards {
+		protocol := chaindrive.ProtocolTCP
+		if forward.Protocol == models.ProtocolUDP {
+			protocol = chaindrive.ProtocolUDP
+		}
+
+		err := masquerade.Forward(chaindrive.PortForward{
+			Protocol: protocol, Port: forward.Port, Guest: addr, GuestPort: forward.GuestPort, PrimaryIndex: index,
+		})
+		if err != nil {
+			return fmt.Errorf("forwarding port %s/%d: %w", forward.Protocol, forward.Port, err)
+		}
+	}
+
+	return nil
 }
 
 // build builds the link of spec in a new namespace, for a microVM whose link was not pinned.

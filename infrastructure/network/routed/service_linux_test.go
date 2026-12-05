@@ -1353,3 +1353,46 @@ func TestDNSProxyLearns(t *testing.T) {
 	g.Expect(message.Unpack(buf[:n])).To(g.Succeed())
 	g.Expect(message.Answers).To(g.HaveLen(1))
 }
+
+// TestAttachForwardsPorts attaches a guest with a port forward on a network with a
+// masquerade: the masquerade forwards the port to it, the detach removes the forward, and a
+// network without a masquerade refuses port forwards.
+func TestAttachForwardsPorts(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, h := newService(t)
+	newUplink(t)
+
+	web := []models.PortForward{{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000}}
+	masquerading := masqueradingService(h)
+
+	got, err := masquerading.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "sandbox", PortForwards: web})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	pinDir := filepath.Join(h.pinRoot, "_masquerade-sandbox")
+	state, err := chaindrive.ReadPinnedMasquerade(pinDir, 0)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Forwards).To(g.ConsistOf(chaindrive.PortForward{
+		Protocol: chaindrive.ProtocolTCP, Port: 30080, Guest: netip.MustParseAddr("10.100.1.2"), GuestPort: 8000,
+		PrimaryIndex: got.Index,
+	}))
+
+	g.Expect(masquerading.Detach(ctx, detachInput(t, got))).To(g.Succeed())
+
+	state, err = chaindrive.ReadPinnedMasquerade(pinDir, 0)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.Forwards).To(g.BeEmpty(), "removed with the link")
+
+	refused := vmid(t)
+	_, err = svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: refused, Network: "infra", Address: "10.100.1.2/24", PortForwards: web,
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("port forwards need the masquerade")))
+	g.Expect(filepath.Join(h.namespaceDir, "flintlock-"+refused.UID())).NotTo(g.BeAnExistingFile(),
+		"refused before the link is built")
+}
