@@ -19,7 +19,7 @@ func routedTestSpec() *models.MicroVM {
 	vm.Spec.NetworkInterfaces = []models.NetworkInterface{{
 		GuestDeviceName: "eth0",
 		Type:            models.IfaceTypeTap,
-		BridgeName:      models.RoutedNetworkPrefix + "infra",
+		Network:         "infra",
 		StaticAddress:   &models.StaticAddress{Address: "10.100.1.2/24"},
 	}}
 	vm.Spec.Kernel.AddNetworkConfig = true

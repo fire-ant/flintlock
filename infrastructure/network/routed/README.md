@@ -16,7 +16,7 @@ What is in the spike:
 | Area | In the spike |
 | ---- | ------------ |
 | Routed networks on the host, from flags | yes |
-| A field in the API that names the network | no: `bridge_name: network:<name>` stands in for it |
+| A field in the API that names the network | yes: `network`, with `group`, `shared_addresses` and `routed_prefixes` (ADR 1436) |
 | Cloud Hypervisor and Firecracker | yes, both in the e2e on Linux 7.2 |
 | Addresses | from the API, or allocated by the network with `allocate`; IPv4 tested, IPv6 generated but not tested in a guest |
 | A guest network that every distribution configures | yes, with a gateway in the prefix of the guests: checked with six distributions in [`hack/demo/routed-renderers`](../../../hack/demo/routed-renderers/README.md) |
@@ -59,21 +59,63 @@ at the pin root, and a routing agent that announces the routes of the VRF to
 the fabric, if microVMs on other hosts must reach the network (ADR 1436; see
 [`hack/demo/routed-evpn`](../../../hack/demo/routed-evpn/README.md)).
 
-A microVM asks for a routed network with a tap interface whose bridge name is
-`network:<name>`, and a static address:
+A microVM asks for a routed network with a tap interface that names it, and a
+static address, unless the network allocates one:
 
 ```json
 {
   "device_id": "eth0",
   "type": "TAP",
   "address": { "address": "10.100.1.2/24" },
-  "overrides": { "bridge_name": "network:infra" }
+  "network": "infra"
 }
 ```
 
 On a network with a gateway, the prefix of the address must be the one of the
 network, and a gateway in the address, if it has one, must be the gateway of
-the network. The link routes the single address to the guest either way.
+the network. The link routes the single address to the guest either way. An
+interface on a network has no bridge name in its overrides.
+
+### Groups, shared addresses and routed prefixes
+
+The nodes of a cluster share virtual IPs, such as the endpoint of the control
+plane, and route prefixes of their own, such as their pod networks (ADR 1436):
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "address": { "address": "10.100.1.2/24" },
+  "network": "infra",
+  "group": "cluster-a",
+  "shared_addresses": ["10.100.1.100"],
+  "routed_prefixes": ["10.244.1.0/24"]
+}
+```
+
+| Field | What the link does |
+| ----- | ------------------ |
+| `routed_prefixes` | routes each prefix to the guest in the VRF, and lets the guest send from it; a prefix that another link of the VRF routes is refused |
+| `shared_addresses` | lets the guest send from each address, and answers its ordinary ARP request for it, so a node that does not hold the address reaches it through the host; the route belongs to whoever moves the address, such as a routing agent that learns it from the guest over BGP |
+| `group` | the microVMs that may share addresses: flintlockd refuses a microVM whose shared address a microVM of another group has on the same network of the host |
+
+```mermaid
+flowchart LR
+    subgraph host["Host, VRF infra"]
+        cp1["cp-1 10.100.1.2<br/>group cluster-a<br/>shared 10.100.1.100<br/>routed 10.244.1.0/24"]
+        cp2["cp-2 10.100.1.3<br/>group cluster-a<br/>shared 10.100.1.100<br/>routed 10.244.2.0/24"]
+        agent["routing agent<br/>moves the route of 10.100.1.100"]
+    end
+    cp1 -- "10.244.1.0/24 (flintlockd)" --- host
+    cp2 -- "10.244.2.0/24 (flintlockd)" --- host
+    agent -. "10.100.1.100 to the holder" .-> cp1
+```
+
+The fields are fixed for the life of the microVM: they are frozen in its
+link. A group is checked on this host only; the layer above flintlock owns
+groups across hosts. A network that allocates refuses shared addresses and
+routed prefixes in the prefix of its gateway, which it could give to another
+guest.
 
 ## Sandboxes
 
@@ -93,7 +135,7 @@ and an interface with no address:
 {
   "device_id": "eth0",
   "type": "TAP",
-  "overrides": { "bridge_name": "network:sandbox" }
+  "network": "sandbox"
 }
 ```
 
@@ -213,7 +255,9 @@ answers ARP for the gateway and for every other address of the prefix with
 the MAC of the gateway, so the guest sends all its traffic to the host, which
 routes it, also to other guests of the prefix. It never answers for an
 address of the guest itself, so a probe of the guest for a conflict goes
-unanswered. The gateway address answers ARP, not pings.
+unanswered, and answers for a shared address of its group only an ordinary
+request, as from a node that does not hold it. The gateway address answers
+ARP, not pings.
 
 The link also answers DHCP of the guest, with its address, the prefix and
 gateway, the DNS servers of the address and the MTU. A guest without the

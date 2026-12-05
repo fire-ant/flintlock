@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 
 	"github.com/sirupsen/logrus"
 	"sigs.k8s.io/yaml"
@@ -88,6 +89,10 @@ func (a *app) CreateMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.M
 	}
 
 	if err := checkProviderCapabilities(mvm, provider); err != nil {
+		return nil, err
+	}
+
+	if err := a.checkNetworks(ctx, mvm); err != nil {
 		return nil, err
 	}
 
@@ -320,4 +325,60 @@ func (a *app) addMetadataInterface(mvm *models.MicroVM) {
 	}
 	interfaces = append(interfaces, mvm.Spec.NetworkInterfaces...)
 	mvm.Spec.NetworkInterfaces = interfaces
+}
+
+// checkNetworks checks the networks of the interfaces of a new microVM, and refuses a shared
+// address that a microVM of another group on the same network of this host has (ADR 1436).
+// The repository is the record, so the check holds across restarts of flintlockd. It covers
+// this host only: the layer above flintlock owns the groups across hosts.
+func (a *app) checkNetworks(ctx context.Context, mvm *models.MicroVM) error {
+	shared := false
+
+	for i := range mvm.Spec.NetworkInterfaces {
+		iface := &mvm.Spec.NetworkInterfaces[i]
+		if err := iface.ValidateNetwork(); err != nil {
+			return err
+		}
+
+		shared = shared || len(iface.SharedAddresses) > 0
+	}
+
+	if !shared {
+		return nil
+	}
+
+	others, err := a.ports.Repo.GetAll(ctx, models.ListMicroVMQuery{})
+	if err != nil {
+		return fmt.Errorf("listing microvms to check shared addresses: %w", err)
+	}
+
+	for i := range mvm.Spec.NetworkInterfaces {
+		for _, other := range others {
+			if err := checkSharedAddresses(&mvm.Spec.NetworkInterfaces[i], other); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// checkSharedAddresses refuses the shared addresses of iface that an interface of other has
+// on the same network, in another group.
+func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM) error {
+	for j := range other.Spec.NetworkInterfaces {
+		theirs := &other.Spec.NetworkInterfaces[j]
+		if theirs.Network != iface.Network || theirs.Group == iface.Group {
+			continue
+		}
+
+		for _, address := range iface.SharedAddresses {
+			if slices.Contains(theirs.SharedAddresses, address) {
+				return fmt.Errorf("%w: %s on network %s is shared by group %s of microvm %s",
+					models.ErrAddressOfAnotherGroup, address, iface.Network, theirs.Group, other.ID)
+			}
+		}
+	}
+
+	return nil
 }

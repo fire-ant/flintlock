@@ -497,6 +497,28 @@
         "overrides": {
           "$ref": "#/definitions/typesNetworkOverrides",
           "description": "Overrides is optional overrides applicable for network configuration."
+        },
+        "network": {
+          "type": "string",
+          "description": "Network is the name of a network that the host defines (ADR 1440), such as a routed\nnetwork of flintlockd. The interface joins it instead of a bridge: it must be a TAP\ninterface without a bridge name in its overrides."
+        },
+        "group": {
+          "type": "string",
+          "description": "Group is the group of microVMs that may share addresses, such as the nodes of one\ncluster (ADR 1436). A shared address of one group is refused to the microVMs of\nanother group on the same network of the host."
+        },
+        "sharedAddresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "SharedAddresses are virtual IPs that the guest may send from, such as the endpoint of\na control plane, which the microVMs of its group share (ADR 1436). Routes to them\nbelong to whoever moves them, such as a routing agent of the host. They need a\nnetwork and a group."
+        },
+        "routedPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod\nnetwork (ADR 1436). The network routes them to the guest. They need a network."
         }
       }
     },

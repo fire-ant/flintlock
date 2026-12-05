@@ -30,7 +30,7 @@ func main() {
 		Spec: models.MicroVMSpec{NetworkInterfaces: []models.NetworkInterface{{
 			GuestDeviceName: "eth0",
 			Type:            models.IfaceTypeTap,
-			BridgeName:      models.RoutedNetworkPrefix + "infra",
+			Network:         "infra",
 			StaticAddress: &models.StaticAddress{
 				Address: "10.100.1.2/24", Nameservers: []string{"10.100.0.53"},
 			},

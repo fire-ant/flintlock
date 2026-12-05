@@ -1,8 +1,10 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -25,6 +27,18 @@ type NetworkInterface struct {
 	StaticAddress *StaticAddress `json:"staticAddrss,omitempty"`
 	// BridgeName is the name of the Linux bridge to attach the TAP device to.
 	BridgeName string `json:"branch_name,omitempty"`
+	// Network is the name of a network of the host that a TAP interface joins instead of a
+	// bridge, such as a routed network of flintlockd (ADR 1440).
+	Network string `json:"network,omitempty"`
+	// Group is the group of microVMs that may share addresses, such as the nodes of one
+	// cluster (ADR 1436).
+	Group string `json:"group,omitempty"`
+	// SharedAddresses are virtual IPs that the guest may send from, which the microVMs of its
+	// group share. Routes to them belong to whoever moves them, such as a routing agent.
+	SharedAddresses []string `json:"shared_addresses,omitempty"`
+	// RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod
+	// network. The network routes them to the guest.
+	RoutedPrefixes []string `json:"routed_prefixes,omitempty"`
 }
 
 // StaticAddress specifies a static IP address configuration.
@@ -108,24 +122,66 @@ type NetworkInterfaceStatus struct {
 // NetworkInterfaceStatuses is a collection of network interfaces.
 type NetworkInterfaceStatuses map[string]*NetworkInterfaceStatus
 
-// RoutedNetworkPrefix, at the start of BridgeName, attaches a tap interface to the routed
-// network of that name instead of a bridge (ADR 1440). It is a switch of the spike of that
-// ADR: the API has no field that names a network yet.
-const RoutedNetworkPrefix = "network:"
-
 // RoutedNetwork returns the name of the routed network of the interface, if it has one.
 func (n *NetworkInterface) RoutedNetwork() (string, bool) {
-	if n.Type != IfaceTypeTap {
+	if n.Type != IfaceTypeTap || n.Network == "" {
 		return "", false
 	}
 
-	network, routed := strings.CutPrefix(n.BridgeName, RoutedNetworkPrefix)
-	if !routed {
-		return "", false
-	}
-
-	return network, true
+	return n.Network, true
 }
+
+// ValidateNetwork checks the network of the interface and what it gives the guest on it: a
+// TAP interface without a bridge, shared addresses with a group, and addresses and prefixes
+// that parse.
+func (n *NetworkInterface) ValidateNetwork() error {
+	if n.Network == "" {
+		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 {
+			return fmt.Errorf("%w: interface %s has a group, shared addresses or routed prefixes",
+				ErrNetworkRequired, n.GuestDeviceName)
+		}
+
+		return nil
+	}
+
+	switch {
+	case n.Type != IfaceTypeTap:
+		return fmt.Errorf("%w: interface %s is %s", ErrNetworkNeedsTap, n.GuestDeviceName, n.Type)
+	case n.BridgeName != "":
+		return fmt.Errorf("%w: interface %s has bridge %s", ErrNetworkNeedsTap, n.GuestDeviceName, n.BridgeName)
+	case len(n.SharedAddresses) > 0 && n.Group == "":
+		return fmt.Errorf("%w: interface %s", ErrSharedNeedsGroup, n.GuestDeviceName)
+	}
+
+	for _, value := range n.SharedAddresses {
+		if _, err := netip.ParseAddr(value); err != nil {
+			return fmt.Errorf("%w: shared address %q of interface %s", ErrInvalidNetworkValue, value, n.GuestDeviceName)
+		}
+	}
+
+	for _, value := range n.RoutedPrefixes {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() {
+			return fmt.Errorf("%w: routed prefix %q of interface %s", ErrInvalidNetworkValue, value, n.GuestDeviceName)
+		}
+	}
+
+	return nil
+}
+
+var (
+	// ErrNetworkRequired is the error of an interface with what only a network gives.
+	ErrNetworkRequired = errors.New("a group, shared addresses and routed prefixes need a network")
+	// ErrNetworkNeedsTap is the error of an interface on a network that is not a plain tap.
+	ErrNetworkNeedsTap = errors.New("an interface on a network must be a tap without a bridge")
+	// ErrSharedNeedsGroup is the error of shared addresses without a group.
+	ErrSharedNeedsGroup = errors.New("shared addresses need a group")
+	// ErrInvalidNetworkValue is the error of an address or prefix that does not parse.
+	ErrInvalidNetworkValue = errors.New("invalid value")
+	// ErrAddressOfAnotherGroup is the error of a shared address that a microVM of another
+	// group on the same network has.
+	ErrAddressOfAnotherGroup = errors.New("the address is shared by another group")
+)
 
 // IfaceType is a type representing the supported network interface types.
 type IfaceType string

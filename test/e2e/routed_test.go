@@ -36,6 +36,12 @@ const (
 	// routedHostAddress is the address of the VRF, which the test pings the guest from.
 	routedHostAddress = "198.19.255.1"
 	routedMarker      = "flintlock-e2e routed"
+	// routedShared is a shared address of the static guests, in the prefix of the network,
+	// as the endpoint of a control plane would be, and routedPrefix a prefix that they route,
+	// as a pod network would be. The guest puts an address of each on its loopback.
+	routedShared       = "198.18.255.10"
+	routedPrefix       = "198.20.0.0/24"
+	routedPrefixMember = "198.20.0.1"
 	// routedPinRoot is the default pin root of flintlockd.
 	routedPinRoot = "/sys/fs/bpf/flintlock"
 )
@@ -103,7 +109,13 @@ func runRoutedNetwork(
 		mvmID += "-dhcp"
 	}
 
-	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, routedStateCommand())
+	commands := []string{routedStateCommand()}
+	if !dhcp {
+		commands = append([]string{fmt.Sprintf("ip addr add %s/32 dev lo && ip addr add %s/32 dev lo",
+			routedShared, routedPrefixMember)}, commands...)
+	}
+
+	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, commands...)
 	Expect(err).NotTo(HaveOccurred())
 
 	// Without the network-config of flintlockd, the caller's own asks for DHCP on the
@@ -119,7 +131,13 @@ func runRoutedNetwork(
 
 	iface := spec.Interfaces[0]
 	iface.DeviceId = "eth0"
-	iface.Overrides = &types.NetworkOverrides{BridgeName: pointy("network:" + routedNetwork)}
+	iface.Network = pointy(routedNetwork)
+
+	if !dhcp {
+		iface.Group = pointy("e2e")
+		iface.SharedAddresses = []string{routedShared}
+		iface.RoutedPrefixes = []string{routedPrefix}
+	}
 	spec.Interfaces = []*types.NetworkInterface{iface}
 	guestIP, _, _ := strings.Cut(iface.Address.Address, "/")
 
@@ -191,6 +209,19 @@ func runRoutedNetwork(
 
 	log.Printf("TEST STEP: pinging the guest at %s from VRF %s", guestIP, routedVRF)
 	Eventually(func() error { return ping(guestIP) }, "60s", "2s").Should(Succeed())
+
+	if !dhcp {
+		// The network routes the routed prefix to the guest. The route of a shared address
+		// belongs to whoever moves it, such as a routing agent, which the test stands in for.
+		log.Printf("TEST STEP: pinging %s of the routed prefix and the shared address %s", routedPrefixMember, routedShared)
+		Expect(output(t, "ip", "route", "show", "vrf", routedVRF)).To(ContainSubstring(routedPrefix + " dev " + primary))
+		Eventually(func() error { return ping(routedPrefixMember) }, "30s", "2s").Should(Succeed())
+
+		run(t, "ip", "route", "add", routedShared+"/32", "dev", primary, "vrf", routedVRF)
+		Eventually(func() error { return ping(routedShared) }, "30s", "2s").Should(Succeed(),
+			"the guest answers from its shared address")
+		run(t, "ip", "route", "del", routedShared+"/32", "vrf", routedVRF)
+	}
 
 	pins := filepath.Join(routedPinRoot, uid)
 	Expect(pins).To(BeADirectory(), "the pins of the link")

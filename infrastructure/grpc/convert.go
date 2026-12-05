@@ -124,9 +124,14 @@ func convertNetworkInterfaceToModel(netInt *types.NetworkInterface) *models.Netw
 
 		converted.StaticAddress.Nameservers = append(converted.StaticAddress.Nameservers, netInt.Address.Nameservers...)
 	}
-	if netInt.Overrides != nil {
+	if netInt.Overrides != nil && netInt.Overrides.BridgeName != nil {
 		converted.BridgeName = *netInt.Overrides.BridgeName
 	}
+
+	converted.Network = netInt.GetNetwork()
+	converted.Group = netInt.GetGroup()
+	converted.SharedAddresses = append([]string(nil), netInt.SharedAddresses...)
+	converted.RoutedPrefixes = append([]string(nil), netInt.RoutedPrefixes...)
 
 	switch netInt.Type {
 	case types.NetworkInterface_MACVTAP:
@@ -304,6 +309,16 @@ func convertModelToNetworkInterface(modelNetInt *models.NetworkInterface) *types
 		}
 
 		converted.Address.Nameservers = append(converted.Address.Nameservers, modelNetInt.StaticAddress.Nameservers...)
+	}
+
+	if modelNetInt.Network != "" {
+		converted.Network = &modelNetInt.Network
+		converted.SharedAddresses = append([]string(nil), modelNetInt.SharedAddresses...)
+		converted.RoutedPrefixes = append([]string(nil), modelNetInt.RoutedPrefixes...)
+	}
+
+	if modelNetInt.Group != "" {
+		converted.Group = &modelNetInt.Group
 	}
 
 	return converted

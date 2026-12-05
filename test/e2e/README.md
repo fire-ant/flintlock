@@ -139,7 +139,7 @@ private registry tests use the first of the providers.
 
 - `TestE2ERoutedNetwork`: starts flintlockd with `--routed-network
   e2e=vrf-e2e,mtu=1400,gateway=198.18.0.1/16` and creates MicroVMs whose
-  interface is on that routed network (`bridge_name: network:e2e`), with
+  interface is on that routed network (`network: e2e`), with
   subtests for each of the providers in two ways: `static`, with the
   network-config of flintlockd, and `dhcp`, with `add_network_config` off and
   a network-config of the caller that asks for DHCP on the interface by its
@@ -150,7 +150,11 @@ private registry tests use the first of the providers.
   default route through the gateway, without an on-link flag, and the MTU of
   the network on its interface, from DHCP in the `dhcp` subtests. The guest
   writes these to its console with the versions of cloud-init and netplan,
-  and must answer a ping from the VRF. A Firecracker guest must also have read
+  and must answer a ping from the VRF. A `static` guest also has a group, a
+  shared address and a routed prefix, with an address of each on its
+  loopback: it must answer a ping of the routed prefix, which the network
+  routes to it, and of the shared address once the test adds its route, as
+  a routing agent would. A Firecracker guest must also have read
   its vendor-data from MMDS through the routed interface, its only interface.
   The test then stops flintlockd: the guest must still answer a ping, because
   the programs of its link are pinned in `/sys/fs/bpf/flintlock`, and the new
@@ -160,6 +164,15 @@ private registry tests use the first of the providers.
   The `dhcp` subtests do not use the fallback of cloud-init: it takes the first
   interface with a carrier, which on the kernel of the Cloud Hypervisor tests
   is a `dummy0` that the kernel makes.
+- `TestE2ERoutedSandbox`: starts flintlockd with a sandbox network
+  (`allocate,egress=internet,masquerade=up0`), behind a veth `up0` to a
+  network namespace with an HTTP server at 9.9.9.9. For each provider, a
+  guest without an address gets one from the network, then downloads 8 MiB
+  from the server and uploads it again, over and over. Both copies must
+  arrive whole, and the server must see the address of the uplink only, at
+  ports outside the local port range of the host. The guest must keep
+  reaching the server while flintlockd is stopped and after the next one
+  adopts its link, and one program on the uplink must serve both guests.
 
 ### What shows that a MicroVM is running
 

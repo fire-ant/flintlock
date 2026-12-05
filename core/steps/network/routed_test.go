@@ -18,7 +18,7 @@ func routedInterface() *models.NetworkInterface {
 	return &models.NetworkInterface{
 		GuestDeviceName: defaultEthDevice,
 		Type:            models.IfaceTypeTap,
-		BridgeName:      models.RoutedNetworkPrefix + "infra",
+		Network:         "infra",
 		GuestMAC:        defaultMACAddress,
 		StaticAddress:   &models.StaticAddress{Address: "10.100.1.2/24"},
 	}
@@ -119,7 +119,7 @@ func TestRoutedAttachFails(t *testing.T) {
 	g.Expect(*status).To(g.BeZero())
 
 	bridged := routedInterface()
-	bridged.BridgeName = "br0"
+	bridged.BridgeName, bridged.Network = "br0", ""
 
 	_, err = network.NewRoutedAttach(vmid, bridged, status, false, svc).Do(ctx)
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("not on a routed network")))
@@ -179,4 +179,24 @@ func TestRoutedAttachKeepsTheAllocatedAddress(t *testing.T) {
 	_, err := network.NewRoutedAttach(vmid, iface, status, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(status.Address).To(g.Equal("100.64.0.9/16"))
+}
+
+// TestRoutedAttachPassesSources passes the shared addresses and routed prefixes of the spec
+// to the service.
+func TestRoutedAttachPassesSources(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.Group, iface.SharedAddresses, iface.RoutedPrefixes = "cp", []string{"10.100.1.100"}, []string{"10.244.1.0/24"}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress,
+		Shared: []string{"10.100.1.100"}, Routed: []string{"10.244.1.0/24"},
+	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
 }

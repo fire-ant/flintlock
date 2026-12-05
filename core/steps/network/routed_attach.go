@@ -75,6 +75,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	// the guest matches: cloud-init applies it on the first boot of the instance only.
 	input := ports.RoutedAttachInput{
 		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
+		Shared: s.iface.SharedAddresses, Routed: s.iface.RoutedPrefixes,
 		CallerNetworkConfig: s.callerNetworkConfig,
 	}
 

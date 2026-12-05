@@ -28,7 +28,7 @@ func TestAddMetadataInterface_Routed(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	routed := models.NetworkInterface{
-		GuestDeviceName: "eth1", Type: models.IfaceTypeTap, BridgeName: models.RoutedNetworkPrefix + "infra",
+		GuestDeviceName: "eth1", Type: models.IfaceTypeTap, Network: "infra",
 	}
 	vm := &models.MicroVM{Spec: models.MicroVMSpec{NetworkInterfaces: []models.NetworkInterface{routed}}}
 

@@ -880,3 +880,45 @@ func TestSweepRemovesTheMasqueradeOfANetworkWithoutOne(t *testing.T) {
 	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox")).NotTo(g.BeAnExistingFile())
 	g.Expect(filepath.Join(h.pinRoot, live.UID(), "layout")).To(g.BeAnExistingFile(), "the link of the live microVM stays")
 }
+
+// TestAttachSources attaches an interface with a shared address and a routed prefix: the
+// network routes the prefix to the guest and leaves the route of the shared address to
+// whoever moves it. A network that allocates refuses them in the prefix of its gateway.
+func TestAttachSources(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, h := newService(t)
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24",
+		Shared: []string{"10.100.1.100"}, Routed: []string{"10.244.1.0/24"},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmid(t), got)
+
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: vrfTable}, netlink.RT_FILTER_TABLE)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	destinations := map[string]int{}
+	for _, route := range routes {
+		if route.Dst != nil {
+			destinations[route.Dst.String()] = route.LinkIndex
+		}
+	}
+
+	g.Expect(destinations).To(g.HaveKeyWithValue("10.244.1.0/24", got.Index), "the routed prefix goes to the guest")
+	g.Expect(destinations).NotTo(g.HaveKey("10.100.1.100/32"), "the shared address is routed by whoever moves it")
+
+	for _, input := range []ports.RoutedAttachInput{
+		{VMID: vmidN(t, 1), Network: "sandbox", Shared: []string{"10.100.1.5"}},
+		{VMID: vmidN(t, 2), Network: "sandbox", Routed: []string{"10.100.1.0/28"}},
+	} {
+		_, err := allocatingService(h).Attach(ctx, input)
+		g.Expect(err).To(g.MatchError(g.ContainSubstring("the network allocates the addresses of this prefix")))
+	}
+}

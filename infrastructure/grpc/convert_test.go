@@ -213,3 +213,30 @@ func TestConvert_VolumeRoundTrip(t *testing.T) {
 	g.Expect(back.AdditionalVolumes[0].MountPoint).To(g.HaveValue(g.Equal(mountPoint)))
 	g.Expect(back.AdditionalVolumes[0].Source.VirtiofsSource).To(g.HaveValue(g.Equal(sharePath)))
 }
+
+func TestConvert_NetworkRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, group := "infra", "cluster-a"
+	iface := &types.NetworkInterface{
+		DeviceId: "eth0", Type: types.NetworkInterface_TAP, Network: &network, Group: &group,
+		SharedAddresses: []string{"10.1.0.100"}, RoutedPrefixes: []string{"10.244.1.0/24"},
+	}
+
+	model := convertNetworkInterfaceToModel(iface)
+	g.Expect(model.Network).To(g.Equal("infra"))
+	g.Expect(model.Group).To(g.Equal("cluster-a"))
+	g.Expect(model.SharedAddresses).To(g.Equal([]string{"10.1.0.100"}))
+	g.Expect(model.RoutedPrefixes).To(g.Equal([]string{"10.244.1.0/24"}))
+
+	back := convertModelToNetworkInterface(model)
+	g.Expect(back.GetNetwork()).To(g.Equal("infra"))
+	g.Expect(back.GetGroup()).To(g.Equal("cluster-a"))
+	g.Expect(back.SharedAddresses).To(g.Equal(iface.SharedAddresses))
+	g.Expect(back.RoutedPrefixes).To(g.Equal(iface.RoutedPrefixes))
+
+	// Overrides without a bridge name are not a nil dereference.
+	plain := convertNetworkInterfaceToModel(&types.NetworkInterface{DeviceId: "eth1", Overrides: &types.NetworkOverrides{}})
+	g.Expect(plain.BridgeName).To(g.BeEmpty())
+	g.Expect(plain.Network).To(g.BeEmpty())
+}

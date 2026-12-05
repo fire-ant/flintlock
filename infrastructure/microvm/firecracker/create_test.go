@@ -180,7 +180,7 @@ func routedVM(t *testing.T) (*models.MicroVM, *models.VMID) {
 			NetworkInterfaces: []models.NetworkInterface{{
 				GuestDeviceName:       "eth0",
 				Type:                  models.IfaceTypeTap,
-				BridgeName:            models.RoutedNetworkPrefix + "infra",
+				Network:               "infra",
 				AllowMetadataRequests: true,
 				GuestMAC:              "AA:FF:00:00:00:01",
 				StaticAddress:         &models.StaticAddress{Address: "10.100.1.2/24"},

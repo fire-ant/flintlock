@@ -20,7 +20,7 @@ func routedIface(name string) models.NetworkInterface {
 	return models.NetworkInterface{
 		GuestDeviceName: name,
 		Type:            models.IfaceTypeTap,
-		BridgeName:      models.RoutedNetworkPrefix + "infra",
+		Network:         "infra",
 		GuestMAC:        "AA:FF:00:00:00:01",
 	}
 }

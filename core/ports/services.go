@@ -166,6 +166,10 @@ type RoutedAttachInput struct {
 	Address models.IPAddressCIDR
 	// MAC is the MAC address of the guest. Empty means a generated one.
 	MAC string
+	// Shared are virtual IPs that the guest may send from (ADR 1436).
+	Shared []string
+	// Routed are prefixes that the guest routes, which the network routes to it.
+	Routed []string
 	// AddressGateway is the gateway of the address in the API, if it gives one. It must be
 	// the gateway of the network.
 	AddressGateway string

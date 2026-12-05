@@ -143,7 +143,7 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 		routedNetworkFlag,
 		nil,
 		"A routed network of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]; repeat it for more. "+
-			"A tap interface whose bridge name is network:NAME attaches to it (experimental, needs Linux 6.8)")
+			"A tap interface whose network is NAME attaches to it (experimental, needs Linux 6.8)")
 
 	cmd.Flags().StringVar(
 		&cfg.RoutedPinRoot,

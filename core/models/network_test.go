@@ -108,10 +108,11 @@ func TestNetworkInterface_RoutedNetwork(t *testing.T) {
 		Network string
 		Routed  bool
 	}{
-		{"tap on a routed network", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "network:infra"}, "infra", true},
+		{"tap on a routed network", models.NetworkInterface{Type: models.IfaceTypeTap, Network: "infra"}, "infra", true},
 		{"tap on a bridge", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "br0"}, "", false},
+		{"a bridge named like the old stand-in", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "network:infra"}, "", false},
 		{"tap without a bridge", models.NetworkInterface{Type: models.IfaceTypeTap}, "", false},
-		{"macvtap never routed", models.NetworkInterface{Type: models.IfaceTypeMacvtap, BridgeName: "network:infra"}, "", false},
+		{"macvtap never routed", models.NetworkInterface{Type: models.IfaceTypeMacvtap, Network: "infra"}, "", false},
 	}
 
 	for _, tc := range cases {
@@ -121,6 +122,53 @@ func TestNetworkInterface_RoutedNetwork(t *testing.T) {
 			network, routed := tc.Iface.RoutedNetwork()
 			g.Expect(network).To(g.Equal(tc.Network))
 			g.Expect(routed).To(g.Equal(tc.Routed))
+		})
+	}
+}
+
+func TestNetworkInterface_ValidateNetwork(t *testing.T) {
+	tap := func(change func(*models.NetworkInterface)) models.NetworkInterface {
+		iface := models.NetworkInterface{GuestDeviceName: "eth0", Type: models.IfaceTypeTap, Network: "infra"}
+		change(&iface)
+
+		return iface
+	}
+
+	for _, tc := range []struct {
+		name  string
+		iface models.NetworkInterface
+		err   error
+	}{
+		{"a plain tap on a network", tap(func(*models.NetworkInterface) {}), nil},
+		{"a group, shared addresses and routed prefixes", tap(func(i *models.NetworkInterface) {
+			i.Group, i.SharedAddresses, i.RoutedPrefixes = "cp", []string{"10.1.0.100", "fd00::100"}, []string{"10.244.1.0/24"}
+		}), nil},
+		{"no network and nothing of one", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "br0"}, nil},
+		{"a group without a network", tap(func(i *models.NetworkInterface) { i.Network, i.Group = "", "cp" }),
+			models.ErrNetworkRequired},
+		{"routed prefixes without a network", tap(func(i *models.NetworkInterface) {
+			i.Network, i.RoutedPrefixes = "", []string{"10.244.1.0/24"}
+		}), models.ErrNetworkRequired},
+		{"a macvtap on a network", tap(func(i *models.NetworkInterface) { i.Type = models.IfaceTypeMacvtap }),
+			models.ErrNetworkNeedsTap},
+		{"a bridge and a network", tap(func(i *models.NetworkInterface) { i.BridgeName = "br0" }), models.ErrNetworkNeedsTap},
+		{"shared addresses without a group", tap(func(i *models.NetworkInterface) { i.SharedAddresses = []string{"10.1.0.100"} }),
+			models.ErrSharedNeedsGroup},
+		{"a shared address with a prefix", tap(func(i *models.NetworkInterface) {
+			i.Group, i.SharedAddresses = "cp", []string{"10.1.0.100/32"}
+		}), models.ErrInvalidNetworkValue},
+		{"a routed prefix with host bits", tap(func(i *models.NetworkInterface) { i.RoutedPrefixes = []string{"10.244.1.1/24"} }),
+			models.ErrInvalidNetworkValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			err := tc.iface.ValidateNetwork()
+			if tc.err == nil {
+				g.Expect(err).NotTo(g.HaveOccurred())
+			} else {
+				g.Expect(err).To(g.MatchError(tc.err))
+			}
 		})
 	}
 }

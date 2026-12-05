@@ -117,7 +117,7 @@ func runSandbox(
 	iface := spec.Interfaces[0]
 	iface.DeviceId = "eth0"
 	iface.Address = nil
-	iface.Overrides = &types.NetworkOverrides{BridgeName: pointy("network:" + sandboxNetwork)}
+	iface.Network = pointy(sandboxNetwork)
 	spec.Interfaces = []*types.NetworkInterface{iface}
 
 	log.Printf("TEST STEP: creating MicroVM on sandbox network %s", sandboxNetwork)

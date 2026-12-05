@@ -82,7 +82,7 @@ func vmWithRoutedInterface(address string, routeMTU int) *models.MicroVM {
 				{
 					GuestDeviceName: "eth0",
 					Type:            models.IfaceTypeTap,
-					BridgeName:      models.RoutedNetworkPrefix + "infra",
+					Network:         "infra",
 					GuestMAC:        "AA:FF:00:00:00:09",
 					StaticAddress: &models.StaticAddress{
 						Address:     models.IPAddressCIDR(address),
@@ -213,7 +213,7 @@ func TestGenerateNetworkConfig_BridgeUnchanged(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
-	vm.Spec.NetworkInterfaces[0].BridgeName = "br0"
+	vm.Spec.NetworkInterfaces[0].BridgeName, vm.Spec.NetworkInterfaces[0].Network = "br0", ""
 
 	encoded, err := shared.GenerateNetworkConfig(vm)
 	g.Expect(err).NotTo(g.HaveOccurred())

@@ -36,13 +36,15 @@ const (
 )
 
 var (
-	errUnknownNetwork = errors.New("unknown routed network")
-	errNoAddress      = errors.New("a routed interface needs a static address")
-	errNotOurs        = errors.New("not a netkit primary of flintlock")
-	errNeedsDHCP      = errors.New("a guest that flintlockd does not configure needs DHCP")
-	errNotTheNetwork  = errors.New("the interface does not match its routed network")
-	errNoFreeAddress  = errors.New("no free address in the prefix of the routed network")
-	errNoMasquerade   = errors.New("the routed network has no masquerade")
+	errUnknownNetwork  = errors.New("unknown routed network")
+	errNoAddress       = errors.New("a routed interface needs a static address")
+	errNotOurs         = errors.New("not a netkit primary of flintlock")
+	errNeedsDHCP       = errors.New("a guest that flintlockd does not configure needs DHCP")
+	errNotTheNetwork   = errors.New("the interface does not match its routed network")
+	errNoFreeAddress   = errors.New("no free address in the prefix of the routed network")
+	errNoMasquerade    = errors.New("the routed network has no masquerade")
+	errInvalidSource   = errors.New("invalid source of the guest")
+	errAllocatedPrefix = errors.New("the network allocates the addresses of this prefix")
 )
 
 // New returns the service of the routed networks in cfg.
@@ -92,11 +94,7 @@ type service struct {
 // record before it stopped, is removed first: the primary, which has the name of the
 // microVM, with its route, and the namespace.
 func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
-	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
-		"service": "routed_network",
-		"network": input.Network,
-		"vmid":    input.VMID.String(),
-	})
+	logger := attachLogger(ctx, input)
 
 	network, ok := s.networks[input.Network]
 	if !ok {
@@ -138,6 +136,8 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		VRF:       network.VRF,
 		GuestMAC:  mac,
 		Addresses: []netip.Addr{addr},
+		Shared:    guest.shared,
+		Routed:    guest.routed,
 		Mark:      network.Mark,
 		PinDir:    s.pinDir(uid),
 		Gateway:   guest.gateway,
@@ -621,6 +621,8 @@ type guest struct {
 	egress      egressPolicy
 	nameservers []string
 	masquerade  bool
+	shared      []netip.Addr
+	routed      []netip.Prefix
 }
 
 // dhcpNameservers are the IPv4 DNS servers that DHCP gives the guest.
@@ -645,6 +647,11 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 	result := guest{
 		gateway: network.Gateway, mtu: network.RouteMTU, egress: network.Egress, nameservers: input.Nameservers,
 		masquerade: network.Masquerade != nil,
+	}
+
+	var err error
+	if result.shared, result.routed, err = guestSources(network, input); err != nil {
+		return guest{}, err
 	}
 
 	if len(result.nameservers) == 0 && !input.Recorded {
@@ -708,6 +715,52 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 	}
 
 	return result, nil
+}
+
+func attachLogger(ctx context.Context, input ports.RoutedAttachInput) *logrus.Entry {
+	return log.GetLogger(ctx).WithFields(logrus.Fields{
+		"service": "routed_network",
+		"network": input.Network,
+		"vmid":    input.VMID.String(),
+	})
+}
+
+// guestSources parses the shared addresses and routed prefixes of the guest. A network that
+// allocates refuses those in the prefix of its gateway, which it could give to another guest.
+func guestSources(network Network, input ports.RoutedAttachInput) ([]netip.Addr, []netip.Prefix, error) {
+	// Nil, not empty, without any: the guest of most links has none.
+	var ( //nolint:prealloc // nil when the input has none
+		shared []netip.Addr
+		routed []netip.Prefix
+	)
+
+	for _, value := range input.Shared {
+		addr, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: shared address %q", errInvalidSource, value)
+		}
+
+		if network.Allocate && network.Gateway.Contains(addr) {
+			return nil, nil, fmt.Errorf("%w: shared address %s is in %s", errAllocatedPrefix, addr, network.Gateway.Masked())
+		}
+
+		shared = append(shared, addr)
+	}
+
+	for _, value := range input.Routed {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() {
+			return nil, nil, fmt.Errorf("%w: routed prefix %q", errInvalidSource, value)
+		}
+
+		if network.Allocate && network.Gateway.Masked().Overlaps(prefix) {
+			return nil, nil, fmt.Errorf("%w: routed prefix %s overlaps %s", errAllocatedPrefix, prefix, network.Gateway.Masked())
+		}
+
+		routed = append(routed, prefix)
+	}
+
+	return shared, routed, nil
 }
 
 func guestAddress(input ports.RoutedAttachInput) (netip.Addr, error) {
