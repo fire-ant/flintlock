@@ -90,6 +90,10 @@ func TestParseNetworkEgress(t *testing.T) {
 	plain, err := routed.ParseNetwork("plain=vrf-plain,dns=10.0.0.53")
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(routed.EgressText(plain)).To(g.BeEmpty(), "no policy, so nothing to let DNS through")
+
+	none, err := routed.ParseNetwork("none=vrf-none,egress=none,dns=10.0.0.53")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(routed.EgressText(none)).To(g.Equal("none"), "none cuts the guest off, DNS too")
 }
 
 func TestParseNetworkEgressRejects(t *testing.T) {
@@ -101,6 +105,8 @@ func TestParseNetworkEgressRejects(t *testing.T) {
 		"x=v,egress=allow,allow=10.0.0.0/8:tcp:99999",
 		"x=v,egress=internet,deny=nonsense",
 		"x=v,dns=nonsense",
+		"x=v,egress=none,allow=10.0.0.0/8",
+		"x=v,egress=none,deny=10.0.0.0/8",
 	} {
 		t.Run(value, func(t *testing.T) {
 			g.RegisterTestingT(t)

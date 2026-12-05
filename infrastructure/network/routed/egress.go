@@ -79,7 +79,8 @@ func parseEgressText(text string) (egressPolicy, error) {
 // withDNS allows the DNS servers of a network through a policy that would drop them, on UDP
 // and TCP port 53.
 func (p egressPolicy) withDNS(servers []netip.Addr) egressPolicy {
-	if p.mode == "" || len(servers) == 0 {
+	// Without a policy everything passes, and none cuts the guest off, DNS too.
+	if p.mode == "" || p.mode == "none" || len(servers) == 0 {
 		return p
 	}
 
@@ -102,6 +103,10 @@ func (p egressPolicy) policy() (*chaindrive.EgressPolicy, error) {
 		}
 
 		return nil, nil //nolint:nilnil // no policy is the default policy of chaindrive
+	}
+
+	if p.mode == "none" && (len(p.allow) > 0 || len(p.deny) > 0) {
+		return nil, fmt.Errorf("%w: egress=none drops everything, so allow= and deny= do nothing", errInvalidEgress)
 	}
 
 	mode, ok := egressModes[p.mode]
