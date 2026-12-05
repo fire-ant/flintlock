@@ -84,6 +84,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		input.Recorded = true
 		input.Gateway, input.MTU, input.Egress = s.status.Gateway, s.status.RouteMTU, s.status.Egress
 		input.Masquerade = s.status.Masquerade
+		input.Address6, input.RepliesOnly = s.status.Address6, s.status.RepliesOnly
 		input.Nameservers = s.status.Nameservers
 	}
 	if input.MAC == "" {
@@ -122,6 +123,8 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Nameservers = attachment.Nameservers
 	s.status.Address = attachment.Address
 	s.status.Masquerade = attachment.Masquerade
+	s.status.Address6 = attachment.Address6
+	s.status.RepliesOnly = attachment.RepliesOnly
 	s.status.Policy = s.iface.Egress.Clone()
 
 	return nil, nil

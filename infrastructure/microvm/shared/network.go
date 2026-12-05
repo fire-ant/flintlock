@@ -187,6 +187,19 @@ func configureRoutedEthernet(
 		eth.Routes = []route{{To: "0.0.0.0/0", Via: chaindrive.GatewayIPv4.String(), OnLink: true, MTU: status.RouteMTU}}
 	}
 
+	// The IPv6 address that the network allocated a guest with IPv4, with its default route
+	// through fe80::1, which is on its link as any link-local address is.
+	if status.Address6 != "" && addr.Is4() {
+		eth.Addresses = append(eth.Addresses, status.Address6+"/128")
+
+		v6 := route{To: "::/0", Via: chaindrive.GatewayIPv6.String()}
+		if eth.MTU == 0 {
+			v6.MTU = status.RouteMTU
+		}
+
+		eth.Routes = append(eth.Routes, v6)
+	}
+
 	eth.DHCP4 = firecracker.Bool(false)
 	eth.DHCP6 = firecracker.Bool(false)
 

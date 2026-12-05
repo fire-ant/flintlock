@@ -51,6 +51,8 @@ flintlockd run \
 | `deny=PREFIX` | a destination that the policy drops, also for replies, repeated |
 | `dns=ADDRESS` | a DNS server of the guests, repeated: DHCP and the network-config give it, and `internet` and `allow` let UDP and TCP 53 to it through |
 | `allocate` | give an interface without an address the first free address of the prefix of the gateway; needs `gateway=` |
+| `prefix6=PREFIX` | an IPv6 prefix of the guests: `allocate` gives each new guest a /128 of it too, and a `masquerade=` uplink forwards their IPv6 without NAT; needs `allocate` |
+| `ingress=any\|replies` | `replies` lets the guests get only replies to the connections that they opened, and the ICMP errors about them; `any`, the default, takes anything that reaches the link |
 | `masquerade=UPLINK[@ADDRESS]` | send what the guests send to the outside from ADDRESS, or the first IPv4 address of UPLINK; needs `gateway=`, and one network for each uplink. See [Sandboxes](#sandboxes) |
 | `--routed-pin-root` | the directory in a bpffs that the links are pinned in, one directory for each microVM, named by its UID |
 
@@ -207,14 +209,28 @@ reason=out_drop_blocked direction=out protocol=tcp source=100.64.0.2:41000 desti
 ## Sandboxes
 
 An agent sandbox needs the internet, or a few APIs, and nothing else: no
-peers, no other sandboxes, no address that the network outside routes. A
-routed network gives that with four options and nothing outside flintlockd
-but the uplink of the host:
+peers, no other sandboxes, nobody that opens a connection to it. A routed
+network gives that with a few options and nothing outside flintlockd but the
+uplink of the host:
 
 ```sh
 flintlockd run \
-  --routed-network sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate,egress=internet,dns=1.1.1.1,masquerade=eth0
+  --routed-network sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate,prefix6=2001:db8:1:1:ff::/80,egress=internet,ingress=replies,dns=1.1.1.1,masquerade=eth0
 ```
+
+The host needs:
+
+- an unreachable default in the VRF, for IPv4 and, with `prefix6`, IPv6,
+  which the masquerade takes what it would drop from, so the VRF's own
+  routes and addresses stay in it:
+  `ip -4 route add vrf vrf-sandbox unreachable default metric 4278198272`,
+  and the same with `-6`;
+- forwarding on the uplink, for IPv4 and, with `prefix6`, IPv6
+  (`net.ipv6.conf.eth0.forwarding=1`, with `accept_ra=2` if the uplink
+  takes its address from router advertisements).
+
+flintlockd refuses the first attach on the network without them, with what
+to set.
 
 and an interface with no address:
 
@@ -229,20 +245,23 @@ and an interface with no address:
 ```mermaid
 flowchart LR
     subgraph ns["namespace of the microVM"]
-        g["guest 100.64.0.2<br/>allocated"]
+        g["guest 100.64.0.2, 2001:db8:1:1:ff::1<br/>allocated"]
     end
     subgraph host["host"]
         out["guest_out<br/>egress=internet"]
-        vrf["VRF vrf-sandbox<br/>/32 routes of the guests"]
+        vrf["VRF vrf-sandbox<br/>routes of the guests,<br/>unreachable default"]
         nat["masquerade<br/>NAT maps, pinned"]
         up["eth0, the uplink<br/>192.0.2.1"]
-        in["uplink_in"]
+        in["uplink_in<br/>NAT replies, IPv6,<br/>proxy NDP"]
+        gin["guest_in<br/>replies only"]
     end
     net[("internet")]
     g --> out
     out -. "drop: private ranges,<br/>other sandboxes, the host" .-> vrf
-    out -- "public address" --> nat --> up --> net
-    net -- "reply to a port of the masquerade" --> in --> g
+    out -- "public IPv4" --> nat --> up --> net
+    out -- "public IPv6, as it is" --> up
+    net -- "replies" --> in --> gin --> g
+    net -. "a new connection: dropped" .-> gin
 ```
 
 - **`allocate`** gives each interface the first address of the prefix that
@@ -255,6 +274,14 @@ flowchart LR
 - **`dns=`** gives the guests a resolver over DHCP and in the network-config,
   and lets them reach it, even in a private range. `egress=none` cuts a guest
   off from its resolver too.
+- **`prefix6=`** gives each new guest an IPv6 address of a global prefix as
+  well, which needs no NAT: the uplink of the masquerade forwards it as it
+  is, and answers the neighbour solicitations of its network for the
+  guests, so the prefix can be part of the /64 of the uplink. Guests that
+  configure themselves with DHCP get IPv4 only.
+- **`ingress=replies`** lets nobody open a connection to the guests, from the
+  internet over IPv6, from the VRF or from the host: they get the replies to
+  their own connections, and the ICMP errors about them, only.
 - **`masquerade=`** sends what the guests send to public addresses out of the
   uplink from its address, with source NAT in eBPF (see
   [chaindrive](../chaindrive/README.md#the-masquerade)). The first attach on
@@ -265,10 +292,13 @@ flowchart LR
   A detach makes the masquerade forget the connections of the link, through
   its pins, so a detach needs neither the uplink nor the network.
 
-What the VRF routes stays in the VRF: a sandbox network whose prefix the
-fabric carries, with an `allow=` for the guests of other hosts, reaches them
-from the address of the guest, and only the rest goes through the
-masquerade.
+What the VRF routes, and the VRF's own addresses, stay in the VRF: a sandbox
+network whose prefix the fabric carries, with an `allow=` for the guests of
+other hosts, reaches them from the address of the guest, and only what the
+unreachable default of the VRF would drop goes through the masquerade. In
+mode `internet`, the network denies its own public prefixes, such as
+`prefix6`, so its guests do not reach each other at their public
+addresses.
 
 ## Creating a microVM
 
@@ -482,9 +512,12 @@ Pinning is split between the two packages:
   its own, so two hosts need prefixes of their own, and the API does not show
   an allocated address yet: it is in the status that flintlockd keeps.
   Addresses from a CNI IPAM plugin are in ADR 1440, not in the spike.
-- **The masquerade is IPv4 only**, and drops fragments, ICMP errors and ICMP
-  other than echo, so path MTU discovery through it does not work: the MTU of
-  the network must fit the path. An IPv6 guest gets no masquerade. The
+- **The masquerade drops fragments, ICMP errors and ICMP other than echo**,
+  so path MTU discovery through it does not work: the MTU of the network must
+  fit the path. IPv6 is forwarded without NAT instead, with `prefix6`; a
+  guest with a static IPv6 address only gets no forwarding.
+- **Replies only drops later fragments** of a reply, which have no ports to
+  match: large UDP replies, such as some DNS answers, need TCP. The
   address of the masquerade is read from the uplink when the masquerade is
   built; if it changes, the network needs `masquerade=UPLINK@ADDRESS` or a
   restart of flintlockd, and connections through the old address are lost.

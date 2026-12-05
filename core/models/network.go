@@ -115,6 +115,12 @@ type NetworkInterfaceStatus struct {
 	// Masquerade is true when the guest on a routed interface reaches the outside through the
 	// masquerade of its network.
 	Masquerade bool `json:"masquerade,omitempty"`
+	// Address6 is the IPv6 address of the guest on a routed interface, which its network
+	// allocated from its IPv6 prefix, without a prefix.
+	Address6 string `json:"address6,omitempty"`
+	// RepliesOnly is true when the guest on a routed interface gets only replies to the
+	// connections that it opened.
+	RepliesOnly bool `json:"replies_only,omitempty"`
 	// Policy is the egress policy of the spec that the link of a routed interface has, nil
 	// for the policy of the network. The policy of the spec is applied when it differs.
 	Policy *EgressPolicy `json:"policy,omitempty"`

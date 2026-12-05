@@ -78,6 +78,9 @@ type Spec struct {
 	// leaves with the address of the masquerade. Nil means none. The link
 	// shares the state of the masquerade with the other links of its network.
 	Masquerade *Masquerade
+	// IngressRepliesOnly lets the guest get only replies to the connections that it opened,
+	// and the ICMP errors about them: nobody can open a connection to it.
+	IngressRepliesOnly bool
 	// PinDir is a directory in a bpffs that the link pins its programs and
 	// maps in, one for each microVM, so that they stay attached and keep
 	// their state when the process exits, and Adopt can take them over

@@ -48,6 +48,38 @@ func (p egressPolicy) String() string {
 	return strings.Join(parts, ";")
 }
 
+// withOwnPrefixes denies the prefixes of a network in mode internet, so its guests do not
+// reach each other: those of private ranges are denied already, and IPv6 prefixes are
+// often public.
+func (p egressPolicy) withOwnPrefixes(network Network) egressPolicy {
+	if p.mode != "internet" {
+		return p
+	}
+
+	for _, prefix := range []netip.Prefix{network.Gateway.Masked(), network.Prefix6} {
+		if !prefix.IsValid() || covered(prefix, chaindrive.NonPublicPrefixes()) {
+			continue
+		}
+
+		if text := prefix.String(); !slices.Contains(p.deny, text) {
+			p.deny = append(p.deny, text)
+		}
+	}
+
+	return p
+}
+
+// covered reports whether a prefix is in one of prefixes.
+func covered(prefix netip.Prefix, prefixes []netip.Prefix) bool {
+	for _, outer := range prefixes {
+		if outer.Bits() <= prefix.Bits() && outer.Contains(prefix.Addr()) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // egressFromModel returns the policy of the spec of an interface in the form of the options of
 // a network.
 func egressFromModel(policy *models.EgressPolicy) egressPolicy {

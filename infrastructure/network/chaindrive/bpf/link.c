@@ -112,6 +112,8 @@
 #define NAT_PORT_TRIES 16
 #define RT_TABLE_MAIN_ 254
 #define AF_INET_ 2
+#define AF_INET6_ 10
+#define MAX_OUT_FLOWS 16384
 
 enum family {
 	FAMILY_IPV4 = 4,
@@ -160,6 +162,13 @@ enum counter {
 	COUNTER_IN_BYTES,
 	COUNTER_EVENT_SKIPPED,
 	COUNTER_EVENT_LOST,
+	// what a guest that takes replies only got and did not ask for
+	COUNTER_IN_DROP_UNSOLICITED,
+	// IPv6 of the guests forwarded out of the uplink and back in, and the
+	// neighbour solicitations on the uplink answered for them
+	COUNTER_FWD6_OUT,
+	COUNTER_FWD6_IN,
+	COUNTER_NDP_PROXY,
 	COUNTER_MAX,
 };
 
@@ -229,6 +238,9 @@ struct link_config {
 	__u8 masquerade;
 	__u32 primary_ifindex;
 	__u32 vrf_table;
+	// When ingress_replies is not zero, the guest gets only replies to the
+	// connections that it opened, and the ICMP errors about them.
+	__u8 ingress_replies;
 };
 
 volatile const struct link_config cfg = {};
@@ -304,6 +316,15 @@ struct {
 	__type(value, struct counter_values);
 } counters SEC(".maps");
 
+// Connections that the guest opened, from its side, with the time of their
+// last packet, for a guest that gets replies only.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, MAX_OUT_FLOWS);
+	__type(key, struct flow_key);
+	__type(value, __u64);
+} out_flows SEC(".maps");
+
 // Drop events, for those who watch the link. Nobody reading costs nothing
 // but the space: a full buffer loses events, and counts them.
 struct {
@@ -327,7 +348,12 @@ struct masq_settings {
 	__u16 port_min; // host byte order
 	__u16 port_max;
 	__u8 own; // the address is the host's: what no mapping matches goes to the stack
-	__u8 pad[3];
+	// The IPv6 prefix of the guests, which the uplink forwards without NAT,
+	// and answers neighbour solicitations for; prefix6_len zero for none.
+	__u8 prefix6_len;
+	__u8 uplink_mac[ETH_ALEN_];
+	__u8 prefix6[16];
+	__u32 vrf_table; // the VRF of the guests, where their routes are
 };
 
 // A connection that a guest opened through the masquerade, from its side. For
@@ -1238,11 +1264,88 @@ static __always_inline __u16 nat_port(const struct packet *pkt, __be32 guest, __
 	return 0;
 }
 
+// vrf_unreachable reports whether a route lookup in the VRF of the link ended
+// at its unreachable default: a destination that the VRF neither routes nor
+// has as its own address, such as one of the internet. The lookup cannot
+// tell an address of the VRF from no route, so the VRF needs that default:
+// what it routes, and its own addresses, stay in it.
+static __always_inline int vrf_unreachable(int ret)
+{
+	return ret == BPF_FIB_LKUP_RET_UNREACHABLE || ret == BPF_FIB_LKUP_RET_BLACKHOLE ||
+	       ret == BPF_FIB_LKUP_RET_PROHIBIT;
+}
+
+// in_prefix6 reports whether an IPv6 address is in a prefix.
+static __always_inline int in_prefix6(const __u8 *addr, const __u8 *prefix, __u8 len)
+{
+#pragma unroll
+	for (int i = 0; i < 16; i++) {
+		int bits = (int)len - i * 8;
+		__u8 mask;
+
+		if (bits <= 0)
+			break;
+
+		mask = bits >= 8 ? 0xff : (__u8)(0xff << (8 - bits));
+		if ((addr[i] & mask) != (prefix[i] & mask))
+			return 0;
+	}
+
+	return 1;
+}
+
+// forward6 sends IPv6 of a guest out of the uplink as it is, without NAT: a
+// packet from the prefix of the guests that the VRF does not route and the
+// main table routes out of the uplink.
+static __always_inline int forward6(struct __sk_buff *skb, struct packet *pkt, const struct masq_settings *mc)
+{
+	struct bpf_fib_lookup fib = {};
+
+	if (!mc->prefix6_len || !in_prefix6(pkt->saddr, mc->prefix6, mc->prefix6_len))
+		return -1;
+
+	fib.family = AF_INET6_;
+	__builtin_memcpy(fib.ipv6_src, pkt->saddr, 16);
+	__builtin_memcpy(fib.ipv6_dst, pkt->daddr, 16);
+
+	// Only what the unreachable default of the VRF takes goes out of the uplink.
+	if (cfg.vrf_table) {
+		fib.ifindex = cfg.primary_ifindex;
+		fib.tbid = cfg.vrf_table;
+
+		if (!vrf_unreachable(bpf_fib_lookup(skb, &fib, sizeof(fib),
+						    BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID |
+							    BPF_FIB_LOOKUP_SKIP_NEIGH)))
+			return -1;
+
+		__builtin_memset(&fib, 0, sizeof(fib));
+		fib.family = AF_INET6_;
+		__builtin_memcpy(fib.ipv6_src, pkt->saddr, 16);
+		__builtin_memcpy(fib.ipv6_dst, pkt->daddr, 16);
+	}
+
+	fib.ifindex = mc->uplink_ifindex;
+	fib.tbid = RT_TABLE_MAIN_;
+
+	if (bpf_fib_lookup(skb, &fib, sizeof(fib),
+			   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) !=
+		    BPF_FIB_LKUP_RET_SUCCESS ||
+	    fib.ifindex != mc->uplink_ifindex)
+		return -1;
+
+	skb->mark = (skb->mark & ~cfg.mark_mask) | (cfg.mark & cfg.mark_mask);
+	count(COUNTER_FWD6_OUT);
+	count_by(COUNTER_OUT_BYTES, skb->len);
+
+	return bpf_redirect_neigh(mc->uplink_ifindex, NULL, 0, 0);
+}
+
 // masquerade sends a packet that the policy passed through the masquerade of
 // the network, if it has one and the packet leaves through it: beyond the
 // on-link prefix, routed by the main table out of the uplink. It returns -1
 // for a packet that does not, which goes to the host as it is.
-static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
+// A subprogram, with a stack frame of its own: guest_out would not fit in one.
+static __attribute__((noinline)) int masquerade(struct __sk_buff *skb, struct packet *pkt)
 {
 	struct bpf_fib_lookup fib = {};
 	struct masq_settings *mc;
@@ -1250,11 +1353,17 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 	__u32 zero = 0;
 	__u16 port;
 
-	if (!cfg.masquerade || pkt->family != FAMILY_IPV4)
+	if (!cfg.masquerade)
 		return -1;
 
 	mc = bpf_map_lookup_elem(&masq_config, &zero);
-	if (!mc || !mc->address)
+	if (!mc)
+		return -1;
+
+	if (pkt->family == FAMILY_IPV6)
+		return forward6(skb, pkt, mc);
+
+	if (pkt->family != FAMILY_IPV4 || !mc->address)
 		return -1;
 
 	__builtin_memcpy(&guest, pkt->saddr, 4);
@@ -1263,7 +1372,7 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 	if (cfg.onlink_mask && (remote & cfg.onlink_mask) == cfg.onlink_prefix)
 		return -1;
 
-	// What the VRF routes, such as the guests of other hosts, stays in it.
+	// Only what the unreachable default of the VRF takes goes out of the uplink.
 	if (cfg.vrf_table) {
 		fib.family = AF_INET_;
 		fib.ipv4_src = guest;
@@ -1271,9 +1380,9 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 		fib.ifindex = cfg.primary_ifindex;
 		fib.tbid = cfg.vrf_table;
 
-		if (bpf_fib_lookup(skb, &fib, sizeof(fib),
-				   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) ==
-		    BPF_FIB_LKUP_RET_SUCCESS)
+		if (!vrf_unreachable(bpf_fib_lookup(skb, &fib, sizeof(fib),
+						    BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID |
+							    BPF_FIB_LOOKUP_SKIP_NEIGH)))
 			return -1;
 
 		__builtin_memset(&fib, 0, sizeof(fib));
@@ -1312,11 +1421,36 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 	return bpf_redirect_neigh(mc->uplink_ifindex, NULL, 0, 0);
 }
 
+// record_out_flow records a connection that the guest opens, or keeps it
+// alive, for a guest that gets replies only.
+static __attribute__((noinline)) void record_out_flow(const struct packet *pkt)
+{
+	struct flow_key key = {};
+	__u64 now;
+
+	if (!cfg.ingress_replies || !pkt->has_ports || pkt->fragment)
+		return;
+
+	key.family = pkt->family;
+	key.protocol = pkt->protocol;
+	key.guest_port = pkt->sport;
+	key.peer_port = pkt->dport;
+	__builtin_memcpy(key.guest, pkt->saddr, 16);
+	__builtin_memcpy(key.peer, pkt->daddr, 16);
+
+	now = bpf_ktime_get_ns();
+	bpf_map_update_elem(&out_flows, &key, &now, BPF_ANY);
+}
+
 // out_forward passes what the policy allows, through the masquerade if it
 // leaves through it.
 static __always_inline int out_forward(struct __sk_buff *skb, struct packet *pkt, enum counter counter)
 {
-	int verdict = masquerade(skb, pkt);
+	int verdict;
+
+	record_out_flow(pkt);
+
+	verdict = masquerade(skb, pkt);
 
 	if (verdict >= 0)
 		return verdict;
@@ -1471,6 +1605,40 @@ static __always_inline int is_reply(struct packet *pkt)
 	return 1;
 }
 
+// answers_guest reports whether a packet for the guest answers a connection
+// that the guest opened.
+static __always_inline int answers_guest(const struct packet *pkt)
+{
+	struct flow_key key = {};
+	__u64 *seen;
+	__u64 now;
+
+	if (!pkt->has_ports || pkt->fragment)
+		return 0;
+	if (pkt->is_icmp &&
+	    pkt->icmp_type != (pkt->family == FAMILY_IPV4 ? ICMP_ECHO_REPLY_ : ICMPV6_ECHO_REPLY_))
+		return 0;
+
+	key.family = pkt->family;
+	key.protocol = pkt->protocol;
+	key.guest_port = pkt->dport;
+	key.peer_port = pkt->sport;
+	__builtin_memcpy(key.guest, pkt->daddr, 16);
+	__builtin_memcpy(key.peer, pkt->saddr, 16);
+
+	seen = bpf_map_lookup_elem(&out_flows, &key);
+	if (!seen)
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	if (now - *seen > flow_timeout(pkt->protocol))
+		return 0;
+
+	*seen = now;
+
+	return 1;
+}
+
 SEC("netkit/peer")
 int guest_out(struct __sk_buff *skb)
 {
@@ -1581,6 +1749,17 @@ int guest_in(struct __sk_buff *skb)
 		return NETKIT_DROP_;
 	}
 
+	// A guest that gets replies only gets those of the connections that it
+	// opened, and the ICMP errors about them, such as packet too big.
+	if (cfg.ingress_replies && !answers_guest(&pkt)) {
+		struct packet quoted = pkt;
+
+		if (!is_icmp_error(&pkt) || quoted_packet(skb, &quoted) != 0 || !answers_guest(&quoted)) {
+			drop(COUNTER_IN_DROP_UNSOLICITED, DIRECTION_IN, &pkt);
+			return NETKIT_DROP_;
+		}
+	}
+
 	record_flow(&pkt);
 
 	copy_config(eth.h_dest, cfg.guest_mac, ETH_ALEN_);
@@ -1652,6 +1831,117 @@ char _license[] SEC("license") = "Dual MPL/GPL";
 // ---------------------------------------------------------------------------
 // uplink_in: the replies of the masquerade.
 
+// proxy_nd answers a neighbour solicitation on the uplink for an address of
+// a guest, with the MAC of the uplink, so the network of the uplink sends the
+// traffic of the guest to the host. The VRF must route the address.
+static __always_inline int proxy_nd(struct __sk_buff *skb, const struct masq_settings *mc)
+{
+	struct bpf_fib_lookup fib = {};
+	struct pseudo_header pseudo = {};
+	struct nd_option opt = {};
+	struct nd_message nd;
+	struct ethhdr eth;
+	int has_opt = 0;
+	__s64 sum;
+
+	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0 ||
+	    bpf_skb_load_bytes(skb, sizeof(eth), &nd, sizeof(nd)) < 0)
+		return TCX_NEXT;
+
+	// Duplicate address detection, from the unspecified address, gets no
+	// answer: the address is not the uplink's.
+	if (nd.ip6.hop_limit != ND_HOP_LIMIT || nd.code != 0 || is_unspecified(nd.ip6.saddr.in6_u.u6_addr8) ||
+	    !in_prefix6(nd.target, mc->prefix6, mc->prefix6_len))
+		return TCX_NEXT;
+
+	if (nd.ip6.payload_len == bpf_htons(sizeof(nd) - sizeof(nd.ip6) + sizeof(opt)))
+		has_opt = 1;
+	else if (nd.ip6.payload_len != bpf_htons(sizeof(nd) - sizeof(nd.ip6)))
+		return TCX_NEXT;
+
+	fib.family = AF_INET6_;
+	__builtin_memcpy(fib.ipv6_dst, nd.target, 16);
+	fib.ifindex = skb->ifindex;
+	fib.tbid = mc->vrf_table;
+
+	if (bpf_fib_lookup(skb, &fib, sizeof(fib),
+			   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) !=
+	    BPF_FIB_LKUP_RET_SUCCESS)
+		return TCX_NEXT;
+
+	__builtin_memcpy(nd.ip6.daddr.in6_u.u6_addr8, nd.ip6.saddr.in6_u.u6_addr8, 16);
+	__builtin_memcpy(nd.ip6.saddr.in6_u.u6_addr8, nd.target, 16);
+	nd.type = ICMPV6_NEIGH_ADVERT_;
+	nd.checksum = 0;
+	nd.flags = bpf_htonl(0x60000000); // solicited, override
+	opt.type = ND_OPT_TARGET_LL_ADDR_;
+	opt.len = 1;
+	__builtin_memcpy(opt.mac, mc->uplink_mac, ETH_ALEN_);
+
+	__builtin_memcpy(pseudo.saddr, nd.ip6.saddr.in6_u.u6_addr8, 16);
+	__builtin_memcpy(pseudo.daddr, nd.ip6.daddr.in6_u.u6_addr8, 16);
+	pseudo.len = bpf_htonl(bpf_ntohs(nd.ip6.payload_len));
+	pseudo.next = IPPROTO_ICMPV6;
+
+	sum = bpf_csum_diff(0, 0, (__be32 *)&pseudo, sizeof(pseudo), 0);
+	if (sum >= 0)
+		sum = bpf_csum_diff(0, 0, (__be32 *)&nd.type, sizeof(nd) - sizeof(nd.ip6), (__wsum)sum);
+	if (sum >= 0 && has_opt)
+		sum = bpf_csum_diff(0, 0, (__be32 *)&opt, sizeof(opt), (__wsum)sum);
+	if (sum < 0)
+		return TCX_NEXT;
+	nd.checksum = fold(sum);
+
+	__builtin_memcpy(eth.h_dest, eth.h_source, ETH_ALEN_);
+	__builtin_memcpy(eth.h_source, mc->uplink_mac, ETH_ALEN_);
+
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, sizeof(eth), &nd, sizeof(nd), 0) < 0 ||
+	    (has_opt && bpf_skb_store_bytes(skb, sizeof(eth) + sizeof(nd), &opt, sizeof(opt), 0) < 0))
+		return TCX_DROP;
+
+	count(COUNTER_NDP_PROXY);
+
+	return bpf_redirect(skb->ifindex, 0);
+}
+
+// uplink_in6 takes IPv6 for the prefix of the guests to the guest that the
+// VRF routes it to, and answers neighbour solicitations for them.
+static __always_inline int uplink_in6(struct __sk_buff *skb, const struct masq_settings *mc)
+{
+	struct bpf_fib_lookup fib = {};
+	struct ipv6hdr ip6;
+	__u8 type;
+
+	if (!mc->prefix6_len ||
+	    bpf_skb_load_bytes(skb, sizeof(struct ethhdr), &ip6, sizeof(ip6)) < 0)
+		return TCX_NEXT;
+
+	if (ip6.nexthdr == IPPROTO_ICMPV6 &&
+	    bpf_skb_load_bytes(skb, sizeof(struct ethhdr) + sizeof(ip6), &type, 1) == 0 &&
+	    type == ICMPV6_NEIGH_SOLICIT_)
+		return proxy_nd(skb, mc);
+
+	if (!in_prefix6(ip6.daddr.in6_u.u6_addr8, mc->prefix6, mc->prefix6_len))
+		return TCX_NEXT;
+
+	fib.family = AF_INET6_;
+	__builtin_memcpy(fib.ipv6_src, ip6.saddr.in6_u.u6_addr8, 16);
+	__builtin_memcpy(fib.ipv6_dst, ip6.daddr.in6_u.u6_addr8, 16);
+	fib.ifindex = skb->ifindex;
+	fib.tbid = mc->vrf_table;
+
+	if (bpf_fib_lookup(skb, &fib, sizeof(fib),
+			   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) !=
+	    BPF_FIB_LKUP_RET_SUCCESS)
+		return TCX_NEXT;
+
+	count(COUNTER_FWD6_IN);
+
+	// The primary sends it on to the guest: guest_in runs there.
+	return bpf_redirect(fib.ifindex, 0);
+}
+
 SEC("tcx/ingress")
 int uplink_in(struct __sk_buff *skb)
 {
@@ -1663,7 +1953,13 @@ int uplink_in(struct __sk_buff *skb)
 	__u32 zero = 0;
 
 	mc = bpf_map_lookup_elem(&masq_config, &zero);
-	if (!mc || !mc->address || skb->protocol != bpf_htons(ETH_P_IP))
+	if (!mc)
+		return TCX_NEXT;
+
+	if (skb->protocol == bpf_htons(ETH_P_IPV6))
+		return uplink_in6(skb, mc);
+
+	if (!mc->address || skb->protocol != bpf_htons(ETH_P_IP))
 		return TCX_NEXT;
 
 	if (parse(skb, &pkt) < 0)

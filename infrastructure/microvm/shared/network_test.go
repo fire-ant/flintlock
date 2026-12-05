@@ -243,3 +243,39 @@ func TestGenerateNetworkConfig_RoutedAllocated(t *testing.T) {
 	g.Expect(eth0["routes"]).To(g.Equal([]any{map[any]any{"to": "0.0.0.0/0", "via": "100.64.0.1"}}))
 	g.Expect(eth0["nameservers"]).To(g.Equal(map[any]any{"addresses": []any{"100.64.0.53"}}))
 }
+
+// TestGenerateNetworkConfig_RoutedDualStack checks the configuration of a guest that the
+// network gave an IPv6 address too: the /128 beside its IPv4 address, and a default route
+// through fe80::1.
+func TestGenerateNetworkConfig_RoutedDualStack(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm.Status.NetworkInterfaces["eth0"].Gateway = "10.100.1.1/24"
+	vm.Status.NetworkInterfaces["eth0"].Address6 = "2a01:4f8:ffff:1:ff::1"
+
+	encoded, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(string(raw)).To(g.MatchYAML(`
+version: 2
+ethernets:
+  eth0:
+    match:
+      macaddress: "02:00:00:00:00:01"
+    addresses: ["10.100.1.2/24", "2a01:4f8:ffff:1:ff::1/128"]
+    mtu: 1450
+    dhcp4: false
+    dhcp6: false
+    dhcp-identifier: mac
+    nameservers:
+      addresses: ["10.100.0.53"]
+    routes:
+    - to: 0.0.0.0/0
+      via: 10.100.1.1
+    - to: ::/0
+      via: fe80::1
+`))
+}

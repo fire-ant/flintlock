@@ -167,3 +167,34 @@ func TestParseNetworksRejectsTwoMasqueradesOnOneUplink(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(networks).To(g.HaveLen(2))
 }
+
+func TestParseNetworkDualStack(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, err := routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/24,allocate,prefix6=2a01:4f8:ffff:1:ff::/80," +
+		"egress=internet,ingress=replies,masquerade=eth0")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.Prefix6).To(g.Equal(netip.MustParsePrefix("2a01:4f8:ffff:1:ff::/80")))
+	g.Expect(network.IngressRepliesOnly).To(g.BeTrue())
+	g.Expect(routed.EgressText(network)).To(g.Equal("internet;deny=2a01:4f8:ffff:1:ff::/80"),
+		"the guests do not reach each other at their public IPv6 addresses; 100.64.0.0/24 is denied already")
+
+	public, err := routed.ParseNetwork("pub=vrf-pub,gateway=203.0.113.1/24,egress=internet")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(routed.EgressText(public)).To(g.Equal("internet"), "203.0.113.0/24 is not public, so denied already")
+
+	public, err = routed.ParseNetwork("pub=vrf-pub,gateway=81.2.69.1/24,egress=internet")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(routed.EgressText(public)).To(g.Equal("internet;deny=81.2.69.0/24"), "a public IPv4 prefix")
+
+	for _, value := range []string{
+		"x=v,gateway=100.64.0.1/24,allocate,prefix6=100.64.0.0/24",
+		"x=v,gateway=100.64.0.1/24,allocate,prefix6=2a01:4f8::1/64",
+		"x=v,gateway=100.64.0.1/24,allocate,prefix6=2a01:4f8::/124",
+		"x=v,gateway=100.64.0.1/24,prefix6=2a01:4f8::/64",
+		"x=v,ingress=everyone",
+	} {
+		_, err := routed.ParseNetwork(value)
+		g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")), value)
+	}
+}

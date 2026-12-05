@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [29]uint64
+	Values [33]uint64
 }
 
 type linkbpfDropEvent struct {
@@ -73,6 +73,8 @@ type linkbpfLinkConfig struct {
 	_              [3]byte
 	PrimaryIfindex uint32
 	VrfTable       uint32
+	IngressReplies uint8
+	_              [3]byte
 }
 
 type linkbpfLpmKey struct {
@@ -89,7 +91,10 @@ type linkbpfMasqSettings struct {
 	PortMin       uint16
 	PortMax       uint16
 	Own           uint8
-	Pad           [3]uint8
+	Prefix6Len    uint8
+	UplinkMac     [6]uint8
+	Prefix6       [16]uint8
+	VrfTable      uint32
 }
 
 type linkbpfNatInKey struct {
@@ -146,6 +151,7 @@ const (
 	linkbpfMapMasqConfig      = "masq_config"
 	linkbpfMapNatIn           = "nat_in"
 	linkbpfMapNatOut          = "nat_out"
+	linkbpfMapOutFlows        = "out_flows"
 	linkbpfMapRules           = "rules"
 	linkbpfMapSources         = "sources"
 	linkbpfProgDevIn          = "dev_in"
@@ -217,6 +223,7 @@ type linkbpfMapSpecs struct {
 	MasqConfig  *ebpf.MapSpec `ebpf:"masq_config"`
 	NatIn       *ebpf.MapSpec `ebpf:"nat_in"`
 	NatOut      *ebpf.MapSpec `ebpf:"nat_out"`
+	OutFlows    *ebpf.MapSpec `ebpf:"out_flows"`
 	Rules       *ebpf.MapSpec `ebpf:"rules"`
 	Sources     *ebpf.MapSpec `ebpf:"sources"`
 }
@@ -256,6 +263,7 @@ type linkbpfMaps struct {
 	MasqConfig  *ebpf.Map `ebpf:"masq_config"`
 	NatIn       *ebpf.Map `ebpf:"nat_in"`
 	NatOut      *ebpf.Map `ebpf:"nat_out"`
+	OutFlows    *ebpf.Map `ebpf:"out_flows"`
 	Rules       *ebpf.Map `ebpf:"rules"`
 	Sources     *ebpf.Map `ebpf:"sources"`
 }
@@ -269,6 +277,7 @@ func (m *linkbpfMaps) Close() error {
 		m.MasqConfig,
 		m.NatIn,
 		m.NatOut,
+		m.OutFlows,
 		m.Rules,
 		m.Sources,
 	)

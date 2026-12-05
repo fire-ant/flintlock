@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/cilium/ebpf"
@@ -74,6 +75,13 @@ type Counters struct {
 	InBytes      uint64
 	EventSkipped uint64
 	EventLost    uint64
+	// What a guest that gets replies only got and did not ask for.
+	InDropUnsolicited uint64
+	// IPv6 of the guests forwarded out of the uplink and back in, and the neighbour
+	// solicitations of the uplink answered for them.
+	Fwd6Out  uint64
+	Fwd6In   uint64
+	NDPProxy uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -341,6 +349,28 @@ func (l *Link) setUpNamespace() error {
 	return nil
 }
 
+// enableForwarding turns forwarding on, for IPv4 and IPv6, on a device of the current network
+// namespace that flintlock made. A kernel without IPv6 has nothing to turn on.
+func enableForwarding(name string) error {
+	if err := os.WriteFile("/proc/sys/net/ipv4/conf/"+name+"/forwarding", []byte("1"), 0o600); err != nil {
+		return fmt.Errorf("turning IPv4 forwarding on for %s: %w", name, err)
+	}
+
+	err := os.WriteFile("/proc/sys/net/ipv6/conf/"+name+"/forwarding", []byte("1"), 0o600)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("turning IPv6 forwarding on for %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// forwarding reports whether forwarding is on for a device, for IPv4 or IPv6.
+func forwarding(family, name string) bool {
+	raw, err := os.ReadFile("/proc/sys/net/" + family + "/conf/" + name + "/forwarding")
+
+	return err == nil && strings.TrimSpace(string(raw)) == "1"
+}
+
 // disableIPv6 turns IPv6 off on a device of the current network namespace.
 // A kernel without IPv6 has nothing to turn off.
 func disableIPv6(name string) error {
@@ -452,6 +482,10 @@ func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 	if l.spec.Masquerade != nil {
 		cfg.Masquerade = 1
 		cfg.VrfTable = l.table
+	}
+
+	if l.spec.IngressRepliesOnly {
+		cfg.IngressReplies = 1
 	}
 
 	if l.spec.DHCP {
@@ -579,6 +613,12 @@ func (l *Link) join() error {
 
 	if err := netlink.LinkSetMasterByIndex(primary, l.vrfIndex); err != nil {
 		return fmt.Errorf("putting %s in VRF %s: %w", l.spec.HostName, l.spec.VRF, err)
+	}
+
+	// The primary routes the traffic of the guest, and the route lookups of the programs
+	// that start from it, of the masquerade and of IPv6 to the uplink, need forwarding on.
+	if err := enableForwarding(l.spec.HostName); err != nil {
+		return err
 	}
 
 	if err := netlink.LinkSetUp(primary); err != nil {
@@ -771,6 +811,7 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		InForward: total[17], InFlow: total[18], InDropProtocol: total[19], InDropMalformed: total[20],
 		NATOut: total[21], NATDrop: total[22], NATIn: total[23], NATInMiss: total[24],
 		OutBytes: total[25], InBytes: total[26], EventSkipped: total[27], EventLost: total[28],
+		InDropUnsolicited: total[29], Fwd6Out: total[30], Fwd6In: total[31], NDPProxy: total[32],
 	}, nil
 }
 

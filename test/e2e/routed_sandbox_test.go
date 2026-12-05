@@ -54,6 +54,15 @@ const (
 	sandboxPayloadSize = 8 << 20
 	// sandboxMetrics is where flintlock-metrics serves.
 	sandboxMetrics = "127.0.0.1:9109"
+	// The IPv6 of the internet: the uplink and the internet share a /64, and the guests get
+	// addresses of sandboxPrefix6, in it, which the uplink answers neighbour solicitations
+	// for. The prefixes are global, so that egress=internet lets them through; they never
+	// leave the namespaces of the test.
+	sandboxUplinkAddress6    = "2a01:4f8:ffff:1::1"
+	sandboxInternetPeer6     = "2a01:4f8:ffff:1::2"
+	sandboxPrefix6           = "2a01:4f8:ffff:1:ff::/80"
+	sandboxServer6           = "2a01:4f8:ffff:9::9"
+	sandboxUnreachableMetric = "4278198272"
 )
 
 // TestE2ERoutedSandbox boots a microvm on a sandbox network with each of the providers: a
@@ -79,11 +88,16 @@ func TestE2ERoutedSandbox(t *testing.T) {
 	defer func() { _ = exec.Command("ip", "link", "del", sandboxVRF).Run() }()
 	run(t, "ip", "link", "set", sandboxVRF, "up")
 
+	// The masquerade and the forwarding of IPv6 take what the VRF would drop.
+	run(t, "ip", "-4", "route", "add", "vrf", sandboxVRF, "unreachable", "default", "metric", sandboxUnreachableMetric)
+	run(t, "ip", "-6", "route", "add", "vrf", sandboxVRF, "unreachable", "default", "metric", sandboxUnreachableMetric)
+
 	server := newInternet(t)
 	defer server.close()
 
-	r := u.NewRunner(params, "--routed-network", fmt.Sprintf("%s=%s,gateway=%s,allocate,egress=internet,masquerade=%s",
-		sandboxNetwork, sandboxVRF, sandboxGateway, sandboxUplink))
+	r := u.NewRunner(params, "--routed-network", fmt.Sprintf(
+		"%s=%s,gateway=%s,allocate,prefix6=%s,egress=internet,ingress=replies,masquerade=%s",
+		sandboxNetwork, sandboxVRF, sandboxGateway, sandboxPrefix6, sandboxUplink))
 	defer func() {
 		log.Println("TEST STEP: cleaning up running processes")
 		r.Teardown()
@@ -163,8 +177,14 @@ func runSandbox(
 	log.Printf("TEST INFO: the guest reports %s", first.line)
 	Expect(first.addr).To(HavePrefix("100.64.0."), "an address that the network allocated")
 
-	log.Println("TEST STEP: verifying that the server saw the address of the uplink only, at ports of the masquerade")
-	server.expectMasqueraded()
+	guest6 := strings.Split(first.addr6, "/")[0]
+	Expect(guest6).To(HavePrefix("2a01:4f8:ffff:1:ff::"), "an IPv6 address that the network allocated")
+
+	log.Println("TEST STEP: verifying that the server saw the address of the uplink over IPv4, and the guest's own over IPv6")
+	server.expectMasqueraded(guest6)
+
+	log.Println("TEST STEP: verifying that the guest gets replies only: the internet cannot reach it")
+	Expect(pingFromInternet(guest6)).NotTo(Succeed(), "a ping of the guest from the internet")
 
 	log.Println("TEST STEP: reading the network state of the guest with GetNetworkState")
 	expectNetworkState(flintlockClient, uid)
@@ -194,7 +214,7 @@ func runSandbox(
 	log.Println("TEST STEP: waiting for the guest to reach the server after the restart")
 	restarted := waitForProbe(stateDir, provider, stopped.n, "60s")
 	Expect(uplinkPrograms(t)).To(HaveLen(1), "the masquerade is taken over, not attached again")
-	server.expectMasqueraded()
+	server.expectMasqueraded(guest6)
 
 	// The policy of the interface changes while the microVM runs, and stays through a restart
 	// of flintlockd.
@@ -247,13 +267,18 @@ func runSandbox(
 // and that the server got.
 func sandboxProbeCommand() string {
 	url := fmt.Sprintf("http://%s:8080", sandboxServer)
+	url6 := fmt.Sprintf("http://[%s]:8080", sandboxServer6)
 	script := fmt.Sprintf(`n=0; while [ $n -lt 300 ]; do n=$((n+1));`+
 		` code=$(curl -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}' %[1]s/payload || echo curl-failed);`+
 		` down=$(sha256sum </tmp/payload | cut -c1-64);`+
 		` up=$(curl -s -m 30 --connect-timeout 5 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
+		` code6=$(curl -6 -g -s -m 30 --connect-timeout 5 -o /tmp/payload6 -w '%%{http_code}' %[3]s/payload || echo curl-failed);`+
+		` down6=$(sha256sum </tmp/payload6 | cut -c1-64);`+
 		` addr=$(ip -4 -o addr show scope global | awk '{print $4}' | head -1);`+
-		` echo "%[2]s n=$n addr=$addr get=$code down=$down up=$up" >/dev/console; rm -f /tmp/payload; sleep 3; done`,
-		url, sandboxMarker)
+		` addr6=$(ip -6 -o addr show scope global | awk '{print $4}' | head -1);`+
+		` echo "%[2]s n=$n addr=$addr get=$code down=$down up=$up addr6=$addr6 get6=$code6 down6=$down6" >/dev/console;`+
+		` rm -f /tmp/payload /tmp/payload6; sleep 3; done`,
+		url, sandboxMarker, url6)
 
 	// The script goes in base64, so that no shell of cloud-init expands it.
 	return fmt.Sprintf(`command -v curl >/dev/null || echo "%s curl-missing" >/dev/console; `+
@@ -282,7 +307,7 @@ func waitForFailedProbe(stateDir string, provider u.Provider, after int, timeout
 		found := false
 
 		for _, p := range lines {
-			if p.n > after && p.code != "200" {
+			if p.n > after && p.code != "200" && p.code6 != "200" {
 				got, found = p, true
 
 				break
@@ -380,10 +405,12 @@ func scrapeBytes(uid, direction string) float64 {
 }
 
 type probe struct {
-	line       string
-	n          int
-	addr, code string
-	down, up   string
+	line         string
+	n            int
+	addr, code   string
+	down, up     string
+	addr6, code6 string
+	down6        string
 }
 
 // probeLines returns the lines of the probe on the console of the guest.
@@ -400,14 +427,19 @@ func probeLines(g Gomega, stateDir string, provider u.Provider) []probe {
 			continue
 		}
 
-		var p probe
+		// key=value fields; a failed download leaves some empty.
+		fields := map[string]string{}
+		for _, field := range strings.Fields(line[i+len(sandboxMarker)+1:]) {
+			key, value, _ := strings.Cut(field, "=")
+			fields[key] = value
+		}
 
-		text := strings.TrimSpace(line[i+len(sandboxMarker)+1:])
-		if _, err := fmt.Sscanf(text, "n=%d addr=%s get=%s down=%s up=%s", &p.n, &p.addr, &p.code, &p.down, &p.up); err != nil {
-			// A failed probe has no up, and may have no address of the server's answer.
-			if _, err := fmt.Sscanf(text, "n=%d addr=%s get=%s", &p.n, &p.addr, &p.code); err != nil {
-				continue
-			}
+		p := probe{
+			addr: fields["addr"], code: fields["get"], down: fields["down"], up: fields["up"],
+			addr6: fields["addr6"], code6: fields["get6"], down6: fields["down6"],
+		}
+		if _, err := fmt.Sscanf(fields["n"], "%d", &p.n); err != nil {
+			continue
 		}
 
 		p.line = strings.TrimSpace(line)
@@ -428,14 +460,14 @@ func waitForProbe(stateDir string, provider u.Provider, after int, timeout strin
 		found := false
 
 		for _, p := range probeLines(g, stateDir, provider) {
-			if p.n > after && p.code == "200" && p.down == want && p.up == want {
+			if p.n > after && p.code == "200" && p.down == want && p.up == want && p.code6 == "200" && p.down6 == want {
 				got, found = p, true
 
 				break
 			}
 		}
 
-		g.Expect(found).To(BeTrue(), "no probe after %d with the payload whole on both ways", after)
+		g.Expect(found).To(BeTrue(), "no probe after %d with the payload whole on both ways, over IPv4 and IPv6", after)
 	}, timeout, "3s").Should(Succeed())
 
 	return got
@@ -466,7 +498,15 @@ func newInternet(t *testing.T) *internet {
 	run(t, "ip", "-n", sandboxInternet, "link", "set", "lo", "up")
 	run(t, "ip", "-n", sandboxInternet, "addr", "add", sandboxServer+"/32", "dev", "lo")
 
+	// IPv6: the uplink forwards it, so the operator turns forwarding on for it.
+	run(t, "sysctl", "-w", "net.ipv6.conf."+sandboxUplink+".forwarding=1")
+	run(t, "ip", "addr", "add", sandboxUplinkAddress6+"/64", "dev", sandboxUplink, "nodad")
+	run(t, "ip", "route", "add", sandboxServer6+"/128", "via", sandboxInternetPeer6, "dev", sandboxUplink)
+	run(t, "ip", "-n", sandboxInternet, "addr", "add", sandboxInternetPeer6+"/64", "dev", "wan0", "nodad")
+	run(t, "ip", "-n", sandboxInternet, "addr", "add", sandboxServer6+"/128", "dev", "lo", "nodad")
+
 	listener := listenIn(t, "/run/netns/"+sandboxInternet, sandboxServer+":8080")
+	listener6 := listenIn(t, "/run/netns/"+sandboxInternet, "["+sandboxServer6+"]:8080")
 
 	in := &internet{remotes: map[string]bool{}}
 	content := payload()
@@ -492,6 +532,7 @@ func newInternet(t *testing.T) *internet {
 	in.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
 	go func() { _ = in.server.Serve(listener) }()
+	go func() { _ = in.server.Serve(listener6) }()
 
 	return in
 }
@@ -503,9 +544,10 @@ func (in *internet) saw(req *http.Request) {
 	in.remotes[req.RemoteAddr] = true
 }
 
-// expectMasqueraded checks that every request came from the address of the uplink, at a port
-// outside the local port range of the host, which the masquerade leaves to the host.
-func (in *internet) expectMasqueraded() {
+// expectMasqueraded checks that every request over IPv4 came from the address of the uplink,
+// at a port outside the local port range of the host, which the masquerade leaves to the
+// host, and every request over IPv6 from the address of the guest, without NAT.
+func (in *internet) expectMasqueraded(guest6 string) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 
@@ -518,9 +560,20 @@ func (in *internet) expectMasqueraded() {
 	_, err = fmt.Sscanf(string(rangeText), "%d %d", &low, &high)
 	Expect(err).NotTo(HaveOccurred())
 
+	seen6 := false
+
 	for remote := range in.remotes {
 		host, portText, err := net.SplitHostPort(remote)
 		Expect(err).NotTo(HaveOccurred())
+
+		if strings.Contains(host, ":") {
+			Expect(host).To(Equal(guest6), "the request from %s, without NAT", remote)
+
+			seen6 = true
+
+			continue
+		}
+
 		Expect(host).To(Equal(sandboxUplinkAddress), "the request from %s", remote)
 
 		var port int
@@ -528,11 +581,19 @@ func (in *internet) expectMasqueraded() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(port < low || port > high).To(BeTrue(), "port %d is in the local port range %d-%d", port, low, high)
 	}
+
+	Expect(seen6).To(BeTrue(), "a request over IPv6")
+}
+
+// pingFromInternet pings an address from the internet.
+func pingFromInternet(address string) error {
+	return exec.Command("ip", "netns", "exec", sandboxInternet, "ping", "-c", "2", "-W", "2", address).Run()
 }
 
 func (in *internet) close() {
 	_ = in.server.Close()
 	_ = exec.Command("ip", "route", "del", sandboxServer+"/32").Run()
+	_ = exec.Command("ip", "route", "del", sandboxServer6+"/128").Run()
 	_ = exec.Command("ip", "link", "del", sandboxUplink).Run()
 	_ = exec.Command("ip", "netns", "del", sandboxInternet).Run()
 }
@@ -556,7 +617,7 @@ func listenIn(t *testing.T, path, address string) net.Listener {
 	Expect(unix.Setns(int(target.Fd()), unix.CLONE_NEWNET)).To(Succeed())
 	defer func() { Expect(unix.Setns(int(own.Fd()), unix.CLONE_NEWNET)).To(Succeed()) }()
 
-	listener, err := net.Listen("tcp4", address)
+	listener, err := net.Listen("tcp", address)
 	Expect(err).NotTo(HaveOccurred())
 
 	return listener

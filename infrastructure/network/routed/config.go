@@ -58,6 +58,13 @@ type Network struct {
 	// other link of the network on this host has. Addresses are allocated on each host on its
 	// own, so the networks of two hosts that allocate need prefixes of their own.
 	Allocate bool
+	// Prefix6 is the IPv6 prefix of the guests, which allocate gives each guest a /128 of,
+	// besides its IPv4 address. With a masquerade, its uplink forwards their IPv6 as it is,
+	// without NAT, and answers neighbour solicitations for them. Zero means none.
+	Prefix6 netip.Prefix
+	// IngressRepliesOnly lets the guests get only replies to the connections that they opened,
+	// and the ICMP errors about them: nobody can open a connection to them.
+	IngressRepliesOnly bool
 	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
 	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
 	// which every distribution can configure, and the link answers their DHCP. Zero means
@@ -91,45 +98,12 @@ func ParseNetwork(value string) (Network, error) {
 	for _, field := range fields[1:] {
 		key, val, _ := strings.Cut(field, "=")
 
-		var err error
-
-		switch key {
-		case "mtu":
-			network.RouteMTU, err = strconv.Atoi(val)
-			if err == nil && (network.RouteMTU < 68 || network.RouteMTU > 65535) {
-				err = errors.New("out of range")
-			}
-		case "mark":
-			network.Mark, err = parseMark(val)
-		case "gateway":
-			network.Gateway, err = parseGateway(val)
-		case "egress":
-			network.Egress.mode = val
-		case "allow":
-			network.Egress.allow = append(network.Egress.allow, val)
-		case "deny":
-			network.Egress.deny = append(network.Egress.deny, val)
-		case "dns":
-			var server netip.Addr
-			server, err = netip.ParseAddr(val)
-			network.DNS = append(network.DNS, server)
-		case "masquerade":
-			network.Masquerade, err = parseMasquerade(val)
-		case "allocate":
-			network.Allocate = val == "" || val == "true"
-			if val != "" && val != "true" && val != "false" {
-				err = errors.New("want allocate, allocate=true or allocate=false")
-			}
-		default:
-			err = errors.New("unknown option")
-		}
-
-		if err != nil {
+		if err := network.setOption(key, val); err != nil {
 			return Network{}, fmt.Errorf("%w %q: %s: %w", errInvalidNetwork, value, field, err)
 		}
 	}
 
-	network.Egress = network.Egress.withDNS(network.DNS)
+	network.Egress = network.Egress.withDNS(network.DNS).withOwnPrefixes(network)
 
 	if network.Masquerade != nil && !network.Gateway.IsValid() {
 		return Network{}, fmt.Errorf("%w %q: masquerade needs a gateway", errInvalidNetwork, value)
@@ -137,6 +111,10 @@ func ParseNetwork(value string) (Network, error) {
 
 	if network.Allocate && !network.Gateway.IsValid() {
 		return Network{}, fmt.Errorf("%w %q: allocate needs a gateway", errInvalidNetwork, value)
+	}
+
+	if network.Prefix6.IsValid() && !network.Allocate {
+		return Network{}, fmt.Errorf("%w %q: prefix6 needs allocate", errInvalidNetwork, value)
 	}
 
 	if _, err := network.Egress.policy(); err != nil {
@@ -178,6 +156,58 @@ func ParseNetworks(values []string) ([]Network, error) {
 	}
 
 	return networks, nil
+}
+
+// setOption sets an option of the network.
+func (network *Network) setOption(key, val string) error {
+	var err error
+
+	switch key {
+	case "mtu":
+		network.RouteMTU, err = strconv.Atoi(val)
+		if err == nil && (network.RouteMTU < 68 || network.RouteMTU > 65535) {
+			err = errors.New("out of range")
+		}
+	case "mark":
+		network.Mark, err = parseMark(val)
+	case "gateway":
+		network.Gateway, err = parseGateway(val)
+	case "egress":
+		network.Egress.mode = val
+	case "allow":
+		network.Egress.allow = append(network.Egress.allow, val)
+	case "deny":
+		network.Egress.deny = append(network.Egress.deny, val)
+	case "dns":
+		var server netip.Addr
+		server, err = netip.ParseAddr(val)
+		network.DNS = append(network.DNS, server)
+	case "masquerade":
+		network.Masquerade, err = parseMasquerade(val)
+	case "prefix6":
+		network.Prefix6, err = netip.ParsePrefix(val)
+		if err == nil && (!network.Prefix6.Addr().Is6() || network.Prefix6.Addr().Is4In6() ||
+			network.Prefix6 != network.Prefix6.Masked() || network.Prefix6.Bits() > 120) {
+			err = errors.New("want an IPv6 prefix of /120 or shorter, without host bits")
+		}
+	case "ingress":
+		switch val {
+		case "replies":
+			network.IngressRepliesOnly = true
+		case "any":
+		default:
+			err = errors.New("want any or replies")
+		}
+	case "allocate":
+		network.Allocate = val == "" || val == "true"
+		if val != "" && val != "true" && val != "false" {
+			err = errors.New("want allocate, allocate=true or allocate=false")
+		}
+	default:
+		err = errors.New("unknown option")
+	}
+
+	return err
 }
 
 // Masquerade is the masquerade of a routed network.

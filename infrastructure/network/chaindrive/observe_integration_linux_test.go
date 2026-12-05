@@ -151,7 +151,7 @@ func TestLink_observeTheMasquerade(t *testing.T) {
 
 	pinDir := filepath.Join(pinRoot(t), "_masquerade")
 	m, err := chaindrive.NewMasquerade(chaindrive.MasqueradeSpec{
-		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: pinDir,
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: pinDir,
 	})
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = m.Delete() })

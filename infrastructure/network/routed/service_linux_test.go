@@ -232,7 +232,7 @@ func TestAttachAndDetach(t *testing.T) {
 	g.Expect(attachment.Namespace).To(g.Equal(filepath.Join(h.namespaceDir, "flintlock-01J0000000000000000000TEST")))
 	g.Expect(svc.Holds(ctx, attachment.HostDeviceName)).To(g.BeTrue())
 	g.Expect(pinsOf(t, h)).To(g.ConsistOf("link_tap_in", "link_guest_out", "link_guest_in",
-		"map_sources", "map_rules", "map_flows", "map_counters", "map_events", "map_event_budget", "layout"))
+		"map_sources", "map_rules", "map_flows", "map_counters", "map_events", "map_event_budget", "map_out_flows", "layout"))
 	g.Expect(attachment.TapName).To(g.Equal(chaindrive.DefaultTapName))
 	g.Expect(attachment.MAC).To(g.Equal("02:00:00:00:00:09"))
 	g.Expect(attachment.RouteMTU).To(g.Equal(1450))
@@ -392,7 +392,7 @@ func TestAttachRefusesAnotherPinnedLink(t *testing.T) {
 	primary, err := netlink.LinkByName(first.HostDeviceName)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(primary.Attrs().Index).To(g.Equal(first.Index), "the link is the one built first")
-	g.Expect(pinsOf(t, h)).To(g.HaveLen(10))
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(11))
 	g.Expect(after.Holds(ctx, first.HostDeviceName)).To(g.BeFalse())
 
 	g.Expect(after.Detach(ctx, detachInput(t, first))).To(g.Succeed())
@@ -424,7 +424,7 @@ func TestAttachRebuildsALinkThatIsGone(t *testing.T) {
 	second, err := after.Attach(ctx, input)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(second.Index).NotTo(g.Equal(first.Index), "a new link")
-	g.Expect(pinsOf(t, h)).To(g.HaveLen(10))
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(11))
 	g.Expect(after.Detach(ctx, detachInput(t, second))).To(g.Succeed())
 }
 
@@ -710,6 +710,15 @@ func newUplink(t *testing.T) {
 	g.Expect(netlink.RouteAdd(&netlink.Route{
 		LinkIndex: link.Attrs().Index, Gw: net.ParseIP("192.0.2.2"), Flags: int(netlink.FLAG_ONLINK),
 	})).To(g.Succeed())
+
+	// The VRF drops what it does not route, and the masquerade takes that.
+	for _, dst := range []string{"0.0.0.0/0", "::/0"} {
+		_, prefix, err := net.ParseCIDR(dst)
+		g.Expect(err).NotTo(g.HaveOccurred())
+		g.Expect(netlink.RouteAdd(&netlink.Route{
+			Dst: prefix, Table: vrfTable, Type: unix.RTN_UNREACHABLE, Priority: 4278198272,
+		})).To(g.Succeed())
+	}
 }
 
 func masqueradingService(h host) ports.RoutedNetworkService {
@@ -1103,4 +1112,73 @@ func TestStateAndEvents(t *testing.T) {
 	g.Expect(state.Counters).To(g.HaveKey("out_bytes"))
 	g.Expect(state.FlowCapacity).To(g.BeNumerically(">", 0))
 	g.Expect(state.NATCapacity).To(g.BeZero(), "the network has no masquerade")
+}
+
+func dualStackService(h host, repliesOnly bool) ports.RoutedNetworkService {
+	return routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/24"), Allocate: true,
+		Prefix6: netip.MustParsePrefix("2a01:4f8:ffff:1:ff::/80"), IngressRepliesOnly: repliesOnly,
+		Mark: chaindrive.Mark{Mask: 0xff0000},
+	}}})
+}
+
+// TestAttachDualStack attaches new guests of a network with an IPv6 prefix: each gets an
+// IPv6 address of it too, routed in the VRF, and gets replies only as the network says. A
+// restarted service adopts a link with what the guest got first, and a guest attached
+// before the network had the prefix gets none.
+func TestAttachDualStack(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	svc := dualStackService(h, true)
+
+	first, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "sandbox"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 1), first)
+	g.Expect(first.Address).To(g.Equal("10.100.1.2/24"))
+	g.Expect(first.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::1"))
+	g.Expect(first.RepliesOnly).To(g.BeTrue())
+
+	second, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 2), Network: "sandbox"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 2), second)
+	g.Expect(second.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::2"))
+
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V6, &netlink.Route{Table: vrfTable}, netlink.RT_FILTER_TABLE)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	routedTo := map[string]int{}
+	for _, route := range routes {
+		if route.Dst != nil {
+			routedTo[route.Dst.String()] = route.LinkIndex
+		}
+	}
+
+	g.Expect(routedTo).To(g.HaveKeyWithValue("2a01:4f8:ffff:1:ff::1/128", first.Index))
+
+	// The network gets replies only for new guests: the first keeps what it got.
+	restarted := dualStackService(h, false)
+	again, err := restarted.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 1), Network: "sandbox", Address: models.IPAddressCIDR(first.Address), MAC: first.MAC,
+		Recorded: true, Gateway: first.Gateway, MTU: first.RouteMTU, Egress: first.Egress,
+		Address6: first.Address6, RepliesOnly: first.RepliesOnly,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(again.Index).To(g.Equal(first.Index), "adopted, not built again")
+	g.Expect(again.RepliesOnly).To(g.BeTrue())
+	g.Expect(again.Address6).To(g.Equal(first.Address6))
+
+	// A guest recorded without an IPv6 address gets none.
+	old, err := restarted.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 3), Network: "sandbox", Address: "10.100.1.9/24", Recorded: true,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, restarted, vmidN(t, 3), old)
+	g.Expect(old.Address6).To(g.BeEmpty())
+	g.Expect(old.RepliesOnly).To(g.BeFalse())
 }

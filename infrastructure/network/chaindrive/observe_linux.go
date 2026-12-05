@@ -29,6 +29,7 @@ var counterNames = [...]string{
 	"in_forward", "in_flow", "in_drop_protocol", "in_drop_malformed",
 	"nat_out", "nat_drop", "nat_in", "nat_in_miss",
 	"out_bytes", "in_bytes", "event_skipped", "event_lost",
+	"in_drop_unsolicited", "fwd6_out", "fwd6_in", "ndp_proxy",
 }
 
 // ByName returns the counters by their names, such as out_drop_denied.
@@ -52,6 +53,7 @@ func (c Counters) values() [len(counterNames)]uint64 {
 		c.InForward, c.InFlow, c.InDropProtocol, c.InDropMalformed,
 		c.NATOut, c.NATDrop, c.NATIn, c.NATInMiss,
 		c.OutBytes, c.InBytes, c.EventSkipped, c.EventLost,
+		c.InDropUnsolicited, c.Fwd6Out, c.Fwd6In, c.NDPProxy,
 	}
 }
 

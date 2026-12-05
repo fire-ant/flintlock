@@ -249,3 +249,41 @@ func TestRoutedPolicy(t *testing.T) {
 	g.Expect(status.Policy).To(g.BeNil())
 	g.Expect(status.Egress).To(g.Equal("internet"))
 }
+
+// TestRoutedAttachRecordsDualStack records the IPv6 address and replies-only of a guest, and
+// passes them back for a link built again.
+func TestRoutedAttachRecordsDualStack(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	status := &models.NetworkInterfaceStatus{}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.RoutedAttachment{
+		HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address6: "2a01:4f8:ffff:1:ff::1", RepliesOnly: true,
+	}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::1"))
+	g.Expect(status.RepliesOnly).To(g.BeTrue())
+
+	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
+	svc.EXPECT().Attach(ctx, gomock.Any()).DoAndReturn(
+		func(_ context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
+			g.Expect(input.Recorded).To(g.BeTrue())
+			g.Expect(input.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::1"))
+			g.Expect(input.RepliesOnly).To(g.BeTrue())
+
+			return &ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil
+		})
+
+	again := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc)
+	shouldDo, err := again.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeTrue())
+
+	_, err = again.Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+}

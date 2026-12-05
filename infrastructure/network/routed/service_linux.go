@@ -139,7 +139,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Namespace: namespace,
 		VRF:       network.VRF,
 		GuestMAC:  mac,
-		Addresses: []netip.Addr{addr},
+		Addresses: guest.addresses(addr),
 		Shared:    guest.shared,
 		Routed:    guest.routed,
 		Mark:      network.Mark,
@@ -151,23 +151,11 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Nameservers: guest.dhcpNameservers(),
 		Egress:      egress,
 		Masquerade:  masquerade,
+
+		IngressRepliesOnly: guest.repliesOnly,
 	}
 
-	attachment := &ports.RoutedAttachment{
-		HostDeviceName: hostName,
-		Namespace:      namespace,
-		TapName:        chaindrive.DefaultTapName,
-		MAC:            mac.String(),
-		RouteMTU:       guest.mtu,
-		Egress:         guest.egress.String(),
-		Nameservers:    guest.nameservers,
-		Address:        allocated,
-		Masquerade:     guest.masquerade,
-	}
-
-	if guest.gateway.IsValid() {
-		attachment.Gateway = guest.gateway.String()
-	}
+	attachment := guest.attachment(hostName, namespace, mac, allocated)
 
 	adopted, err := s.adopt(spec)
 	if err != nil {
@@ -451,7 +439,7 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 
 	egress := network.Egress
 	if input.Policy != nil {
-		egress = egressFromModel(input.Policy).withDNS(network.DNS)
+		egress = egressFromModel(input.Policy).withDNS(network.DNS).withOwnPrefixes(network)
 	}
 
 	policy, err := egress.policy()
@@ -500,7 +488,7 @@ func (s *service) masqueradeOf(network Network) (*chaindrive.Masquerade, error) 
 	}
 
 	m, err := chaindrive.NewMasquerade(chaindrive.MasqueradeSpec{
-		Uplink: network.Masquerade.Uplink, Address: address,
+		Uplink: network.Masquerade.Uplink, Address: address, VRF: network.VRF, Prefix6: network.Prefix6,
 		PinDir: s.masqueradePinDir(network),
 	})
 	if err != nil {
@@ -568,27 +556,107 @@ func firstIPv4(device string) (netip.Addr, error) {
 // until the link routes it, so allocations wait for each other: the caller calls unlock once
 // it has built the link.
 func (s *service) allocateFor(network Network, input *ports.RoutedAttachInput) (string, func(), error) {
-	if input.Address != "" || !network.Allocate {
+	needs4 := input.Address == "" && network.Allocate
+	// A guest gets an IPv6 address when it is new: one attached before the network had a
+	// prefix keeps what it got.
+	needs6 := input.Address6 == "" && !input.Recorded && network.Prefix6.IsValid() &&
+		!strings.Contains(string(input.Address), ":")
+
+	if !needs4 && !needs6 {
 		return "", func() {}, nil
 	}
 
 	s.allocMu.Lock()
 
-	prefix, err := s.allocate(network, input.VMID.UID())
-	if err != nil {
-		s.allocMu.Unlock()
+	var allocated string
 
-		return "", nil, err
+	if needs4 {
+		prefix, err := s.allocate(network, input.VMID.UID())
+		if err != nil {
+			s.allocMu.Unlock()
+
+			return "", nil, err
+		}
+
+		input.Address = models.IPAddressCIDR(prefix.String())
+		allocated = prefix.String()
 	}
 
-	input.Address = models.IPAddressCIDR(prefix.String())
+	if needs6 {
+		addr, err := s.allocate6(network, input.VMID.UID())
+		if err != nil {
+			s.allocMu.Unlock()
 
-	return prefix.String(), s.allocMu.Unlock, nil
+			return "", nil, err
+		}
+
+		input.Address6 = addr.String()
+	}
+
+	return allocated, s.allocMu.Unlock, nil
 }
 
 // allocate returns an address of the prefix of the gateway of a network for the microVM with
 // uid: the address of its link, if an earlier attach built one, or the first address that no
 // route of the VRF of the network has, but the gateway and the first and last addresses.
+// allocate6 allocates an IPv6 address of the prefix of a network that no route of its VRF
+// has, or the address of the link of the microVM that has one.
+func (s *service) allocate6(network Network, uid string) (netip.Addr, error) {
+	table, err := vrfTable(network.VRF)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V6, &netlink.Route{Table: int(table)},
+		netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("listing the routes of VRF %s: %w", network.VRF, err)
+	}
+
+	ownIndex := 0
+	if primary, err := netlink.LinkByName(hostNameFor(uid)); err == nil {
+		ownIndex = primary.Attrs().Index
+	}
+
+	used := map[netip.Addr]bool{}
+
+	for _, route := range routes {
+		dst, ok := netipPrefix(route.Dst)
+		if !ok || dst.Bits() != 128 || !network.Prefix6.Contains(dst.Addr()) {
+			continue
+		}
+
+		if ownIndex != 0 && route.LinkIndex == ownIndex {
+			return dst.Addr(), nil
+		}
+
+		used[dst.Addr()] = true
+	}
+
+	// The first address of the prefix is the anycast address of its routers.
+	for addr := network.Prefix6.Addr().Next(); network.Prefix6.Contains(addr); addr = addr.Next() {
+		if !used[addr] {
+			return addr, nil
+		}
+	}
+
+	return netip.Addr{}, fmt.Errorf("%w: %s", errNoFreeAddress, network.Prefix6)
+}
+
+func vrfTable(name string) (uint32, error) {
+	vrf, err := netlink.LinkByName(name)
+	if err != nil {
+		return 0, fmt.Errorf("finding VRF %s: %w", name, err)
+	}
+
+	table, ok := vrf.(*netlink.Vrf)
+	if !ok {
+		return 0, fmt.Errorf("%s is a %s, not a VRF", name, vrf.Type())
+	}
+
+	return table.Table, nil
+}
+
 func (s *service) allocate(network Network, uid string) (netip.Prefix, error) {
 	vrf, err := netlink.LinkByName(network.VRF)
 	if err != nil {
@@ -660,6 +728,44 @@ type guest struct {
 	masquerade  bool
 	shared      []netip.Addr
 	routed      []netip.Prefix
+	address6    netip.Addr
+	repliesOnly bool
+}
+
+// attachment is what the attach step records of the guest.
+func (g guest) attachment(hostName, namespace string, mac net.HardwareAddr, allocated string) *ports.RoutedAttachment {
+	attachment := &ports.RoutedAttachment{
+		HostDeviceName: hostName,
+		Namespace:      namespace,
+		TapName:        chaindrive.DefaultTapName,
+		MAC:            mac.String(),
+		RouteMTU:       g.mtu,
+		Egress:         g.egress.String(),
+		Nameservers:    g.nameservers,
+		Address:        allocated,
+		Masquerade:     g.masquerade,
+		RepliesOnly:    g.repliesOnly,
+	}
+
+	if g.gateway.IsValid() {
+		attachment.Gateway = g.gateway.String()
+	}
+
+	if g.address6.IsValid() {
+		attachment.Address6 = g.address6.String()
+	}
+
+	return attachment
+}
+
+// addresses are the addresses of the guest: its own, and the IPv6 address that the network
+// allocated it.
+func (g guest) addresses(addr netip.Addr) []netip.Addr {
+	if g.address6.IsValid() && g.address6 != addr {
+		return []netip.Addr{addr, g.address6}
+	}
+
+	return []netip.Addr{addr}
 }
 
 // dhcpNameservers are the IPv4 DNS servers that DHCP gives the guest.
@@ -683,7 +789,16 @@ func (g guest) dhcpNameservers() []netip.Addr {
 func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
 	result := guest{
 		gateway: network.Gateway, mtu: network.RouteMTU, egress: network.Egress, nameservers: input.Nameservers,
-		masquerade: network.Masquerade != nil,
+		masquerade: network.Masquerade != nil, repliesOnly: network.IngressRepliesOnly,
+	}
+
+	if input.Address6 != "" {
+		address6, err := netip.ParseAddr(input.Address6)
+		if err != nil || !address6.Is6() {
+			return guest{}, fmt.Errorf("%w: IPv6 address %q", errInvalidSource, input.Address6)
+		}
+
+		result.address6 = address6
 	}
 
 	var err error
@@ -699,6 +814,7 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 
 	if input.Recorded {
 		result.gateway, result.mtu, result.masquerade = netip.Prefix{}, input.MTU, input.Masquerade
+		result.repliesOnly = input.RepliesOnly
 
 		if input.Gateway != "" {
 			gateway, err := netip.ParsePrefix(input.Gateway)
@@ -719,7 +835,7 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 
 	// The policy of the spec of the interface is the one in place, whatever the link had.
 	if input.Policy != nil {
-		result.egress = egressFromModel(input.Policy).withDNS(network.DNS)
+		result.egress = egressFromModel(input.Policy).withDNS(network.DNS).withOwnPrefixes(network)
 	}
 
 	// The gateway and the masquerade are IPv4: an IPv6 guest keeps the link-local gateway

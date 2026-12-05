@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 // The names of the pins of a masquerade in its pin directory.
@@ -42,6 +43,16 @@ type MasqueradeSpec struct {
 	Address netip.Addr
 	// PortMin and PortMax are the ports of the masquerade. Zero picks them.
 	PortMin, PortMax uint16
+	// Prefix6 is the IPv6 prefix of the guests, which the uplink forwards as it is, without
+	// NAT: out to where the main table routes it, and back in to the guest that the VRF
+	// routes it to. The uplink answers neighbour solicitations for the addresses of the
+	// guests, so the prefix can be on the link of the uplink. Zero forwards no IPv6.
+	Prefix6 netip.Prefix
+	// VRF is the VRF of the guests. The masquerade takes what the unreachable default of
+	// the VRF would drop, and nothing that the VRF routes or has as its own address, so the
+	// VRF needs that default, for IPv4 and, with Prefix6, IPv6, such as
+	// ip route add vrf VRF unreachable default metric 4278198272.
+	VRF string
 	// PinDir is a directory in a bpffs that the masquerade is pinned in, so that it keeps
 	// its program on the uplink and its connections when the process exits.
 	PinDir string
@@ -66,7 +77,7 @@ func (o *masqueradeObjects) close() error {
 // connections. Bump it with any change of them.
 //
 //nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
-var masqueradeLayoutVersion uint64 = 4
+var masqueradeLayoutVersion uint64 = 5
 
 // Masquerade is the masquerade of a network, with its program attached to the uplink.
 type Masquerade struct {
@@ -125,6 +136,22 @@ func (m *Masquerade) configure() error {
 		return fmt.Errorf("finding uplink %s: %w", m.spec.Uplink, err)
 	}
 
+	table, err := m.vrfTable()
+	if err != nil {
+		return err
+	}
+
+	if err := checkUnreachableDefault(m.spec.VRF, table, netlink.FAMILY_V4); err != nil {
+		return err
+	}
+
+	// The route lookups of the programs refuse a device that does not forward. The uplink
+	// is the host's, so the masquerade does not turn it on.
+	if !forwarding("ipv4", m.spec.Uplink) {
+		return fmt.Errorf("%w: IPv4 forwarding is off on uplink %s: set net.ipv4.conf.%s.forwarding=1",
+			errMasquerade, m.spec.Uplink, m.spec.Uplink)
+	}
+
 	own, err := hostHasAddress(m.spec.Address)
 	if err != nil {
 		return err
@@ -147,12 +174,88 @@ func (m *Masquerade) configure() error {
 		UplinkIfindex: uint32(uplink.Attrs().Index),
 		PortMin:       portMin,
 		PortMax:       portMax,
+		VrfTable:      table,
 	}
 	if own {
 		m.config.Own = 1
 	}
 
+	return m.configure6(uplink)
+}
+
+// configure6 works out the forwarding of the IPv6 of the guests.
+func (m *Masquerade) configure6(uplink netlink.Link) error {
+	if !m.spec.Prefix6.IsValid() {
+		return nil
+	}
+
+	prefix := m.spec.Prefix6
+	if !prefix.Addr().Is6() || prefix.Addr().Is4In6() || prefix != prefix.Masked() {
+		return fmt.Errorf("%w: IPv6 forwarding needs an IPv6 prefix, not %s", errMasquerade, prefix)
+	}
+
+	if !forwarding("ipv6", m.spec.Uplink) {
+		return fmt.Errorf("%w: IPv6 forwarding is off on uplink %s: set net.ipv6.conf.%s.forwarding=1, "+
+			"and accept_ra=2 if the uplink takes its address from router advertisements",
+			errMasquerade, m.spec.Uplink, m.spec.Uplink)
+	}
+
+	if err := checkUnreachableDefault(m.spec.VRF, m.config.VrfTable, netlink.FAMILY_V6); err != nil {
+		return err
+	}
+
+	m.config.Prefix6 = prefix.Addr().As16()
+	m.config.Prefix6Len = uint8(prefix.Bits())
+	copy(m.config.UplinkMac[:], uplink.Attrs().HardwareAddr)
+
 	return nil
+}
+
+// vrfTable returns the table of the VRF of the guests.
+func (m *Masquerade) vrfTable() (uint32, error) {
+	if m.spec.VRF == "" {
+		return 0, fmt.Errorf("%w: it needs the VRF of the guests", errMasquerade)
+	}
+
+	vrf, err := netlink.LinkByName(m.spec.VRF)
+	if err != nil {
+		return 0, fmt.Errorf("finding VRF %s: %w", m.spec.VRF, err)
+	}
+
+	table, ok := vrf.(*netlink.Vrf)
+	if !ok {
+		return 0, fmt.Errorf("%w: %s is a %s, not a VRF", errMasquerade, m.spec.VRF, vrf.Type())
+	}
+
+	return table.Table, nil
+}
+
+// checkUnreachableDefault checks that the table of a VRF has an unreachable, blackhole or
+// prohibit default route for a family, which the masquerade takes what it would drop from.
+func checkUnreachableDefault(vrf string, table uint32, family int) error {
+	routes, err := netlink.RouteListFiltered(family, &netlink.Route{Table: int(table)}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return fmt.Errorf("listing the routes of VRF %s: %w", vrf, err)
+	}
+
+	for _, route := range routes {
+		ones := 0
+		if route.Dst != nil {
+			ones, _ = route.Dst.Mask.Size()
+		}
+
+		if ones == 0 && (route.Type == unix.RTN_UNREACHABLE || route.Type == unix.RTN_BLACKHOLE ||
+			route.Type == unix.RTN_PROHIBIT) {
+			return nil
+		}
+	}
+
+	name := map[int]string{netlink.FAMILY_V4: "IPv4", netlink.FAMILY_V6: "IPv6"}[family]
+	flag := map[int]string{netlink.FAMILY_V4: "-4", netlink.FAMILY_V6: "-6"}[family]
+
+	return fmt.Errorf("%w: VRF %s has no unreachable default for %s, which the masquerade takes what it "+
+		"would drop from: ip %s route add vrf %s unreachable default metric 4278198272",
+		errMasquerade, vrf, name, flag, vrf)
 }
 
 // hostHasAddress reports whether a device of the host has addr.

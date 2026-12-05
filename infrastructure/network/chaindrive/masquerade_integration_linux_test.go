@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
@@ -27,6 +29,8 @@ const (
 type internet struct {
 	udp     net.PacketConn
 	remotes chan string
+	// netns is the namespace of the internet.
+	netns *os.File
 }
 
 // newInternet makes the uplink up0 of the host and the namespace behind it, with a TCP and a
@@ -69,7 +73,14 @@ func newInternet(t *testing.T) *internet {
 		return nil
 	})).To(g.Succeed())
 
-	in := &internet{remotes: make(chan string, 64)}
+	// The VRF of the guests drops what it does not route, and the masquerade takes that.
+	for _, dst := range []string{"0.0.0.0/0", "::/0"} {
+		gt.Expect(netlink.RouteAdd(&netlink.Route{
+			Dst: ipnet(dst), Table: 10, Type: unix.RTN_UNREACHABLE, Priority: 4278198272,
+		})).To(g.Succeed())
+	}
+
+	in := &internet{remotes: make(chan string, 64), netns: inet}
 
 	var (
 		tcp net.Listener
@@ -157,7 +168,7 @@ func newMasquerade(t *testing.T) *chaindrive.Masquerade {
 	t.Helper()
 
 	m, err := chaindrive.NewMasquerade(chaindrive.MasqueradeSpec{
-		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: filepath.Join(pinRoot(t), "_masquerade"),
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: filepath.Join(pinRoot(t), "_masquerade"),
 	})
 	g.NewWithT(t).Expect(err).NotTo(g.HaveOccurred())
 	t.Cleanup(func() { _ = m.Delete() })
@@ -304,7 +315,7 @@ func TestLink_masqueradeForgets(t *testing.T) {
 
 			pinDir := filepath.Join(pinRoot(t), "_masquerade")
 			m, err := chaindrive.NewMasquerade(chaindrive.MasqueradeSpec{
-				Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: pinDir,
+				Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: pinDir,
 			})
 			gt.Expect(err).NotTo(g.HaveOccurred())
 			t.Cleanup(func() { _ = m.Delete() })
@@ -357,7 +368,7 @@ func TestLink_masqueradeBuiltAgain(t *testing.T) {
 
 	root := pinRoot(t)
 	spec := chaindrive.MasqueradeSpec{
-		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: filepath.Join(root, "_masquerade"),
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: filepath.Join(root, "_masquerade"),
 	}
 
 	first, err := chaindrive.NewMasquerade(spec)
@@ -406,7 +417,7 @@ func TestLink_masqueradeKeepsConnections(t *testing.T) {
 
 	root := pinRoot(t)
 	spec := chaindrive.MasqueradeSpec{
-		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: filepath.Join(root, "_masquerade"),
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: filepath.Join(root, "_masquerade"),
 	}
 
 	m, err := chaindrive.NewMasquerade(spec)
@@ -554,7 +565,7 @@ func TestLink_masqueradeOutlivesALinkLayout(t *testing.T) {
 	newInternet(t)
 
 	spec := chaindrive.MasqueradeSpec{
-		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), PinDir: filepath.Join(pinRoot(t), "_masquerade"),
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: filepath.Join(pinRoot(t), "_masquerade"),
 	}
 
 	m, err := chaindrive.NewMasquerade(spec)

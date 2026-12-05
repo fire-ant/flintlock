@@ -239,6 +239,11 @@ type RoutedAttachInput struct {
 	// Policy is the egress policy of the spec of the interface, which an adopted link gets
 	// whatever its rules were. Nil is the policy of the network, or the one recorded.
 	Policy *models.EgressPolicy
+	// Address6 is the IPv6 address that the network allocated the guest first, recorded.
+	// Empty allocates one for a new guest of a network with an IPv6 prefix.
+	Address6 string
+	// RepliesOnly is what the guest got first, recorded: whether it gets replies only.
+	RepliesOnly bool
 	// AddressGateway is the gateway of the address in the API, if it gives one. It must be
 	// the gateway of the network.
 	AddressGateway string
@@ -284,6 +289,10 @@ type RoutedAttachment struct {
 	// Masquerade is true when the guest reaches the outside through the masquerade of its
 	// network.
 	Masquerade bool
+	// Address6 is the IPv6 address that the network allocated, without a prefix, or empty.
+	Address6 string
+	// RepliesOnly is true when the guest gets only replies to the connections it opened.
+	RepliesOnly bool
 }
 
 type RoutedDetachInput struct {

@@ -268,9 +268,17 @@ sequenceDiagram
 ```
 
 - **What goes through it.** A packet that the policy of the link passes, for
-  a destination beyond the prefix of `Spec.Gateway`, that the main table of
-  the host routes out of the uplink. Everything else, such as the guests and
-  hosts of the VRF, is routed as before, from the address of the guest.
+  a destination beyond the prefix of `Spec.Gateway` that the unreachable
+  default of the VRF would drop, and that the main table of the host routes
+  out of the uplink. The route lookup of a program cannot tell an address of
+  the VRF from no route, so the VRF needs that default (`ip route add vrf
+  VRF unreachable default metric 4278198272`, as the kernel documentation of
+  VRFs recommends), and `NewMasquerade` refuses a VRF without it. What the
+  VRF routes, such as the guests of other hosts, and its own addresses, such
+  as a resolver of the host, stay in the VRF, from the address of the guest.
+- **Forwarding.** The route lookups of the programs refuse a device that
+  does not forward, so `NewMasquerade` refuses an uplink without forwarding,
+  and a link turns forwarding on for its own primary.
 - **Ports.** Each connection gets a port of the masquerade, chosen at random
   among free ones. When the address of the masquerade is one of the host's,
   the ports are outside `ip_local_port_range`, so the host's own connections
@@ -290,9 +298,36 @@ sequenceDiagram
   with TSO and a partial checksum go out whole. The e2e moves 8 MiB both ways
   through it with Cloud Hypervisor and Firecracker guests.
 
-What it does not do: IPv6, fragments, ICMP errors and ICMP other than echo.
-These are dropped, so path MTU discovery through the masquerade does not
-work; the MTU of the network must fit the path.
+What it does not do: fragments, ICMP errors and ICMP other than echo. These
+are dropped, so path MTU discovery through the masquerade does not work; the
+MTU of the network must fit the path.
+
+### IPv6 without NAT
+
+IPv6 needs no masquerade: with `MasqueradeSpec.Prefix6`, the guests have
+addresses of a global prefix, and the uplink forwards their IPv6 as it is:
+
+- out: `guest_out` sends a packet from the prefix that the unreachable
+  default of the VRF would drop, and the main table routes out of the uplink,
+  with `bpf_redirect_neigh`, unchanged;
+- in: `uplink_in` sends a packet for the prefix to the primary that the VRF
+  routes it to, where `guest_in` runs as for any packet to the guest;
+- neighbour discovery: when the prefix is on the link of the uplink, the
+  network of the uplink asks for the addresses of the guests, and `uplink_in`
+  answers each solicitation for an address that the VRF routes with the MAC
+  of the uplink. It answers no duplicate address detection.
+
+The uplink needs IPv6 forwarding on (`net.ipv6.conf.UPLINK.forwarding=1`),
+and `accept_ra=2` if it takes its own address from router advertisements.
+
+### Replies only
+
+A link with `Spec.IngressRepliesOnly` lets its guest get only replies to the
+connections that it opened, and the ICMP errors about them, such as packet
+too big: `guest_out` records each connection that the guest opens in
+`out_flows`, an LRU of 16,384, and `guest_in` drops anything else, counting
+it as `in_drop_unsolicited`. A guest with a public IPv6 address is then not
+reachable from the internet, as a masqueraded IPv4 guest is not.
 
 ## Observing a link
 

@@ -402,7 +402,18 @@ func (v *vm) configureOrdinaryGuest(eth0 netlink.Link) error {
 		}
 	}
 
-	return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: v.spec.Gateway.Addr().AsSlice()})
+	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: v.spec.Gateway.Addr().AsSlice()}); err != nil {
+		return err
+	}
+
+	// IPv6 has the gateway fe80::1, which is on the link as any link-local address is.
+	for _, addr := range v.spec.Addresses {
+		if !addr.Is4() {
+			return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: chaindrive.GatewayIPv6.AsSlice()})
+		}
+	}
+
+	return nil
 }
 
 func relay(from, to *os.File) {

@@ -22,7 +22,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 5
+var layoutVersion uint64 = 6
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
@@ -41,6 +41,7 @@ const (
 	// its pin, and pinEventBudget the budget of events of the current second.
 	pinEvents      = "map_events"
 	pinEventBudget = "map_event_budget"
+	pinOutFlows    = "map_out_flows"
 )
 
 var (
@@ -66,7 +67,8 @@ var afterStage func() error
 // pinNames are the names of all the pins of a link.
 func pinNames() []string {
 	return []string{
-		pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinEvents, pinEventBudget, pinLayout,
+		pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinEvents, pinEventBudget,
+		pinOutFlows, pinLayout,
 	}
 }
 
@@ -102,6 +104,7 @@ func (l *Link) pinnedMaps() map[string]**ebpf.Map {
 		pinCounters:    &l.objs.Counters,
 		pinEvents:      &l.objs.Events,
 		pinEventBudget: &l.objs.EventBudget,
+		pinOutFlows:    &l.objs.OutFlows,
 	}
 }
 
@@ -608,7 +611,7 @@ func (l *Link) upgrade() error {
 
 	replacements := map[string]*ebpf.Map{
 		"sources": l.objs.Sources, "rules": l.objs.Rules, "flows": l.objs.Flows, "counters": l.objs.Counters,
-		"events": l.objs.Events, "event_budget": l.objs.EventBudget,
+		"events": l.objs.Events, "event_budget": l.objs.EventBudget, "out_flows": l.objs.OutFlows,
 	}
 	for name, m := range l.masqueradeMaps() {
 		replacements[name] = m
