@@ -32,6 +32,8 @@ const (
 	// routedHostAddress is the address of the VRF, which the test pings the guest from.
 	routedHostAddress = "198.19.255.1"
 	routedMarker      = "flintlock-e2e routed"
+	// routedPinRoot is the default pin root of flintlockd.
+	routedPinRoot = "/sys/fs/bpf/flintlock"
 )
 
 // TestE2ERoutedNetwork boots a microvm on a routed interface (ADR 1440) with each of the
@@ -49,6 +51,8 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	}
 
 	environmentLeftRunning = params.SkipTeardown || params.SkipDelete
+
+	mountBPFFS(t)
 
 	log.Printf("TEST STEP: making VRF %s with address %s", routedVRF, routedHostAddress)
 	run(t, "ip", "link", "add", routedVRF, "type", "vrf", "table", routedVRFTable)
@@ -68,12 +72,16 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	for _, provider := range params.Providers {
 		t.Run(provider.Name, func(t *testing.T) {
 			RegisterTestingT(t)
-			runRoutedNetwork(t, flintlockClient, provider)
+			flintlockClient = runRoutedNetwork(t, &r, flintlockClient, provider)
 		})
 	}
 }
 
-func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider u.Provider) {
+// runRoutedNetwork runs the test with a provider. It restarts flintlockd, and returns the
+// client of the new one.
+func runRoutedNetwork(
+	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, provider u.Provider,
+) v1alpha1.MicroVMClient {
 	t.Helper()
 
 	const statePath = "/var/lib/flintlock/vm/%s/%s/%s"
@@ -152,16 +160,37 @@ func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, prov
 	}
 
 	log.Printf("TEST STEP: pinging the guest at %s from VRF %s", guestIP, routedVRF)
-	Eventually(func() error {
-		return exec.Command("ping", "-c", "1", "-W", "2", "-I", routedVRF, guestIP).Run()
-	}, "60s", "2s").Should(Succeed())
+	Eventually(func() error { return ping(guestIP) }, "60s", "2s").Should(Succeed())
+
+	pins := filepath.Join(routedPinRoot, uid)
+	Expect(pins).To(BeADirectory(), "the pins of the link")
+
+	primaryIndex := strings.TrimSpace(output(t, "cat", "/sys/class/net/"+primary+"/ifindex"))
+
+	// The programs of the link are pinned, so they keep enforcing its policy while flintlockd
+	// is stopped, and the new flintlockd adopts the link instead of building it again.
+	r.StopFlintlockd()
+
+	log.Printf("TEST STEP: pinging the guest while flintlockd is stopped")
+	Expect(ping(guestIP)).To(Succeed(), "the link of the guest while flintlockd is stopped")
+	Expect(u.PidRunning(vmmPid)).To(BeTrue())
+
+	flintlockClient = r.StartFlintlockd()
+
+	log.Printf("TEST STEP: waiting for flintlockd to adopt the link %s", primary)
+	Eventually(r.FlintlockdOutput, "120s", "2s").Should(ContainSubstring("adopted the pinned routed link " + primary))
+	Expect(strings.TrimSpace(output(t, "cat", "/sys/class/net/"+primary+"/ifindex"))).
+		To(Equal(primaryIndex), "the primary is the one built before the restart")
+	Expect(ping(guestIP)).To(Succeed(), "the link of the guest after the restart")
+	Expect(u.PidRunning(vmmPid)).To(BeTrue())
 
 	// flintlockd removes the state directory when the microvm is deleted.
 	saveArtefacts(t, stateDir)
 
 	if params.SkipDelete {
 		log.Println("TEST STEP: skipping delete")
-		return
+
+		return flintlockClient
 	}
 
 	log.Println("TEST STEP: deleting the MicroVM")
@@ -172,11 +201,36 @@ func runRoutedNetwork(t *testing.T, flintlockClient v1alpha1.MicroVMClient, prov
 		g.Expect(u.PidRunning(vmmPid)).To(BeFalse())
 		g.Expect(exec.Command("ip", "link", "show", primary).Run()).To(HaveOccurred(), "the primary is gone")
 		g.Expect(namespace).NotTo(BeAnExistingFile())
+		g.Expect(pins).NotTo(BeAnExistingFile())
 
 		return nil
 	}, "120s").Should(Succeed())
 
 	Expect(output(t, "ip", "route", "show", "vrf", routedVRF)).NotTo(ContainSubstring(guestIP))
+
+	return flintlockClient
+}
+
+func ping(address string) error {
+	return exec.Command("ping", "-c", "1", "-W", "2", "-I", routedVRF, address).Run()
+}
+
+// mountBPFFS mounts a bpffs at /sys/fs/bpf for the pins of flintlockd, unless one is there,
+// as in a container whose /sys has none.
+func mountBPFFS(t *testing.T) {
+	t.Helper()
+
+	var stat syscall.Statfs_t
+	Expect(syscall.Statfs("/sys/fs/bpf", &stat)).To(Succeed())
+
+	const bpfFSMagic = 0xcafe4a11
+	if stat.Type == bpfFSMagic {
+		return
+	}
+
+	log.Println("TEST STEP: mounting a bpffs at /sys/fs/bpf")
+	Expect(syscall.Mount("bpf", "/sys/fs/bpf", "bpf", 0, "")).To(Succeed())
+	t.Cleanup(func() { _ = syscall.Unmount("/sys/fs/bpf", syscall.MNT_DETACH) })
 }
 
 // routedStateCommand writes the default route of the guest and the versions of cloud-init

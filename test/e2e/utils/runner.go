@@ -378,6 +378,33 @@ func (r *Runner) startFlintlockd() {
 	r.flintlockdSession = flSess
 }
 
+// StopFlintlockd stops flintlockd, as an upgrade or a crash would, and leaves containerd and
+// the microvms running.
+func (r *Runner) StopFlintlockd() {
+	log.Println("TEST INFO: stopping flintlockd, the microvms keep running")
+
+	if r.flintlockdConn != nil {
+		r.flintlockdConn.Close()
+		r.flintlockdConn = nil
+	}
+
+	r.flintlockdSession.Terminate().Wait()
+}
+
+// StartFlintlockd starts flintlockd again after StopFlintlockd, with the same flags, and
+// returns a client of it.
+func (r *Runner) StartFlintlockd() v1alpha1.MicroVMClient {
+	r.startFlintlockd()
+	r.dialGRPCServer()
+
+	return v1alpha1.NewMicroVMClient(r.flintlockdConn)
+}
+
+// FlintlockdOutput returns what the running flintlockd has written so far.
+func (r *Runner) FlintlockdOutput() string {
+	return string(r.flintlockdSession.Out.Contents()) + string(r.flintlockdSession.Err.Contents())
+}
+
 func (r *Runner) dialGRPCServer() {
 	log.Printf("TEST INFO: connecting to flintlockd at %s", grpcDialTarget)
 

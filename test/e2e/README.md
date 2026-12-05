@@ -148,7 +148,10 @@ private registry tests use the first of the providers.
   with the MTU of the network, which it writes to its console with the
   versions of cloud-init and netplan, and that the guest answers a ping from
   the VRF. A Firecracker guest must also have read its vendor-data from MMDS
-  through the routed interface, which is its only interface. After the delete,
+  through the routed interface, which is its only interface. The test then
+  stops flintlockd: the guest must still answer a ping, because the programs
+  of its link are pinned in `/sys/fs/bpf/flintlock`, and the new flintlockd
+  must adopt the link, which keeps its primary. After the delete, the pins,
   the primary, its route and the namespace are gone. It needs Linux 6.8 or
   later with netkit and VRF support, and `ip` and `ping` on the `PATH`.
 

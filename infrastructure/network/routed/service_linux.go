@@ -123,7 +123,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	}
 
 	if adopted {
-		logger.Debugf("adopted the pinned routed link %s", hostName)
+		logger.Infof("adopted the pinned routed link %s", hostName)
 
 		return attachment, s.setIndex(attachment)
 	}
