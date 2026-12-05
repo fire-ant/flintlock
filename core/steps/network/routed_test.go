@@ -287,3 +287,33 @@ func TestRoutedAttachRecordsDualStack(t *testing.T) {
 	_, err = again.Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
+
+// TestRoutedPolicyRateLimit puts the rate limit of the spec in place when the link has
+// another, and leaves the egress policy that the link has.
+func TestRoutedPolicyRateLimit(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.RateLimit = &models.RateLimit{IngressBitsPerSecond: 16 << 20}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001"}
+	step := network.NewRoutedPolicy(vmid, iface, status, svc)
+
+	shouldDo, err := step.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeTrue())
+
+	svc.EXPECT().UpdateLimits(ctx, ports.RoutedLimitsInput{
+		VMID: *vmid, HostDeviceName: "flnk00000001", RateLimit: iface.RateLimit,
+	}).Return(nil)
+
+	_, err = step.Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.RateLimit).To(g.Equal(iface.RateLimit))
+
+	shouldDo, err = step.ShouldDo(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(shouldDo).To(g.BeFalse())
+}

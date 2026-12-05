@@ -131,3 +131,73 @@ func (p *EgressPolicy) Equal(other *EgressPolicy) bool {
 			return a.Prefix == b.Prefix && slices.Equal(a.Ports, b.Ports)
 		})
 }
+
+// MinBitsPerSecond is the least bandwidth that a rate limit can have: a packet of 64 KiB then
+// leaves within the two seconds that pacing looks ahead.
+const MinBitsPerSecond = 64 << 10 * 8 / 2
+
+// ErrInvalidRateLimit is the error of a rate limit that is not valid.
+var ErrInvalidRateLimit = errors.New("invalid rate limit")
+
+// RateLimit limits the traffic of a guest on its network; zero is no limit.
+type RateLimit struct {
+	// EgressBitsPerSecond is the bandwidth that the guest sends at.
+	EgressBitsPerSecond uint64 `json:"egress_bits_per_second,omitempty"`
+	// IngressBitsPerSecond is the bandwidth that the guest gets at.
+	IngressBitsPerSecond uint64 `json:"ingress_bits_per_second,omitempty"`
+	// EgressPacketsPerSecond is the packets that the guest sends a second.
+	EgressPacketsPerSecond uint32 `json:"egress_packets_per_second,omitempty"`
+	// NewConnectionsPerSecond is the connections that the guest opens a second.
+	NewConnectionsPerSecond uint32 `json:"new_connections_per_second,omitempty"`
+}
+
+// Validate checks that a bandwidth is zero or enough for a packet within the pacing horizon.
+func (r *RateLimit) Validate() error {
+	if r == nil {
+		return nil
+	}
+
+	for _, bits := range []uint64{r.EgressBitsPerSecond, r.IngressBitsPerSecond} {
+		if bits != 0 && bits < MinBitsPerSecond {
+			return fmt.Errorf("%w: a bandwidth of %d bits a second is less than %d", ErrInvalidRateLimit, bits, MinBitsPerSecond)
+		}
+	}
+
+	return nil
+}
+
+// IsZero reports whether the rate limit limits nothing.
+func (r *RateLimit) IsZero() bool {
+	return r == nil || *r == RateLimit{}
+}
+
+// Clone returns a copy of the rate limit; nil for one that limits nothing.
+func (r *RateLimit) Clone() *RateLimit {
+	if r.IsZero() {
+		return nil
+	}
+
+	clone := *r
+
+	return &clone
+}
+
+// Equal reports whether two rate limits limit the same.
+func (r *RateLimit) Equal(other *RateLimit) bool {
+	if r.IsZero() || other.IsZero() {
+		return r.IsZero() && other.IsZero()
+	}
+
+	return *r == *other
+}
+
+// NetworkPolicyUpdate is a change of the network policy of an interface: the egress policy,
+// the rate limit, or both.
+type NetworkPolicyUpdate struct {
+	// SetEgress changes the egress policy to Egress; nil is the policy of the network.
+	SetEgress bool
+	Egress    *EgressPolicy
+	// SetRateLimit changes the rate limit to RateLimit; nil lifts it.
+	SetRateLimit bool
+	RateLimit    *RateLimit
+}

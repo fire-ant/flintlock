@@ -42,6 +42,8 @@ type NetworkInterface struct {
 	// Egress is the egress policy of the guest on its network, in place of the policy of the
 	// network. Nil is the policy of the network.
 	Egress *EgressPolicy `json:"egress,omitempty"`
+	// RateLimit limits the traffic of the guest on its network. Nil is no limit.
+	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 }
 
 // StaticAddress specifies a static IP address configuration.
@@ -124,6 +126,9 @@ type NetworkInterfaceStatus struct {
 	// Policy is the egress policy of the spec that the link of a routed interface has, nil
 	// for the policy of the network. The policy of the spec is applied when it differs.
 	Policy *EgressPolicy `json:"policy,omitempty"`
+	// RateLimit is the rate limit of the spec that the link of a routed interface has, nil
+	// for none. The rate limit of the spec is applied when it differs.
+	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 	// Address is the address of the guest on a routed interface without one in its spec,
 	// which its network allocated, with the prefix of the network.
 	Address string `json:"address,omitempty"`
@@ -148,7 +153,8 @@ func (n *NetworkInterface) RoutedNetwork() (string, bool) {
 // that parse.
 func (n *NetworkInterface) ValidateNetwork() error {
 	if n.Network == "" {
-		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 || n.Egress != nil {
+		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 || n.Egress != nil ||
+			n.RateLimit != nil {
 			return fmt.Errorf("%w: interface %s has a group, shared addresses, routed prefixes or an egress policy",
 				ErrNetworkRequired, n.GuestDeviceName)
 		}
@@ -166,6 +172,10 @@ func (n *NetworkInterface) ValidateNetwork() error {
 	}
 
 	if err := n.Egress.Validate(); err != nil {
+		return fmt.Errorf("interface %s: %w", n.GuestDeviceName, err)
+	}
+
+	if err := n.RateLimit.Validate(); err != nil {
 		return fmt.Errorf("interface %s: %w", n.GuestDeviceName, err)
 	}
 

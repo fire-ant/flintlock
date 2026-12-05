@@ -1182,3 +1182,32 @@ func TestAttachDualStack(t *testing.T) {
 	g.Expect(old.Address6).To(g.BeEmpty())
 	g.Expect(old.RepliesOnly).To(g.BeFalse())
 }
+
+// TestUpdateLimits attaches an interface with a rate limit, and changes and lifts it on the
+// held link.
+func TestUpdateLimits(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	svc, h := newService(t)
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24",
+		RateLimit: &models.RateLimit{EgressBitsPerSecond: 8 << 20},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmid(t), got)
+
+	update := func(svc ports.RoutedNetworkService, limit *models.RateLimit) error {
+		return svc.UpdateLimits(ctx, ports.RoutedLimitsInput{VMID: vmid(t), HostDeviceName: got.HostDeviceName, RateLimit: limit})
+	}
+
+	g.Expect(update(svc, &models.RateLimit{IngressBitsPerSecond: 16 << 20, EgressPacketsPerSecond: 100})).To(g.Succeed())
+	g.Expect(update(svc, nil)).To(g.Succeed())
+	g.Expect(update(svc, &models.RateLimit{EgressBitsPerSecond: 1000})).NotTo(g.Succeed())
+	g.Expect(update(h.service(), nil)).To(g.MatchError(g.ContainSubstring("does not hold")))
+}

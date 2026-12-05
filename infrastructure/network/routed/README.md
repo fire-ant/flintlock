@@ -137,11 +137,13 @@ its network, and `UpdateNetworkPolicy` changes it while the microVM runs:
 ```
 
 ```
-PUT /v1alpha1/microvm/{uid}/interface/eth0/egress
-{ "mode": "NONE" }
+PUT /v1alpha1/microvm/{uid}/interface/eth0/policy
+{ "egress": { "mode": "NONE" } }
 ```
 
-Mode `NETWORK` goes back to the policy of the network. The DNS servers of the
+Mode `NETWORK` goes back to the policy of the network. An update changes what
+it has: without `egress`, the policy stays as it is, and the same goes for
+`rate_limit`. The DNS servers of the
 network stay reachable on port 53 with any mode but `NONE`.
 
 ```mermaid
@@ -205,6 +207,34 @@ link sends at most 256 a second; the rest are counted.
 ```
 reason=out_drop_blocked direction=out protocol=tcp source=100.64.0.2:41000 destination=9.9.9.9:8080
 ```
+
+## The rate limit of an interface
+
+An interface can have a rate limit, which `UpdateNetworkPolicy` changes while
+the microVM runs, without its egress policy when the request has none:
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "network": "sandbox",
+  "rate_limit": {
+    "egress_bits_per_second": 100000000,
+    "ingress_bits_per_second": 400000000,
+    "egress_packets_per_second": 20000,
+    "new_connections_per_second": 50
+  }
+}
+```
+
+Bandwidth is paced, not policed: each packet leaves at the earliest time that
+its limit allows, so TCP slows down to it as to any bottleneck, and only a
+packet that would leave more than two seconds ahead is dropped. A bandwidth
+is at least 262144 bits a second. Packets and new connections a second are
+token buckets that hold a second of them. A rate limit of zeros lifts it.
+`flintlock_network_packets_total{counter="rate_drop_..."}` counts what the
+limits drop, and `WatchNetworkEvents` shows it (see
+[chaindrive](../chaindrive/README.md#limits-of-a-guest)).
 
 ## Sandboxes
 

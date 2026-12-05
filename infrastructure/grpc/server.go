@@ -282,7 +282,10 @@ func (s *server) UpdateNetworkPolicy(
 
 	logger.Infof("updating the network policy of interface %s of microvm %s", req.DeviceId, req.Uid)
 
-	updated, err := s.commandUC.UpdateNetworkPolicy(ctx, req.Uid, req.DeviceId, convertEgressPolicyToModel(req.Egress))
+	updated, err := s.commandUC.UpdateNetworkPolicy(ctx, req.Uid, req.DeviceId, models.NetworkPolicyUpdate{
+		SetEgress: req.Egress != nil, Egress: convertEgressPolicyToModel(req.Egress),
+		SetRateLimit: req.RateLimit != nil, RateLimit: convertRateLimitToModel(req.RateLimit),
+	})
 	if err != nil {
 		logger.Errorf("failed to update the network policy: %s", err)
 

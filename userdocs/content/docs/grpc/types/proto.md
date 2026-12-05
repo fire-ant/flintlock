@@ -27,6 +27,7 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/types/microv
     - [NetworkInterfaceStatus](#flintlock-types-NetworkInterfaceStatus)
     - [NetworkOverrides](#flintlock-types-NetworkOverrides)
     - [PortRange](#flintlock-types-PortRange)
+    - [RateLimit](#flintlock-types-RateLimit)
     - [StaticAddress](#flintlock-types-StaticAddress)
     - [VirtioFSVolumeSource](#flintlock-types-VirtioFSVolumeSource)
     - [Volume](#flintlock-types-Volume)
@@ -351,6 +352,7 @@ Mount represents a volume mount point.
 | shared_addresses | [string](#string) | repeated | SharedAddresses are virtual IPs that the guest may send from, such as the endpoint of a control plane, which the microVMs of its group share (ADR 1436). Routes to them belong to whoever moves them, such as a routing agent of the host. They need a network and a group. |
 | routed_prefixes | [string](#string) | repeated | RoutedPrefixes are prefixes that the guest routes and may send from, such as its pod network (ADR 1436). The network routes them to the guest. They need a network. |
 | egress | [EgressPolicy](#flintlock-types-EgressPolicy) | optional | Egress is the egress policy of the guest on its network, in place of the policy of the network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
+| rate_limit | [RateLimit](#flintlock-types-RateLimit) | optional | RateLimit limits the traffic of the guest on its network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
 
 
 
@@ -400,6 +402,27 @@ PortRange is a range of ports of a protocol.
 | protocol | [PortRange.Protocol](#flintlock-types-PortRange-Protocol) |  |  |
 | first | [uint32](#uint32) |  | First is the first port of the range. |
 | last | [uint32](#uint32) |  | Last is the last port of the range. Zero means first. |
+
+
+
+
+
+
+<a name="flintlock-types-RateLimit"></a>
+
+### RateLimit
+RateLimit limits the traffic of a guest; zero is no limit. Bandwidth is paced: a packet
+leaves at the earliest time that the bandwidth allows, and one that would leave more than
+two seconds ahead is dropped. Packets and new connections a second are token buckets that
+hold a second of tokens, and drop what finds none.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| egress_bits_per_second | [uint64](#uint64) |  | EgressBitsPerSecond is the bandwidth that the guest sends at, at least 262144. |
+| ingress_bits_per_second | [uint64](#uint64) |  | IngressBitsPerSecond is the bandwidth that the guest gets at, at least 262144. |
+| egress_packets_per_second | [uint32](#uint32) |  | EgressPacketsPerSecond is the packets that the guest sends a second. |
+| new_connections_per_second | [uint32](#uint32) |  | NewConnectionsPerSecond is the connections that the guest opens a second: TCP SYNs, and UDP and ICMP echo to a destination that it has not sent to lately. |
 
 
 

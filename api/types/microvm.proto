@@ -171,6 +171,25 @@ message NetworkInterface {
   // Egress is the egress policy of the guest on its network, in place of the policy of the
   // network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs.
   optional EgressPolicy egress = 11;
+  // RateLimit limits the traffic of the guest on its network. It needs a network.
+  // UpdateNetworkPolicy changes it while the microVM runs.
+  optional RateLimit rate_limit = 12;
+}
+
+// RateLimit limits the traffic of a guest; zero is no limit. Bandwidth is paced: a packet
+// leaves at the earliest time that the bandwidth allows, and one that would leave more than
+// two seconds ahead is dropped. Packets and new connections a second are token buckets that
+// hold a second of tokens, and drop what finds none.
+message RateLimit {
+  // EgressBitsPerSecond is the bandwidth that the guest sends at, at least 262144.
+  uint64 egress_bits_per_second = 1;
+  // IngressBitsPerSecond is the bandwidth that the guest gets at, at least 262144.
+  uint64 ingress_bits_per_second = 2;
+  // EgressPacketsPerSecond is the packets that the guest sends a second.
+  uint32 egress_packets_per_second = 3;
+  // NewConnectionsPerSecond is the connections that the guest opens a second: TCP SYNs,
+  // and UDP and ICMP echo to a destination that it has not sent to lately.
+  uint32 new_connections_per_second = 4;
 }
 
 // EgressPolicy is what a guest may send to (ADR 1433). The DNS servers of the guest stay

@@ -42,9 +42,9 @@ type MicroVMClient interface {
 	GetMicroVM(ctx context.Context, in *GetMicroVMRequest, opts ...grpc.CallOption) (*GetMicroVMResponse, error)
 	ListMicroVMs(ctx context.Context, in *ListMicroVMsRequest, opts ...grpc.CallOption) (*ListMicroVMsResponse, error)
 	ListMicroVMsStream(ctx context.Context, in *ListMicroVMsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListMessage], error)
-	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
-	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
-	// reconciles the microVM.
+	// UpdateNetworkPolicy changes the egress policy or the rate limit of an interface of a
+	// microVM on a network while it runs, those that the request has. The microVM keeps them,
+	// and its link gets them when flintlockd reconciles the microVM.
 	// GetNetworkState returns what the links of the interfaces of a microVM on networks keep
 	// of their traffic: counters, and the connections that they track.
 	GetNetworkState(ctx context.Context, in *GetNetworkStateRequest, opts ...grpc.CallOption) (*GetNetworkStateResponse, error)
@@ -183,9 +183,9 @@ type MicroVMServer interface {
 	GetMicroVM(context.Context, *GetMicroVMRequest) (*GetMicroVMResponse, error)
 	ListMicroVMs(context.Context, *ListMicroVMsRequest) (*ListMicroVMsResponse, error)
 	ListMicroVMsStream(*ListMicroVMsRequest, grpc.ServerStreamingServer[ListMessage]) error
-	// UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network
-	// while it runs. The microVM keeps the new policy, and its link gets it when flintlockd
-	// reconciles the microVM.
+	// UpdateNetworkPolicy changes the egress policy or the rate limit of an interface of a
+	// microVM on a network while it runs, those that the request has. The microVM keeps them,
+	// and its link gets them when flintlockd reconciles the microVM.
 	// GetNetworkState returns what the links of the interfaces of a microVM on networks keep
 	// of their traffic: counters, and the connections that they track.
 	GetNetworkState(context.Context, *GetNetworkStateRequest) (*GetNetworkStateResponse, error)

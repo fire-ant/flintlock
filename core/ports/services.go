@@ -157,6 +157,9 @@ type RoutedNetworkService interface {
 	// UpdateEgress puts an egress policy in place on the routed link that the service holds,
 	// and returns it as the status records it.
 	UpdateEgress(ctx context.Context, input RoutedPolicyInput) (string, error)
+	// UpdateLimits puts a rate limit in place on the routed link that the service holds; nil
+	// lifts it.
+	UpdateLimits(ctx context.Context, input RoutedLimitsInput) error
 	// State reads what the link of an interface keeps of its traffic, from its pins, so it
 	// needs no adoption.
 	State(ctx context.Context, input RoutedLinkInput) (*RoutedState, error)
@@ -164,6 +167,13 @@ type RoutedNetworkService interface {
 	// send fails. The watchers of a link share one reader of its events, and a watcher that
 	// does not keep up misses events.
 	WatchEvents(ctx context.Context, input RoutedLinkInput, send func(RoutedEvent) error) error
+}
+
+// RoutedLimitsInput is the rate limit of an interface on a routed network.
+type RoutedLimitsInput struct {
+	VMID           models.VMID
+	HostDeviceName string
+	RateLimit      *models.RateLimit
 }
 
 // RoutedLinkInput is the link of an interface on a routed network.
@@ -239,6 +249,9 @@ type RoutedAttachInput struct {
 	// Policy is the egress policy of the spec of the interface, which an adopted link gets
 	// whatever its rules were. Nil is the policy of the network, or the one recorded.
 	Policy *models.EgressPolicy
+	// RateLimit is the rate limit of the spec of the interface, which an adopted link gets
+	// whatever it had. Nil is none.
+	RateLimit *models.RateLimit
 	// Address6 is the IPv6 address that the network allocated the guest first, recorded.
 	// Empty allocates one for a new guest of a network with an IPv6 prefix.
 	Address6 string

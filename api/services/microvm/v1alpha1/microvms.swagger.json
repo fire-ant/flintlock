@@ -149,7 +149,7 @@
         ]
       }
     },
-    "/v1alpha1/microvm/{uid}/interface/{deviceId}/egress": {
+    "/v1alpha1/microvm/{uid}/interface/{deviceId}/policy": {
       "put": {
         "operationId": "MicroVM_UpdateNetworkPolicy",
         "responses": {
@@ -182,12 +182,11 @@
             "type": "string"
           },
           {
-            "name": "egress",
-            "description": "Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy\nof the network.",
+            "name": "body",
             "in": "body",
             "required": true,
             "schema": {
-              "$ref": "#/definitions/typesEgressPolicy"
+              "$ref": "#/definitions/MicroVMUpdateNetworkPolicyBody"
             }
           }
         ],
@@ -198,7 +197,7 @@
     },
     "/v1alpha1/microvm/{uid}/network": {
       "get": {
-        "summary": "UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network\nwhile it runs. The microVM keeps the new policy, and its link gets it when flintlockd\nreconciles the microVM.\nGetNetworkState returns what the links of the interfaces of a microVM on networks keep\nof their traffic: counters, and the connections that they track.",
+        "summary": "UpdateNetworkPolicy changes the egress policy or the rate limit of an interface of a\nmicroVM on a network while it runs, those that the request has. The microVM keeps them,\nand its link gets them when flintlockd reconciles the microVM.\nGetNetworkState returns what the links of the interfaces of a microVM on networks keep\nof their traffic: counters, and the connections that they track.",
         "operationId": "MicroVM_GetNetworkState",
         "responses": {
           "200": {
@@ -281,6 +280,19 @@
         "DELETING"
       ],
       "default": "PENDING"
+    },
+    "MicroVMUpdateNetworkPolicyBody": {
+      "type": "object",
+      "properties": {
+        "egress": {
+          "$ref": "#/definitions/typesEgressPolicy",
+          "description": "Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy\nof the network. Without it, the policy stays as it is."
+        },
+        "rateLimit": {
+          "$ref": "#/definitions/typesRateLimit",
+          "description": "RateLimit is the new rate limit of the interface; one of zeros lifts it. Without it, the\nrate limit stays as it is."
+        }
+      }
     },
     "MountMountType": {
       "type": "string",
@@ -672,6 +684,10 @@
         "egress": {
           "$ref": "#/definitions/typesEgressPolicy",
           "description": "Egress is the egress policy of the guest on its network, in place of the policy of the\nnetwork. It needs a network. UpdateNetworkPolicy changes it while the microVM runs."
+        },
+        "rateLimit": {
+          "$ref": "#/definitions/typesRateLimit",
+          "description": "RateLimit limits the traffic of the guest on its network. It needs a network.\nUpdateNetworkPolicy changes it while the microVM runs."
         }
       }
     },
@@ -721,6 +737,32 @@
         }
       },
       "description": "PortRange is a range of ports of a protocol."
+    },
+    "typesRateLimit": {
+      "type": "object",
+      "properties": {
+        "egressBitsPerSecond": {
+          "type": "string",
+          "format": "uint64",
+          "description": "EgressBitsPerSecond is the bandwidth that the guest sends at, at least 262144."
+        },
+        "ingressBitsPerSecond": {
+          "type": "string",
+          "format": "uint64",
+          "description": "IngressBitsPerSecond is the bandwidth that the guest gets at, at least 262144."
+        },
+        "egressPacketsPerSecond": {
+          "type": "integer",
+          "format": "int64",
+          "description": "EgressPacketsPerSecond is the packets that the guest sends a second."
+        },
+        "newConnectionsPerSecond": {
+          "type": "integer",
+          "format": "int64",
+          "description": "NewConnectionsPerSecond is the connections that the guest opens a second: TCP SYNs,\nand UDP and ICMP echo to a destination that it has not sent to lately."
+        }
+      },
+      "description": "RateLimit limits the traffic of a guest; zero is no limit. Bandwidth is paced: a packet\nleaves at the earliest time that the bandwidth allows, and one that would leave more than\ntwo seconds ahead is dropped. Packets and new connections a second are token buckets that\nhold a second of tokens, and drop what finds none."
     },
     "typesStaticAddress": {
       "type": "object",

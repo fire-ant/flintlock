@@ -387,7 +387,7 @@ func checkSharedAddresses(iface *models.NetworkInterface, other *models.MicroVM)
 // saved first, as the spec of the microVM, so a crash before the link gets it loses nothing:
 // the reconcile of the microVM applies it, and an adoption after a restart puts it in place.
 func (a *app) UpdateNetworkPolicy(
-	ctx context.Context, uid, deviceID string, policy *models.EgressPolicy,
+	ctx context.Context, uid, deviceID string, update models.NetworkPolicyUpdate,
 ) (*models.MicroVM, error) {
 	logger := log.GetLogger(ctx).WithField("component", "app")
 	logger.Trace("updating the network policy of a microvm")
@@ -424,11 +424,22 @@ func (a *app) UpdateNetworkPolicy(
 		return nil, fmt.Errorf("%w: %s of %s", errNotOnANetwork, deviceID, uid)
 	}
 
-	if err := policy.Validate(); err != nil {
+	if err := update.Egress.Validate(); err != nil {
 		return nil, err
 	}
 
-	iface.Egress = policy.Clone()
+	if err := update.RateLimit.Validate(); err != nil {
+		return nil, err
+	}
+
+	if update.SetEgress {
+		iface.Egress = update.Egress.Clone()
+	}
+
+	if update.SetRateLimit {
+		iface.RateLimit = update.RateLimit.Clone()
+	}
+
 	found.Status.Retry = 0
 
 	saved, err := a.ports.Repo.Save(ctx, found)

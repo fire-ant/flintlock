@@ -153,6 +153,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		Masquerade:  masquerade,
 
 		IngressRepliesOnly: guest.repliesOnly,
+		Limits:             limitsOf(input.RateLimit),
 	}
 
 	attachment := guest.attachment(hostName, namespace, mac, allocated)
@@ -460,6 +461,35 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 	}
 
 	return egress.String(), nil
+}
+
+// UpdateLimits puts the rate limit of the spec of an interface in place on its link.
+func (s *service) UpdateLimits(_ context.Context, input ports.RoutedLimitsInput) error {
+	s.mu.Lock()
+	link, held := s.links[input.HostDeviceName]
+	s.mu.Unlock()
+
+	if !held {
+		return fmt.Errorf("%w: %s", errNotHeld, input.HostDeviceName)
+	}
+
+	if err := link.UpdateLimits(limitsOf(input.RateLimit)); err != nil {
+		return fmt.Errorf("updating the rate limit of %s: %w", input.HostDeviceName, err)
+	}
+
+	return nil
+}
+
+// limitsOf returns the limits of a link for the rate limit of an interface.
+func limitsOf(limit *models.RateLimit) *chaindrive.Limits {
+	if limit.IsZero() {
+		return nil
+	}
+
+	return &chaindrive.Limits{
+		OutBitsPerSecond: limit.EgressBitsPerSecond, InBitsPerSecond: limit.IngressBitsPerSecond,
+		PacketsPerSecond: limit.EgressPacketsPerSecond, ConnectionsPerSecond: limit.NewConnectionsPerSecond,
+	}
 }
 
 // masqueradeOf returns the masquerade of a network, which it builds, or takes over from an

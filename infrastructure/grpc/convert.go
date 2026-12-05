@@ -133,6 +133,7 @@ func convertNetworkInterfaceToModel(netInt *types.NetworkInterface) *models.Netw
 	converted.SharedAddresses = append([]string(nil), netInt.SharedAddresses...)
 	converted.RoutedPrefixes = append([]string(nil), netInt.RoutedPrefixes...)
 	converted.Egress = convertEgressPolicyToModel(netInt.Egress)
+	converted.RateLimit = convertRateLimitToModel(netInt.RateLimit)
 
 	switch netInt.Type {
 	case types.NetworkInterface_MACVTAP:
@@ -323,8 +324,36 @@ func convertModelToNetworkInterface(modelNetInt *models.NetworkInterface) *types
 	}
 
 	converted.Egress = convertModelToEgressPolicy(modelNetInt.Egress)
+	converted.RateLimit = convertModelToRateLimit(modelNetInt.RateLimit)
 
 	return converted
+}
+
+// convertRateLimitToModel converts a rate limit of the API; nil or zeros are none.
+func convertRateLimitToModel(limit *types.RateLimit) *models.RateLimit {
+	if limit == nil {
+		return nil
+	}
+
+	return (&models.RateLimit{
+		EgressBitsPerSecond:     limit.EgressBitsPerSecond,
+		IngressBitsPerSecond:    limit.IngressBitsPerSecond,
+		EgressPacketsPerSecond:  limit.EgressPacketsPerSecond,
+		NewConnectionsPerSecond: limit.NewConnectionsPerSecond,
+	}).Clone()
+}
+
+func convertModelToRateLimit(limit *models.RateLimit) *types.RateLimit {
+	if limit.IsZero() {
+		return nil
+	}
+
+	return &types.RateLimit{
+		EgressBitsPerSecond:     limit.EgressBitsPerSecond,
+		IngressBitsPerSecond:    limit.IngressBitsPerSecond,
+		EgressPacketsPerSecond:  limit.EgressPacketsPerSecond,
+		NewConnectionsPerSecond: limit.NewConnectionsPerSecond,
+	}
 }
 
 // egressModes maps the modes of the API to those of the model; NETWORK is a nil policy.

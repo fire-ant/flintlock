@@ -106,7 +106,7 @@ func TestUpdateNetworkPolicy(t *testing.T) {
 			})
 		events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 
-		updated, err := a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", none)
+		updated, err := a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", models.NetworkPolicyUpdate{SetEgress: true, Egress: none})
 		g.Expect(err).NotTo(g.HaveOccurred())
 		g.Expect(updated.Spec.NetworkInterfaces[0].Egress).To(g.Equal(none))
 	})
@@ -134,7 +134,7 @@ func TestUpdateNetworkPolicy(t *testing.T) {
 
 			a, _, _ := newApp(t, tc.vm)
 
-			_, err := a.UpdateNetworkPolicy(ctx, "uid-cp", tc.device, tc.policy)
+			_, err := a.UpdateNetworkPolicy(ctx, "uid-cp", tc.device, models.NetworkPolicyUpdate{SetEgress: true, Egress: tc.policy})
 			g.Expect(err).To(g.MatchError(tc.err))
 		})
 	}
@@ -202,4 +202,40 @@ func TestWatchNetworkEvents(t *testing.T) {
 	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(microVMOn("cp", "infra", ""), nil)
 	g.Expect(a.WatchNetworkEvents(ctx, "uid-cp", func(ports.InterfaceNetworkEvent) error { return nil })).
 		To(g.MatchError(errNoRoutedInterface), "not attached yet")
+}
+
+// TestUpdateNetworkPolicyRateLimit changes the rate limit of an interface and keeps its egress
+// policy, refuses a bandwidth too low, and lifts the rate limit with zeros.
+func TestUpdateNetworkPolicyRateLimit(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	repo, events := mock.NewMockMicroVMRepository(ctrl), mock.NewMockEventService(ctrl)
+	vm := microVMOn("cp", "infra", "")
+	vm.Spec.NetworkInterfaces[0].Egress = &models.EgressPolicy{Mode: models.EgressInternet}
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: "uid-cp"}).Return(vm, nil).AnyTimes()
+	repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, saved *models.MicroVM) (*models.MicroVM, error) { return saved, nil }).AnyTimes()
+	events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	a := &app{ports: &ports.Collection{Repo: repo, EventService: events}}
+	limit := &models.RateLimit{IngressBitsPerSecond: 16 << 20}
+
+	updated, err := a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", models.NetworkPolicyUpdate{SetRateLimit: true, RateLimit: limit})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(updated.Spec.NetworkInterfaces[0].RateLimit).To(g.Equal(limit))
+	g.Expect(updated.Spec.NetworkInterfaces[0].Egress).To(g.Equal(&models.EgressPolicy{Mode: models.EgressInternet}),
+		"an update without an egress policy keeps it")
+
+	_, err = a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", models.NetworkPolicyUpdate{
+		SetRateLimit: true, RateLimit: &models.RateLimit{EgressBitsPerSecond: 1000},
+	})
+	g.Expect(err).To(g.MatchError(models.ErrInvalidRateLimit))
+
+	updated, err = a.UpdateNetworkPolicy(ctx, "uid-cp", "eth0", models.NetworkPolicyUpdate{
+		SetRateLimit: true, RateLimit: &models.RateLimit{},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(updated.Spec.NetworkInterfaces[0].RateLimit).To(g.BeNil(), "zeros lift it")
 }

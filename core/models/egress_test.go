@@ -66,3 +66,22 @@ func TestEgressPolicy_CloneAndEqual(t *testing.T) {
 	g.Expect(policy.Equal(nil)).To(g.BeFalse())
 	g.Expect(none.Clone()).To(g.BeNil())
 }
+
+func TestRateLimit(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	g.Expect((*models.RateLimit)(nil).Validate()).To(g.Succeed())
+	g.Expect((&models.RateLimit{EgressBitsPerSecond: models.MinBitsPerSecond}).Validate()).To(g.Succeed())
+	g.Expect((&models.RateLimit{IngressBitsPerSecond: models.MinBitsPerSecond - 1}).Validate()).
+		To(g.MatchError(models.ErrInvalidRateLimit))
+	g.Expect((&models.RateLimit{EgressPacketsPerSecond: 1}).Validate()).To(g.Succeed(), "any packets a second")
+
+	g.Expect((&models.RateLimit{}).IsZero()).To(g.BeTrue())
+	g.Expect((&models.RateLimit{}).Clone()).To(g.BeNil(), "zeros are no limit")
+	g.Expect((&models.RateLimit{}).Equal(nil)).To(g.BeTrue())
+
+	limit := &models.RateLimit{NewConnectionsPerSecond: 5}
+	g.Expect(limit.Equal(limit.Clone())).To(g.BeTrue())
+	g.Expect(limit.Equal(&models.RateLimit{NewConnectionsPerSecond: 6})).To(g.BeFalse())
+	g.Expect(limit.Equal(nil)).To(g.BeFalse())
+}

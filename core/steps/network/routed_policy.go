@@ -13,8 +13,8 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
 
-// NewRoutedPolicy returns the step that puts the egress policy of the spec of an interface
-// in place on its routed link, after UpdateNetworkPolicy changed it.
+// NewRoutedPolicy returns the step that puts the egress policy and the rate limit of the spec
+// of an interface in place on its routed link, after UpdateNetworkPolicy changed them.
 func NewRoutedPolicy(vmid *models.VMID,
 	iface *models.NetworkInterface,
 	status *models.NetworkInterfaceStatus,
@@ -43,7 +43,7 @@ func (s *routedPolicy) ShouldDo(_ context.Context) (bool, error) {
 		return false, nil
 	}
 
-	return !s.status.Policy.Equal(s.iface.Egress), nil
+	return !s.status.Policy.Equal(s.iface.Egress) || !s.status.RateLimit.Equal(s.iface.RateLimit), nil
 }
 
 // Do puts the policy in place and records it.
@@ -65,20 +65,29 @@ func (s *routedPolicy) Do(ctx context.Context) ([]planner.Procedure, error) {
 		return nil, fmt.Errorf("%w: %s", errNotRouted, s.iface.GuestDeviceName)
 	}
 
-	// An attach of this plan, which adopted the link, may have put the policy in place.
-	if s.status.Policy.Equal(s.iface.Egress) {
-		return nil, nil
+	// An attach of this plan, which adopted the link, may have put them in place.
+	if !s.status.Policy.Equal(s.iface.Egress) {
+		text, err := s.svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
+			VMID: *s.vmid, Network: network, HostDeviceName: s.status.HostDeviceName, Policy: s.iface.Egress,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("updating the egress policy of interface %s: %w", s.iface.GuestDeviceName, err)
+		}
+
+		s.status.Egress = text
+		s.status.Policy = s.iface.Egress.Clone()
 	}
 
-	text, err := s.svc.UpdateEgress(ctx, ports.RoutedPolicyInput{
-		VMID: *s.vmid, Network: network, HostDeviceName: s.status.HostDeviceName, Policy: s.iface.Egress,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("updating the egress policy of interface %s: %w", s.iface.GuestDeviceName, err)
-	}
+	if !s.status.RateLimit.Equal(s.iface.RateLimit) {
+		err := s.svc.UpdateLimits(ctx, ports.RoutedLimitsInput{
+			VMID: *s.vmid, HostDeviceName: s.status.HostDeviceName, RateLimit: s.iface.RateLimit,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("updating the rate limit of interface %s: %w", s.iface.GuestDeviceName, err)
+		}
 
-	s.status.Egress = text
-	s.status.Policy = s.iface.Egress.Clone()
+		s.status.RateLimit = s.iface.RateLimit.Clone()
+	}
 
 	return nil, nil
 }

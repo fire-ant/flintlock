@@ -274,3 +274,15 @@ func TestConvert_EgressPolicyRoundTrip(t *testing.T) {
 	}}})
 	g.Expect(tooBig.Validate()).To(g.MatchError(models.ErrInvalidEgress), "a port beyond 65535 is refused")
 }
+
+func TestConvert_RateLimitRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	limit := &types.RateLimit{EgressBitsPerSecond: 8 << 20, NewConnectionsPerSecond: 5}
+
+	model := convertRateLimitToModel(limit)
+	g.Expect(model).To(g.Equal(&models.RateLimit{EgressBitsPerSecond: 8 << 20, NewConnectionsPerSecond: 5}))
+	g.Expect(convertModelToRateLimit(model)).To(g.Equal(limit))
+	g.Expect(convertRateLimitToModel(&types.RateLimit{})).To(g.BeNil(), "zeros are no limit")
+	g.Expect(convertModelToRateLimit(nil)).To(g.BeNil())
+}

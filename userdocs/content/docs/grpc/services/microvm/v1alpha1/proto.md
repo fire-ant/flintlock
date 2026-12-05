@@ -335,7 +335,8 @@ NetworkEvent is a packet that the link of an interface dropped.
 | ----- | ---- | ----- | ----------- |
 | uid | [string](#string) |  | Uid is the UID of the microVM. |
 | device_id | [string](#string) |  | DeviceId is the device_id of the interface. |
-| egress | [flintlock.types.EgressPolicy](#flintlock-types-EgressPolicy) |  | Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy of the network. |
+| egress | [flintlock.types.EgressPolicy](#flintlock-types-EgressPolicy) | optional | Egress is the new egress policy of the interface. Mode NETWORK goes back to the policy of the network. Without it, the policy stays as it is. |
+| rate_limit | [flintlock.types.RateLimit](#flintlock-types-RateLimit) | optional | RateLimit is the new rate limit of the interface; one of zeros lifts it. Without it, the rate limit stays as it is. |
 
 
 
@@ -419,7 +420,7 @@ MicroVM providers a service to create and manage the lifecycle of microvms.
 | GetMicroVM | [GetMicroVMRequest](#microvm-services-api-v1alpha1-GetMicroVMRequest) | [GetMicroVMResponse](#microvm-services-api-v1alpha1-GetMicroVMResponse) |  |
 | ListMicroVMs | [ListMicroVMsRequest](#microvm-services-api-v1alpha1-ListMicroVMsRequest) | [ListMicroVMsResponse](#microvm-services-api-v1alpha1-ListMicroVMsResponse) |  |
 | ListMicroVMsStream | [ListMicroVMsRequest](#microvm-services-api-v1alpha1-ListMicroVMsRequest) | [ListMessage](#microvm-services-api-v1alpha1-ListMessage) stream |  |
-| GetNetworkState | [GetNetworkStateRequest](#microvm-services-api-v1alpha1-GetNetworkStateRequest) | [GetNetworkStateResponse](#microvm-services-api-v1alpha1-GetNetworkStateResponse) | UpdateNetworkPolicy changes the egress policy of an interface of a microVM on a network while it runs. The microVM keeps the new policy, and its link gets it when flintlockd reconciles the microVM. GetNetworkState returns what the links of the interfaces of a microVM on networks keep of their traffic: counters, and the connections that they track. |
+| GetNetworkState | [GetNetworkStateRequest](#microvm-services-api-v1alpha1-GetNetworkStateRequest) | [GetNetworkStateResponse](#microvm-services-api-v1alpha1-GetNetworkStateResponse) | UpdateNetworkPolicy changes the egress policy or the rate limit of an interface of a microVM on a network while it runs, those that the request has. The microVM keeps them, and its link gets them when flintlockd reconciles the microVM. GetNetworkState returns what the links of the interfaces of a microVM on networks keep of their traffic: counters, and the connections that they track. |
 | WatchNetworkEvents | [WatchNetworkEventsRequest](#microvm-services-api-v1alpha1-WatchNetworkEventsRequest) | [NetworkEvent](#microvm-services-api-v1alpha1-NetworkEvent) stream | WatchNetworkEvents streams the packets that the links of the interfaces of a microVM on networks drop, as they drop them. A link sends at most a few hundred events a second; its counters count the rest. |
 | UpdateNetworkPolicy | [UpdateNetworkPolicyRequest](#microvm-services-api-v1alpha1-UpdateNetworkPolicyRequest) | [UpdateNetworkPolicyResponse](#microvm-services-api-v1alpha1-UpdateNetworkPolicyResponse) |  |
 | ServerInfo | [.google.protobuf.Empty](#google-protobuf-Empty) | [ServerInfoResponse](#microvm-services-api-v1alpha1-ServerInfoResponse) |  |

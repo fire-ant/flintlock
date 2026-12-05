@@ -76,6 +76,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	input := ports.RoutedAttachInput{
 		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
 		Shared: s.iface.SharedAddresses, Routed: s.iface.RoutedPrefixes, Policy: s.iface.Egress,
+		RateLimit:           s.iface.RateLimit,
 		CallerNetworkConfig: s.callerNetworkConfig,
 	}
 
@@ -126,6 +127,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Address6 = attachment.Address6
 	s.status.RepliesOnly = attachment.RepliesOnly
 	s.status.Policy = s.iface.Egress.Clone()
+	s.status.RateLimit = s.iface.RateLimit.Clone()
 
 	return nil, nil
 }

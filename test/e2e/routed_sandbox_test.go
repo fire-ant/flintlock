@@ -238,7 +238,18 @@ func runSandbox(
 
 	log.Println("TEST STEP: going back to the policy of the network")
 	updatePolicy(flintlockClient, uid, &types.EgressPolicy{Mode: types.EgressPolicy_NETWORK})
-	waitForProbe(stateDir, provider, blocked.n, "90s")
+	open := waitForProbe(stateDir, provider, blocked.n, "90s")
+
+	// 8 MiB at 16 Mbit/s is four seconds. The update has no egress policy, which stays.
+	log.Println("TEST STEP: limiting what the guest gets to 16 Mbit/s with UpdateNetworkPolicy")
+	updateRateLimit(flintlockClient, uid, &types.RateLimit{IngressBitsPerSecond: 16 << 20})
+	limited := waitForProbeThat(stateDir, provider, open.n, "120s", func(p probe) bool { return p.seconds >= 3 })
+	log.Printf("TEST INFO: the guest downloads in %.1fs with the limit", limited.seconds)
+
+	log.Println("TEST STEP: lifting the rate limit")
+	updateRateLimit(flintlockClient, uid, &types.RateLimit{})
+	lifted := waitForProbeThat(stateDir, provider, limited.n, "120s", func(p probe) bool { return p.seconds < 2 })
+	log.Printf("TEST INFO: the guest downloads in %.1fs without it", lifted.seconds)
 
 	saveArtefacts(t, stateDir)
 
@@ -269,7 +280,7 @@ func sandboxProbeCommand() string {
 	url := fmt.Sprintf("http://%s:8080", sandboxServer)
 	url6 := fmt.Sprintf("http://[%s]:8080", sandboxServer6)
 	script := fmt.Sprintf(`n=0; while [ $n -lt 300 ]; do n=$((n+1));`+
-		` code=$(curl -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}' %[1]s/payload || echo curl-failed);`+
+		` code=$(curl -s -m 30 --connect-timeout 5 -o /tmp/payload -w '%%{http_code}:%%{time_total}' %[1]s/payload || echo curl-failed);`+
 		` down=$(sha256sum </tmp/payload | cut -c1-64);`+
 		` up=$(curl -s -m 30 --connect-timeout 5 --data-binary @/tmp/payload %[1]s/upload || echo curl-failed);`+
 		` code6=$(curl -6 -g -s -m 30 --connect-timeout 5 -o /tmp/payload6 -w '%%{http_code}' %[3]s/payload || echo curl-failed);`+
@@ -284,6 +295,16 @@ func sandboxProbeCommand() string {
 	return fmt.Sprintf(`command -v curl >/dev/null || echo "%s curl-missing" >/dev/console; `+
 		`echo %s | base64 -d >/usr/local/bin/sandbox-probe && systemd-run --unit sandbox-probe /bin/sh /usr/local/bin/sandbox-probe`,
 		sandboxMarker, base64.StdEncoding.EncodeToString([]byte(script)))
+}
+
+func updateRateLimit(client v1alpha1.MicroVMClient, uid string, limit *types.RateLimit) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := client.UpdateNetworkPolicy(ctx, &v1alpha1.UpdateNetworkPolicyRequest{
+		Uid: uid, DeviceId: "eth0", RateLimit: limit,
+	})
+	Expect(err).NotTo(HaveOccurred())
 }
 
 func updatePolicy(client v1alpha1.MicroVMClient, uid string, policy *types.EgressPolicy) {
@@ -411,6 +432,8 @@ type probe struct {
 	down, up     string
 	addr6, code6 string
 	down6        string
+	// seconds is how long the download over IPv4 took.
+	seconds float64
 }
 
 // probeLines returns the lines of the probe on the console of the guest.
@@ -434,10 +457,13 @@ func probeLines(g Gomega, stateDir string, provider u.Provider) []probe {
 			fields[key] = value
 		}
 
+		code, seconds, _ := strings.Cut(fields["get"], ":")
+
 		p := probe{
-			addr: fields["addr"], code: fields["get"], down: fields["down"], up: fields["up"],
+			addr: fields["addr"], code: code, down: fields["down"], up: fields["up"],
 			addr6: fields["addr6"], code6: fields["get6"], down6: fields["down6"],
 		}
+		_, _ = fmt.Sscanf(seconds, "%g", &p.seconds)
 		if _, err := fmt.Sscanf(fields["n"], "%d", &p.n); err != nil {
 			continue
 		}
@@ -452,6 +478,12 @@ func probeLines(g Gomega, stateDir string, provider u.Provider) []probe {
 // waitForProbe waits for a line of the probe after the nth with the payload whole on both
 // ways, and returns it.
 func waitForProbe(stateDir string, provider u.Provider, after int, timeout string) probe {
+	return waitForProbeThat(stateDir, provider, after, timeout, func(probe) bool { return true })
+}
+
+// waitForProbeThat waits for a line of the probe after the nth with the payload whole on both
+// ways, that also passes check, and returns it.
+func waitForProbeThat(stateDir string, provider u.Provider, after int, timeout string, check func(probe) bool) probe {
 	want := hex.EncodeToString(sha256Of(payload()))
 
 	var got probe
@@ -460,7 +492,8 @@ func waitForProbe(stateDir string, provider u.Provider, after int, timeout strin
 		found := false
 
 		for _, p := range probeLines(g, stateDir, provider) {
-			if p.n > after && p.code == "200" && p.down == want && p.up == want && p.code6 == "200" && p.down6 == want {
+			if p.n > after && p.code == "200" && p.down == want && p.up == want && p.code6 == "200" &&
+				p.down6 == want && check(p) {
 				got, found = p, true
 
 				break
