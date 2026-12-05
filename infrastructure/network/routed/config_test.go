@@ -110,3 +110,17 @@ func TestParseNetworkEgressRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNetworkAllocate(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	network, err := routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate")
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(network.Allocate).To(g.BeTrue())
+
+	_, err = routed.ParseNetwork("sandbox=vrf-sandbox,allocate")
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("allocate needs a gateway")))
+
+	_, err = routed.ParseNetwork("sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate=maybe")
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("invalid routed network")))
+}

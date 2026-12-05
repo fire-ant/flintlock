@@ -50,6 +50,10 @@ type Network struct {
 	Egress egressPolicy
 	// DNS are the DNS servers that the guests get when their interface names none.
 	DNS []netip.Addr
+	// Allocate gives an interface without an address one of the prefix of Gateway, that no
+	// other link of the network on this host has. Addresses are allocated on each host on its
+	// own, so the networks of two hosts that allocate need prefixes of their own.
+	Allocate bool
 	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
 	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
 	// which every distribution can configure, and the link answers their DHCP. Zero means
@@ -64,7 +68,8 @@ type Network struct {
 //   - gateway=ADDRESS/PREFIX: the gateway of the guests, in their prefix;
 //   - egress=none|internet|allow: the egress policy of the guests;
 //   - allow=PREFIX[:PROTO:FIRST[-LAST][+...]] and deny=PREFIX: rules of the policy, repeated;
-//   - dns=ADDRESS: a DNS server of the guests, repeated, which the policy lets through.
+//   - dns=ADDRESS: a DNS server of the guests, repeated, which the policy lets through;
+//   - allocate: give interfaces without an address one of the prefix of the gateway.
 //
 // For example: sandbox=vrf-sandbox,gateway=100.64.0.1/16,egress=internet,dns=100.64.0.53.
 func ParseNetwork(value string) (Network, error) {
@@ -102,6 +107,11 @@ func ParseNetwork(value string) (Network, error) {
 			var server netip.Addr
 			server, err = netip.ParseAddr(val)
 			network.DNS = append(network.DNS, server)
+		case "allocate":
+			network.Allocate = val == "" || val == "true"
+			if val != "" && val != "true" && val != "false" {
+				err = errors.New("want allocate, allocate=true or allocate=false")
+			}
 		default:
 			err = errors.New("unknown option")
 		}
@@ -112,6 +122,10 @@ func ParseNetwork(value string) (Network, error) {
 	}
 
 	network.Egress = network.Egress.withDNS(network.DNS)
+
+	if network.Allocate && !network.Gateway.IsValid() {
+		return Network{}, fmt.Errorf("%w %q: allocate needs a gateway", errInvalidNetwork, value)
+	}
 
 	if _, err := network.Egress.policy(); err != nil {
 		return Network{}, fmt.Errorf("%w %q: %w", errInvalidNetwork, value, err)

@@ -156,3 +156,24 @@ func TestRoutedDetach(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeFalse(), "an interface that was never attached")
 }
+
+// TestRoutedAttachKeepsTheAllocatedAddress attaches an interface without an address again:
+// it asks for the address that its network allocated first.
+func TestRoutedAttachKeepsTheAllocatedAddress(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.StaticAddress = nil
+	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress, Address: "100.64.0.9/16"}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+		VMID: *vmid, Network: "infra", Address: "100.64.0.9/16", MAC: defaultMACAddress, Recorded: true,
+	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address: "100.64.0.9/16"}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, iface, status, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(status.Address).To(g.Equal("100.64.0.9/16"))
+}

@@ -88,6 +88,11 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		input.MAC = s.status.MACAddress
 	}
 
+	// An address that the network allocated stays for the life of the microVM.
+	if s.iface.StaticAddress == nil && s.status.Address != "" {
+		input.Address = models.IPAddressCIDR(s.status.Address)
+	}
+
 	if s.iface.StaticAddress != nil {
 		input.Address = s.iface.StaticAddress.Address
 		if !input.Recorded {
@@ -113,6 +118,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Gateway = attachment.Gateway
 	s.status.Egress = attachment.Egress
 	s.status.Nameservers = attachment.Nameservers
+	s.status.Address = attachment.Address
 
 	return nil, nil
 }

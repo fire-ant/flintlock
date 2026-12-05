@@ -3,7 +3,6 @@ package routed
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,6 +18,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
@@ -38,6 +38,7 @@ var (
 	errNotOurs        = errors.New("not a netkit primary of flintlock")
 	errNeedsDHCP      = errors.New("a guest that flintlockd does not configure needs DHCP")
 	errNotTheNetwork  = errors.New("the interface does not match its routed network")
+	errNoFreeAddress  = errors.New("no free address in the prefix of the routed network")
 )
 
 // New returns the service of the routed networks in cfg.
@@ -69,6 +70,9 @@ type service struct {
 	namespaceDir string
 	pinRoot      string
 
+	// allocMu serialises the allocations of addresses with the routes of their links.
+	allocMu sync.Mutex
+
 	mu sync.Mutex
 	// links are the links this process built, by the name of their primary. Their programs
 	// stay attached while the service holds them.
@@ -91,12 +95,18 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		return nil, fmt.Errorf("%w %q", errUnknownNetwork, input.Network)
 	}
 
+	allocated, unlock, err := s.allocateFor(network, &input)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	addr, err := guestAddress(input)
 	if err != nil {
 		return nil, err
 	}
 
-	mac, err := guestMAC(input.MAC)
+	mac, err := guestMAC(input.MAC, input.VMID.UID())
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +148,7 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 		RouteMTU:       guest.mtu,
 		Egress:         guest.egress.String(),
 		Nameservers:    guest.nameservers,
+		Address:        allocated,
 	}
 
 	if guest.gateway.IsValid() {
@@ -384,6 +395,94 @@ func deleteLinkByName(name string) error {
 
 // guestAddress returns the address of the guest. The prefix length of the API does not
 // apply: the link routes the single address.
+// allocateFor allocates an address for an interface without one, on a network that
+// allocates, and returns it, or "" for an interface with an address. The address is free
+// until the link routes it, so allocations wait for each other: the caller calls unlock once
+// it has built the link.
+func (s *service) allocateFor(network Network, input *ports.RoutedAttachInput) (string, func(), error) {
+	if input.Address != "" || !network.Allocate {
+		return "", func() {}, nil
+	}
+
+	s.allocMu.Lock()
+
+	prefix, err := s.allocate(network, input.VMID.UID())
+	if err != nil {
+		s.allocMu.Unlock()
+
+		return "", nil, err
+	}
+
+	input.Address = models.IPAddressCIDR(prefix.String())
+
+	return prefix.String(), s.allocMu.Unlock, nil
+}
+
+// allocate returns an address of the prefix of the gateway of a network for the microVM with
+// uid: the address of its link, if an earlier attach built one, or the first address that no
+// route of the VRF of the network has, but the gateway and the first and last addresses.
+func (s *service) allocate(network Network, uid string) (netip.Prefix, error) {
+	vrf, err := netlink.LinkByName(network.VRF)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("finding VRF %s: %w", network.VRF, err)
+	}
+
+	table, ok := vrf.(*netlink.Vrf)
+	if !ok {
+		return netip.Prefix{}, fmt.Errorf("%s is a %s, not a VRF", network.VRF, vrf.Type())
+	}
+
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: int(table.Table)},
+		netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("listing the routes of VRF %s: %w", network.VRF, err)
+	}
+
+	ownIndex := 0
+	if primary, err := netlink.LinkByName(hostNameFor(uid)); err == nil {
+		ownIndex = primary.Attrs().Index
+	}
+
+	used := map[netip.Addr]bool{}
+
+	for _, route := range routes {
+		dst, ok := netipPrefix(route.Dst)
+		if !ok || dst.Bits() != 32 {
+			continue
+		}
+
+		if ownIndex != 0 && route.LinkIndex == ownIndex && network.Gateway.Contains(dst.Addr()) {
+			return netip.PrefixFrom(dst.Addr(), network.Gateway.Bits()), nil
+		}
+
+		used[dst.Addr()] = true
+	}
+
+	prefix := network.Gateway.Masked()
+	for addr := prefix.Addr().Next(); prefix.Contains(addr.Next()); addr = addr.Next() {
+		if addr != network.Gateway.Addr() && !used[addr] {
+			return netip.PrefixFrom(addr, prefix.Bits()), nil
+		}
+	}
+
+	return netip.Prefix{}, fmt.Errorf("%w: %s", errNoFreeAddress, prefix)
+}
+
+func netipPrefix(ipnet *net.IPNet) (netip.Prefix, bool) {
+	if ipnet == nil {
+		return netip.Prefix{}, false
+	}
+
+	addr, ok := netip.AddrFromSlice(ipnet.IP)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+
+	ones, _ := ipnet.Mask.Size()
+
+	return netip.PrefixFrom(addr.Unmap(), ones), true
+}
+
 // guest is what the guest of an interface sees of its link.
 type guest struct {
 	gateway     netip.Prefix
@@ -492,8 +591,10 @@ func guestAddress(input ports.RoutedAttachInput) (netip.Addr, error) {
 	return addr.Unmap(), nil
 }
 
-// guestMAC parses the MAC of the guest, or generates a locally administered one.
-func guestMAC(value string) (net.HardwareAddr, error) {
+// guestMAC parses the MAC of the guest, or derives a locally administered one from the UID
+// of the microVM, so that an attach after a crash that lost the status gets the MAC that the
+// pinned link of the microVM was built for.
+func guestMAC(value, uid string) (net.HardwareAddr, error) {
 	if value != "" {
 		mac, err := net.ParseMAC(value)
 		if err != nil {
@@ -503,19 +604,15 @@ func guestMAC(value string) (net.HardwareAddr, error) {
 		return mac, nil
 	}
 
-	mac := make(net.HardwareAddr, 6)
+	sum := sha256.Sum256([]byte("mac:" + uid))
+	mac := net.HardwareAddr(sum[:6])
+	mac[0] = mac[0]&^1 | 2
 
-	for {
-		if _, err := rand.Read(mac); err != nil {
-			return nil, fmt.Errorf("generating a MAC address: %w", err)
-		}
-
-		mac[0] = mac[0]&^1 | 2
-
-		if !bytes.Equal(mac, chaindrive.GatewayMAC) {
-			return mac, nil
-		}
+	if bytes.Equal(mac, chaindrive.GatewayMAC) {
+		mac[5] ^= 0xff
 	}
+
+	return mac, nil
 }
 
 // hostNameFor returns the name of the netkit primary of a microVM, from a hash of its UID,

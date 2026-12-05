@@ -151,13 +151,18 @@ func configureStaticEthernet(iface *models.NetworkInterface, eth *network.Ethern
 func configureRoutedEthernet(
 	iface *models.NetworkInterface, status *models.NetworkInterfaceStatus, eth *ethernet,
 ) error {
-	if iface.StaticAddress == nil {
+	address := status.Address
+	if iface.StaticAddress != nil {
+		address = string(iface.StaticAddress.Address)
+	}
+
+	if address == "" {
 		return errRoutedNeedsAddress
 	}
 
-	ip, _, err := net.ParseCIDR(string(iface.StaticAddress.Address))
+	ip, _, err := net.ParseCIDR(address)
 	if err != nil {
-		return fmt.Errorf("parsing address %s: %w", iface.StaticAddress.Address, err)
+		return fmt.Errorf("parsing address %s: %w", address, err)
 	}
 
 	addr, _ := netip.AddrFromSlice(ip)
@@ -186,7 +191,7 @@ func configureRoutedEthernet(
 	eth.DHCP6 = firecracker.Bool(false)
 
 	nameservers := status.Nameservers
-	if len(nameservers) == 0 {
+	if len(nameservers) == 0 && iface.StaticAddress != nil {
 		nameservers = iface.StaticAddress.Nameservers
 	}
 

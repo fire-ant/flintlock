@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -563,4 +564,127 @@ func TestAttachKeepsWhatTheGuestGot(t *testing.T) {
 	g.Expect(again.Index).To(g.Equal(got.Index), "adopted, not built again")
 	g.Expect(*again).To(g.Equal(*got))
 	g.Expect(restarted.Detach(ctx, detachInput(t, again))).To(g.Succeed())
+}
+
+func vmidN(t *testing.T, i int) models.VMID {
+	t.Helper()
+
+	id, err := models.NewVMID(fmt.Sprintf("vm%d", i), "ns", fmt.Sprintf("01J00000000000000000ALLOC%d", i))
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	return *id
+}
+
+// detachOnCleanup detaches an attachment when the test ends, so that the mounts of its
+// namespace do not keep the temporary directory of the test.
+func detachOnCleanup(t *testing.T, svc ports.RoutedNetworkService, vmid models.VMID, got *ports.RoutedAttachment) {
+	t.Helper()
+
+	t.Cleanup(func() {
+		_ = svc.Detach(context.Background(), ports.RoutedDetachInput{
+			VMID: vmid, HostDeviceName: got.HostDeviceName, Namespace: got.Namespace,
+		})
+	})
+}
+
+func allocatingService(h host) ports.RoutedNetworkService {
+	return routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/29"), Allocate: true,
+		Mark: chaindrive.Mark{Mask: 0xff0000},
+	}}})
+}
+
+// TestAttachAllocates attaches interfaces without addresses on a network that allocates:
+// each gets the first address that no link of the network has, an attach after a crash that
+// lost the status gets the address of the link it built, and the address of a detached link
+// is given again.
+func TestAttachAllocates(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	svc := allocatingService(h)
+
+	attach := func(svc ports.RoutedNetworkService, i int) *ports.RoutedAttachment {
+		got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, i), Network: "sandbox"})
+		g.Expect(err).NotTo(g.HaveOccurred())
+		detachOnCleanup(t, svc, vmidN(t, i), got)
+
+		return got
+	}
+
+	first, second := attach(svc, 1), attach(svc, 2)
+	g.Expect(first.Address).To(g.Equal("10.100.1.2/29"), "the first address but the gateway")
+	g.Expect(second.Address).To(g.Equal("10.100.1.3/29"))
+
+	// The status of the first was lost: a new service gives it the address of its link.
+	recovered := attach(allocatingService(h), 1)
+	g.Expect(recovered.Address).To(g.Equal(first.Address))
+	g.Expect(recovered.Index).To(g.Equal(first.Index), "adopted, not built again")
+
+	g.Expect(svc.Detach(ctx, ports.RoutedDetachInput{
+		VMID: vmidN(t, 1), HostDeviceName: first.HostDeviceName, Namespace: first.Namespace,
+	})).To(g.Succeed())
+
+	third := attach(svc, 3)
+	g.Expect(third.Address).To(g.Equal("10.100.1.2/29"), "the address of the detached link")
+
+	// 10.100.1.0/29 has six host addresses, one of them the gateway; .7 is the last.
+	fourth, fifth, sixth := attach(svc, 4), attach(svc, 5), attach(svc, 6)
+	g.Expect([]string{fourth.Address, fifth.Address, sixth.Address}).To(g.Equal(
+		[]string{"10.100.1.4/29", "10.100.1.5/29", "10.100.1.6/29"}))
+
+	_, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 7), Network: "sandbox"})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("no free address")))
+}
+
+// TestAttachAllocatesConcurrently attaches interfaces at once: each gets an address of its own.
+func TestAttachAllocatesConcurrently(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	svc := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []routed.Network{{
+		Name: "sandbox", VRF: vrfName, Gateway: netip.MustParsePrefix("10.100.1.1/24"), Allocate: true,
+		Mark: chaindrive.Mark{Mask: 0xff0000},
+	}}})
+
+	const n = 8
+
+	addresses := make(chan string, n)
+	errs := make(chan error, n)
+
+	for i := range n {
+		go func() {
+			got, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, i), Network: "sandbox"})
+			if err != nil {
+				errs <- err
+
+				return
+			}
+
+			detachOnCleanup(t, svc, vmidN(t, i), got)
+			addresses <- got.Address
+		}()
+	}
+
+	seen := map[string]bool{}
+
+	for range n {
+		select {
+		case err := <-errs:
+			t.Fatalf("an attach failed: %v", err)
+		case address := <-addresses:
+			g.Expect(seen).NotTo(g.HaveKey(address), "an address given twice")
+			seen[address] = true
+		}
+	}
 }

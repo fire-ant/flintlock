@@ -224,3 +224,22 @@ func TestGenerateNetworkConfig_BridgeUnchanged(t *testing.T) {
 	g.Expect(eth0).NotTo(g.HaveKey("routes"))
 	g.Expect(eth0["match"]).To(g.Equal(map[any]any{"macaddress": "AA:FF:00:00:00:09"}))
 }
+
+// TestGenerateNetworkConfig_RoutedAllocated checks the configuration of a guest whose network
+// allocated its address: the address of the status, with the DNS servers of the status.
+func TestGenerateNetworkConfig_RoutedAllocated(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
+	status := vm.Status.NetworkInterfaces["eth0"]
+	status.Gateway, status.Address, status.Nameservers = "100.64.0.1/16", "100.64.0.9/16", []string{"100.64.0.53"}
+
+	encoded, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+	g.Expect(eth0["addresses"]).To(g.Equal([]any{"100.64.0.9/16"}))
+	g.Expect(eth0["routes"]).To(g.Equal([]any{map[any]any{"to": "0.0.0.0/0", "via": "100.64.0.1"}}))
+	g.Expect(eth0["nameservers"]).To(g.Equal(map[any]any{"addresses": []any{"100.64.0.53"}}))
+}

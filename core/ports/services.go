@@ -162,7 +162,7 @@ type RoutedAttachInput struct {
 	// Network is the name of the routed network.
 	Network string
 	// Address is the address of the guest, with the prefix length of the API, which the
-	// link ignores.
+	// link ignores. Empty asks a network that allocates for one.
 	Address models.IPAddressCIDR
 	// MAC is the MAC address of the guest. Empty means a generated one.
 	MAC string
@@ -204,6 +204,9 @@ type RoutedAttachment struct {
 	Egress string
 	// Nameservers are the DNS servers of the guest.
 	Nameservers []string
+	// Address is the address that the network allocated, with its prefix, or empty for an
+	// interface with an address of its own.
+	Address string
 }
 
 type RoutedDetachInput struct {
