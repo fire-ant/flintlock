@@ -9,7 +9,10 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
-var errNoProxy = errors.New("an allow rule by name needs the DNS proxy of the network")
+var (
+	errNoProxy     = errors.New("an allow rule by name needs the DNS proxy of the network")
+	errLearnBridge = errors.New("only the guest of a bridged network learns its addresses")
+)
 
 // provider is what a kind of network makes of the guest of an interface: the network that the
 // guest gets, and the segment of its link. The rest of the life of a link, its pins, its
@@ -43,6 +46,10 @@ func providerOf(network Network) provider {
 type routedProvider struct{}
 
 func (routedProvider) guest(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
+	if len(input.LearnPrefixes) > 0 {
+		return guest{}, fmt.Errorf("%w: network %s is routed", errLearnBridge, network.Name)
+	}
+
 	return guestNetwork(network, input, addr)
 }
 
@@ -65,11 +72,26 @@ func (bridgedProvider) guest(network Network, input ports.RoutedAttachInput, add
 	// segment, which the link does not need to answer.
 	input.CallerNetworkConfig = false
 
-	return guestNetwork(network, input, addr)
+	result, err := guestNetwork(network, input, addr)
+	if err != nil {
+		return guest{}, err
+	}
+
+	for _, value := range input.LearnPrefixes {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() {
+			return guest{}, fmt.Errorf("%w: prefix to learn %q", errInvalidSource, value)
+		}
+
+		result.learn = append(result.learn, prefix)
+	}
+
+	return result, nil
 }
 
-func (bridgedProvider) segment(spec *chaindrive.Spec, network Network, _ guest) {
+func (bridgedProvider) segment(spec *chaindrive.Spec, network Network, guest guest) {
 	spec.Bridge = network.Bridge
+	spec.LearnPrefixes = guest.learn
 }
 
 // needsProxy refuses a policy with allow rules by name on a network without a DNS proxy,

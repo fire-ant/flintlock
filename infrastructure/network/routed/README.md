@@ -342,7 +342,8 @@ it as any network, with `network`.
 
 A guest has the static address of its interface, with its prefix: the link
 lets it send from that address, its shared addresses and its routed
-prefixes, and claim them in ARP and neighbour discovery, and nothing else.
+prefixes, and claim them in ARP and neighbour discovery, and nothing else,
+unless it learns its addresses.
 flintlockd refuses a microVM whose static address or MAC another microVM on
 the same network of the host has, since on a segment nothing else would
 catch it: the other guest would lose its traffic. A guest that configures
@@ -354,6 +355,44 @@ through `gateway`, or through the gateway of its address, and its DNS
 servers. An IPv6 guest learns its router from the advertisements of the
 segment. A Firecracker guest reaches its metadata service as on a routed
 network.
+
+### Learning the addresses of a guest
+
+On a segment of one tenant, a guest can take its addresses from the segment,
+with DHCP and SLAAC, instead of from the API (ADR 1438). The interface names
+the prefixes that it learns addresses of, and then needs no address of its
+own:
+
+```json
+{
+  "device_id": "eth0",
+  "type": "TAP",
+  "network": "ci",
+  "learn_prefixes": ["10.2.0.0/24", "2001:db8:2::/64"]
+}
+```
+
+flintlockd configures the guest with DHCP for an IPv4 prefix and router
+advertisements for an IPv6 one. When the guest uses an address of them, the
+link drops it and reports the claim; flintlockd probes the guest for the
+address, through its link only, and binds it when the guest answers, within
+two seconds. It never binds:
+
+- the unspecified, loopback, multicast, broadcast and link-local addresses,
+  and IPv4-mapped IPv6 addresses;
+- the network address of a prefix to learn, and the broadcast address of an
+  IPv4 one;
+- the gateway and the DNS servers of the network, and the DNS servers of the
+  interface;
+- an address that another microVM of the network on this host has, as its
+  own or learned.
+
+A guest learns at most 16 addresses, and flintlockd waits for at most 4
+probes of a guest at once and probes an address again after five seconds, so
+a guest that claims many cannot keep it busy. `GetNetworkState` lists what
+the guest learned, as `learned_addresses`, and flintlockd logs each. Prefixes
+to learn need a bridged network: a routed network routes the addresses of its
+guests, and learns none.
 
 ## Sandboxes
 
@@ -686,12 +725,20 @@ Pinning is split between the two packages:
 - **IPv6 is static only**: a single address and fe80::1 from the
   network-config of flintlockd, without DHCP or router advertisements.
 - **The gateway answers ARP, not pings**, and DHCP gives one IPv4 address.
-- **A bridged guest has static addresses only**: the learning of the
-  addresses of a single-tenant segment (ADR 1438) is not done. A DHCP server
-  of the segment must give it the address of its spec, and an IPv6 guest
-  must not take addresses with SLAAC, or privacy addresses: they reach
-  nobody. It may claim any link-local address in neighbour discovery, with
-  its own MAC. Give the
+- **A bridged guest without prefixes to learn has static addresses only**:
+  a DHCP server of the segment must give it the address of its spec, and an
+  address that it takes with SLAAC reaches nobody. It may claim any
+  link-local address in neighbour discovery, with its own MAC.
+- **Learning is for a segment of one tenant** (ADR 1438): the probe shows
+  that the guest holds an address, not that no other host of the segment
+  does, which is for the DHCP server of the segment, or the duplicate
+  detection of the guest, to decide. flintlockd checks the other microVMs of
+  the network on this host only. DHCP snooping, which would let learning be
+  used between tenants, is not done. A learned address has no lifetime: the
+  guest keeps it while its link lives, the pins keep it through a restart of
+  flintlockd, and a link that is built again learns again. While flintlockd
+  is stopped, a guest learns nothing new; privacy addresses that change take
+  one of the 16 places each. Give the
   bridge a fixed MAC, or it takes the lowest MAC of its ports, which changes
   as links come and go.
 - **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
@@ -38,6 +40,20 @@ const (
 	// bridgedStranger is an address that the guest gives itself, which its link does not know.
 	bridgedStranger = "10.3.0.77"
 	bridgedMarker   = "flintlock-e2e bridged"
+	// bridgedPrefix6 is the IPv6 prefix of the segment, which the host advertises for SLAAC
+	// from bridgedRouter6, and bridgedLearn the prefixes that a guest that learns its
+	// addresses may learn (ADR 1438).
+	bridgedPrefix6 = "2001:db8:3::/64"
+	bridgedRouter6 = "2001:db8:3::1"
+)
+
+// The variants of the bridged test: a guest with the network-config of flintlockd and a static
+// address, one that configures its static address from the DHCP server of the segment, and one
+// without an address that learns its addresses from DHCP and SLAAC.
+const (
+	bridgedStatic = "static"
+	bridgedDHCP   = "dhcp"
+	bridgedLearns = "learn"
 )
 
 // TestE2EBridgedNetwork boots a microvm on a bridged network with each of the providers: its
@@ -63,6 +79,7 @@ func TestE2EBridgedNetwork(t *testing.T) {
 	defer func() { _ = exec.Command("ip", "link", "del", bridgedBridge).Run() }()
 	run(t, "ip", "link", "set", bridgedBridge, "up")
 	run(t, "ip", "addr", "add", bridgedRouter+"/24", "dev", bridgedBridge)
+	run(t, "ip", "addr", "add", bridgedRouter6+"/64", "dev", bridgedBridge, "nodad")
 
 	r := u.NewRunner(params, "--bridged-network",
 		fmt.Sprintf("%s=%s,gateway=%s/24", bridgedNetwork, bridgedBridge, bridgedRouter))
@@ -77,38 +94,38 @@ func TestE2EBridgedNetwork(t *testing.T) {
 	defer serveDHCP(t, bridgedBridge, bridgedDHCPGuest)()
 
 	for _, provider := range params.Providers {
-		for _, dhcp := range []bool{false, true} {
-			name := provider.Name + "/static"
-			if dhcp {
-				name = provider.Name + "/dhcp"
-			}
-
-			t.Run(name, func(t *testing.T) {
+		for _, variant := range []string{bridgedStatic, bridgedDHCP, bridgedLearns} {
+			t.Run(provider.Name+"/"+variant, func(t *testing.T) {
 				RegisterTestingT(t)
-				flintlockClient = runBridgedNetwork(t, &r, flintlockClient, provider, dhcp)
+				flintlockClient = runBridgedNetwork(t, &r, flintlockClient, provider, variant)
 			})
 		}
 	}
 }
 
-// runBridgedNetwork runs the test with a provider, with the network-config of flintlockd or,
-// with dhcp, with a guest that configures itself from the DHCP server of the segment.
+// runBridgedNetwork runs a variant of the test with a provider.
 func runBridgedNetwork(
-	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, provider u.Provider, dhcp bool,
+	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, provider u.Provider, variant string,
 ) v1alpha1.MicroVMClient {
 	t.Helper()
 
 	const statePath = "/var/lib/flintlock/vm/%s/%s/%s"
 
-	mvmID, mvmNS := "mvm-bridged-"+provider.Name, "ns-bridged"
+	mvmID, mvmNS := "mvm-bridged-"+provider.Name+"-"+variant, "ns-bridged"
 	guestIP := bridgedGuest
+	dhcp, learns := variant == bridgedDHCP, variant == bridgedLearns
 
-	if dhcp {
-		mvmID += "-dhcp"
+	if dhcp || learns {
 		guestIP = bridgedDHCPGuest
 	}
 
-	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, bridgedStateCommand(), bridgedStrangerCommand())
+	commands := []string{bridgedStateCommand()}
+	if !learns {
+		// A guest that learns would learn the address that it gives itself.
+		commands = append(commands, bridgedStrangerCommand())
+	}
+
+	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, commands...)
 	Expect(err).NotTo(HaveOccurred())
 
 	// The guest that configures itself asks for DHCP on its interface, by its MAC; the
@@ -124,6 +141,20 @@ func runBridgedNetwork(
 	iface.DeviceId = "eth0"
 	iface.Network = pointy(bridgedNetwork)
 	iface.Address = &types.StaticAddress{Address: guestIP + "/24"}
+
+	// The guest that learns has no address of its own: flintlockd gives it DHCP and router
+	// advertisements, and the host advertises the IPv6 prefix of the segment.
+	var guestIP6 string
+
+	if learns {
+		iface.Address = nil
+		iface.LearnPrefixes = []string{"10.3.0.0/24", bridgedPrefix6}
+		guestIP6 = slaacAddress(bridgedPrefix6, *iface.GuestMac)
+
+		log.Printf("TEST STEP: advertising %s on %s", bridgedPrefix6, bridgedBridge)
+		defer advertisePrefix(t, bridgedBridge, bridgedPrefix6)()
+	}
+
 	spec.Interfaces = []*types.NetworkInterface{iface}
 
 	log.Printf("TEST STEP: creating MicroVM with %s on bridged network %s", guestIP, bridgedNetwork)
@@ -175,7 +206,7 @@ func runBridgedNetwork(
 	Expect(line).To(ContainSubstring("route=default_via_"+bridgedRouter+"_"), "the router of the segment")
 	Expect(line).To(MatchRegexp(`addr=`+strings.ReplaceAll(guestIP, ".", `\.`)+`/24\b`), "the prefix of the segment")
 
-	if dhcp {
+	if dhcp || learns {
 		Expect(line).To(ContainSubstring("proto_dhcp"), "the guest configured itself from the DHCP server of the segment")
 	}
 
@@ -190,6 +221,22 @@ func runBridgedNetwork(
 	log.Printf("TEST STEP: pinging the guest at %s on the segment", guestIP)
 	Eventually(func() error { return pingSegment(guestIP) }, "60s", "2s").Should(Succeed())
 
+	stateCtx, stateCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stateCancel()
+
+	if learns {
+		log.Printf("TEST STEP: pinging the guest at %s, which it took with SLAAC", guestIP6)
+		Eventually(func() error { return pingSegment(guestIP6) }, "60s", "2s").Should(Succeed())
+
+		state, err := flintlockClient.GetNetworkState(stateCtx, &v1alpha1.GetNetworkStateRequest{Uid: uid})
+		Expect(err).NotTo(HaveOccurred())
+		log.Printf("TEST INFO: the guest learned %v", state.Interfaces[0].LearnedAddresses)
+		Expect(state.Interfaces[0].LearnedAddresses).To(ContainElements(guestIP, guestIP6))
+		Eventually(r.FlintlockdOutput, "30s", "2s").Should(ContainSubstring("the guest learned the address " + guestIP))
+
+		return finishBridged(t, r, flintlockClient, uid, stateDir, primary, guestIP, guestIP6)
+	}
+
 	log.Printf("TEST STEP: verifying that %s, which the guest gave itself, reached nobody", bridgedStranger)
 	Eventually(func() error {
 		_, err := u.ConsoleLine(stateDir, provider, bridgedMarker+" stranger")
@@ -199,9 +246,6 @@ func runBridgedNetwork(
 	Expect(output(t, "ip", "neigh", "show", bridgedStranger)).NotTo(ContainSubstring("lladdr"),
 		"the host learned the address that the guest gave itself")
 
-	stateCtx, stateCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer stateCancel()
-
 	state, err := flintlockClient.GetNetworkState(stateCtx, &v1alpha1.GetNetworkStateRequest{Uid: uid})
 	Expect(err).NotTo(HaveOccurred())
 	counters := state.Interfaces[0].Counters
@@ -209,19 +253,36 @@ func runBridgedNetwork(
 	Expect(counters["out_drop_source"] + counters["out_drop_neighbour"]).To(BeNumerically(">", 0))
 	Expect(counters["out_pass_neighbour"]).To(BeNumerically(">", 0), "the ARP of the guest")
 
+	return finishBridged(t, r, flintlockClient, uid, stateDir, primary, guestIP)
+}
+
+// finishBridged checks that the guest answers at its addresses while flintlockd is stopped and
+// after the next one adopts its link, which keeps what the guest learned, and deletes it.
+func finishBridged(
+	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, uid, stateDir, primary string,
+	addresses ...string,
+) v1alpha1.MicroVMClient {
+	t.Helper()
+
 	pins := filepath.Join(routedPinRoot, uid)
 	Expect(pins).To(BeADirectory(), "the pins of the link")
 
 	r.StopFlintlockd()
 
 	log.Println("TEST STEP: pinging the guest while flintlockd is stopped")
-	Expect(pingSegment(guestIP)).To(Succeed(), "the link of the guest while flintlockd is stopped")
+
+	for _, address := range addresses {
+		Expect(pingSegment(address)).To(Succeed(), "%s while flintlockd is stopped", address)
+	}
 
 	flintlockClient = r.StartFlintlockd()
 
 	log.Printf("TEST STEP: waiting for flintlockd to adopt the link %s", primary)
 	Eventually(r.FlintlockdOutput, "120s", "2s").Should(ContainSubstring("adopted the pinned bridged link " + primary))
-	Expect(pingSegment(guestIP)).To(Succeed(), "the link of the guest after the restart")
+
+	for _, address := range addresses {
+		Expect(pingSegment(address)).To(Succeed(), "%s after the restart", address)
+	}
 
 	saveArtefacts(t, stateDir)
 
@@ -338,6 +399,66 @@ func dhcpReply(request, offered, router net.IP) []byte {
 	reply = append(reply, router...)
 
 	return append(reply, 255)
+}
+
+// slaacAddress is the address that a guest with mac takes in prefix with SLAAC, by EUI-64.
+func slaacAddress(prefix, mac string) string {
+	hw, err := net.ParseMAC(mac)
+	Expect(err).NotTo(HaveOccurred())
+
+	addr := netip.MustParsePrefix(prefix).Addr().As16()
+	copy(addr[8:], []byte{hw[0] ^ 0x02, hw[1], hw[2], 0xff, 0xfe, hw[3], hw[4], hw[5]})
+
+	return netip.AddrFrom16(addr).String()
+}
+
+// advertisePrefix sends router advertisements of prefix for SLAAC on device every second, as
+// the router of a segment would, without offering itself as the default router. It returns
+// a function that stops it.
+func advertisePrefix(t *testing.T, device, prefix string) func() {
+	t.Helper()
+
+	iface, err := net.InterfaceByName(device)
+	Expect(err).NotTo(HaveOccurred())
+
+	conn, err := net.ListenPacket("ip6:ipv6-icmp", "::")
+	Expect(err).NotTo(HaveOccurred())
+
+	packets := ipv6.NewPacketConn(conn)
+	Expect(packets.SetMulticastHopLimit(255)).To(Succeed())
+	Expect(packets.SetMulticastInterface(iface)).To(Succeed())
+
+	advertised := netip.MustParsePrefix(prefix)
+	addr := advertised.Addr().As16()
+
+	// Type, code, checksum (the kernel's), hop limit, flags, router lifetime 0, reachable and
+	// retransmit times; then a prefix information option, on-link and autonomous.
+	message := []byte{134, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	message = append(message, 3, 4, byte(advertised.Bits()), 0xc0, 0, 0, 0x0e, 0x10, 0, 0, 0x0e, 0x10, 0, 0, 0, 0)
+	message = append(message, addr[:]...)
+
+	allNodes := &net.IPAddr{IP: net.ParseIP("ff02::1"), Zone: device}
+	stop := make(chan struct{})
+
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			_, _ = packets.WriteTo(message, nil, allNodes)
+
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	return func() {
+		close(stop)
+		_ = conn.Close()
+	}
 }
 
 func pingSegment(address string) error {

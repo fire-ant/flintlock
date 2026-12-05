@@ -35,6 +35,7 @@ type ethernet struct {
 	network.Ethernet `yaml:",inline"`
 	MTU              int     `yaml:"mtu,omitempty"`
 	Routes           []route `yaml:"routes,omitempty"`
+	AcceptRA         *bool   `yaml:"accept-ra,omitempty"`
 }
 
 type route struct {
@@ -157,6 +158,12 @@ func configureRoutedEthernet(
 		address = string(iface.StaticAddress.Address)
 	}
 
+	if address == "" && status.Bridged && len(iface.LearnPrefixes) > 0 {
+		configureLearningGuest(iface, status, eth)
+
+		return nil
+	}
+
 	if address == "" {
 		return errRoutedNeedsAddress
 	}
@@ -248,6 +255,29 @@ func configureBridgedAddress(
 		eth.Routes = []route{{To: to, Via: gateway.String()}}
 
 		return
+	}
+}
+
+// configureLearningGuest configures a guest on a bridged link without an address of its own,
+// which learns its addresses from its segment (ADR 1438): DHCP for an IPv4 prefix to learn,
+// and router advertisements, for SLAAC, for an IPv6 one.
+func configureLearningGuest(iface *models.NetworkInterface, status *models.NetworkInterfaceStatus, eth *ethernet) {
+	ipv4, ipv6 := false, false
+
+	for _, value := range iface.LearnPrefixes {
+		if prefix, err := netip.ParsePrefix(value); err == nil {
+			ipv4 = ipv4 || prefix.Addr().Is4()
+			ipv6 = ipv6 || prefix.Addr().Is6()
+		}
+	}
+
+	eth.DHCP4 = firecracker.Bool(ipv4)
+	eth.DHCP6 = firecracker.Bool(false)
+	eth.AcceptRA = firecracker.Bool(ipv6)
+	eth.MTU = status.RouteMTU
+
+	if len(status.Nameservers) > 0 {
+		eth.Nameservers = network.Nameservers{Addresses: slices.Clone(status.Nameservers)}
 	}
 }
 

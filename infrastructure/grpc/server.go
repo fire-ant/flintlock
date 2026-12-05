@@ -369,6 +369,8 @@ func convertInterfaceNetworkState(state ports.InterfaceNetworkState) *mvmv1.Inte
 		FlowCapacity: uint32(state.State.FlowCapacity),
 		NatEntries:   uint32(state.State.NATEntries),
 		NatCapacity:  uint32(state.State.NATCapacity),
+
+		LearnedAddresses: state.State.LearnedSources,
 	}
 
 	for _, conn := range state.State.Connections {

@@ -21,6 +21,10 @@ func (s *service) State(_ context.Context, input ports.RoutedLinkInput) (*ports.
 
 	state := &ports.RoutedState{Counters: link.Counters.ByName(), FlowCapacity: link.FlowCapacity}
 
+	for _, addr := range link.LearnedSources {
+		state.LearnedSources = append(state.LearnedSources, addr.String())
+	}
+
 	for _, flow := range link.Flows {
 		state.Connections = append(state.Connections, ports.RoutedConnection{
 			Protocol: protocolName(flow.Protocol), Guest: flow.Guest.String(), Peer: flow.Peer.String(), Idle: flow.Idle,

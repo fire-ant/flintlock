@@ -46,6 +46,9 @@ type NetworkInterface struct {
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 	// PortForwards are ports of the masquerade of the network forwarded to the guest.
 	PortForwards []PortForward `json:"port_forwards,omitempty"`
+	// LearnPrefixes are prefixes of a bridged network that the guest may learn addresses of
+	// (ADR 1438). With them, the interface needs no static address.
+	LearnPrefixes []string `json:"learn_prefixes,omitempty"`
 }
 
 // StaticAddress specifies a static IP address configuration.
@@ -160,7 +163,7 @@ func (n *NetworkInterface) RoutedNetwork() (string, bool) {
 func (n *NetworkInterface) ValidateNetwork() error {
 	if n.Network == "" {
 		if n.Group != "" || len(n.SharedAddresses) > 0 || len(n.RoutedPrefixes) > 0 || n.Egress != nil ||
-			n.RateLimit != nil || len(n.PortForwards) > 0 {
+			n.RateLimit != nil || len(n.PortForwards) > 0 || len(n.LearnPrefixes) > 0 {
 			return fmt.Errorf("%w: interface %s has a group, shared addresses, routed prefixes or an egress policy",
 				ErrNetworkRequired, n.GuestDeviceName)
 		}
@@ -199,6 +202,25 @@ func (n *NetworkInterface) ValidateNetwork() error {
 		prefix, err := netip.ParsePrefix(value)
 		if err != nil || prefix != prefix.Masked() {
 			return fmt.Errorf("%w: routed prefix %q of interface %s", ErrInvalidNetworkValue, value, n.GuestDeviceName)
+		}
+	}
+
+	return n.validateLearnPrefixes()
+}
+
+// MaxLearnPrefixes is how many prefixes to learn an interface may have.
+const MaxLearnPrefixes = 16
+
+func (n *NetworkInterface) validateLearnPrefixes() error {
+	if len(n.LearnPrefixes) > MaxLearnPrefixes {
+		return fmt.Errorf("%w: %d prefixes to learn of interface %s, at most %d", ErrInvalidNetworkValue,
+			len(n.LearnPrefixes), n.GuestDeviceName, MaxLearnPrefixes)
+	}
+
+	for _, value := range n.LearnPrefixes {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+			return fmt.Errorf("%w: prefix to learn %q of interface %s", ErrInvalidNetworkValue, value, n.GuestDeviceName)
 		}
 	}
 

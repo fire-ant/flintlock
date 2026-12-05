@@ -355,3 +355,21 @@ func TestRoutedAttachRecordsABridgedLink(t *testing.T) {
 	g.Expect(status.Bridged).To(g.BeTrue())
 	g.Expect(status.Gateway).To(g.Equal("10.2.0.1/24"))
 }
+
+// TestRoutedAttachLearnPrefixes asks for the prefixes to learn of the spec.
+func TestRoutedAttachLearnPrefixes(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	iface := routedInterface()
+	iface.LearnPrefixes = []string{"10.2.0.0/24"}
+	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+
+	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress, LearnPrefixes: iface.LearnPrefixes,
+	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+
+	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	g.Expect(err).NotTo(g.HaveOccurred())
+}

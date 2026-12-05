@@ -99,6 +99,9 @@ message InterfaceNetworkState {
   // of all its guests, and how many it maps before the oldest go. Zero without one.
   uint32 nat_entries = 6;
   uint32 nat_capacity = 7;
+  // LearnedAddresses are the addresses that the guest of a bridged interface learned and may
+  // send from (ADR 1438).
+  repeated string learned_addresses = 8;
 }
 
 // Connection is a connection that a link or a masquerade tracks.

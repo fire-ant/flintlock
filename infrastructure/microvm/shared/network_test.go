@@ -317,3 +317,32 @@ func TestGenerateNetworkConfig_Bridged(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerateNetworkConfig_Learning checks the configuration of a guest on a bridged link
+// without an address, which learns its addresses: DHCP for an IPv4 prefix to learn, router
+// advertisements for an IPv6 one.
+func TestGenerateNetworkConfig_Learning(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vm := vmWithRoutedInterface("10.2.0.5/24", 1500)
+	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
+	vm.Spec.NetworkInterfaces[0].LearnPrefixes = []string{"10.2.0.0/24", "2001:db8:2::/64"}
+	vm.Status.NetworkInterfaces["eth0"].Bridged = true
+
+	encoded, err := shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+	g.Expect(eth0).NotTo(g.HaveKey("addresses"))
+	g.Expect(eth0["dhcp4"]).To(g.BeTrue())
+	g.Expect(eth0["dhcp6"]).To(g.BeFalse())
+	g.Expect(eth0["accept-ra"]).To(g.BeTrue())
+
+	vm.Spec.NetworkInterfaces[0].LearnPrefixes = []string{"2001:db8:2::/64"}
+	encoded, err = shared.GenerateNetworkConfig(vm)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	eth0 = decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
+	g.Expect(eth0["dhcp4"]).To(g.BeFalse(), "no IPv4 prefix to learn")
+	g.Expect(eth0["accept-ra"]).To(g.BeTrue())
+}

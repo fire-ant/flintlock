@@ -196,6 +196,8 @@ type RoutedState struct {
 	// all its guests, and how many it maps. Zero without one.
 	NATEntries  int
 	NATCapacity int
+	// LearnedSources are the addresses that the guest of a bridged link learned.
+	LearnedSources []string
 }
 
 // RoutedConnection is a connection that a routed link or its masquerade tracks.
@@ -254,6 +256,8 @@ type RoutedAttachInput struct {
 	RateLimit *models.RateLimit
 	// PortForwards are ports of the masquerade of the network forwarded to the guest.
 	PortForwards []models.PortForward
+	// LearnPrefixes are prefixes of a bridged network that the guest may learn addresses of.
+	LearnPrefixes []string
 	// Address6 is the IPv6 address that the network allocated the guest first, recorded.
 	// Empty allocates one for a new guest of a network with an IPv6 prefix.
 	Address6 string

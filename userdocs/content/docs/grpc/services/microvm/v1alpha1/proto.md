@@ -218,6 +218,7 @@ InterfaceNetworkState is what the link of an interface keeps of its traffic.
 | flow_capacity | [uint32](#uint32) |  | FlowCapacity is how many inbound connections the link tracks before the oldest go. |
 | nat_entries | [uint32](#uint32) |  | NatEntries and NatCapacity are the connections that the masquerade of the network maps, of all its guests, and how many it maps before the oldest go. Zero without one. |
 | nat_capacity | [uint32](#uint32) |  |  |
+| learned_addresses | [string](#string) | repeated | LearnedAddresses are the addresses that the guest of a bridged interface learned and may send from (ADR 1438). |
 
 
 

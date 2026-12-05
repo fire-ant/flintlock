@@ -196,7 +196,11 @@ private registry tests use the first of the providers.
   pins. A Firecracker guest must read its cloud-init data from MMDS. A second
   guest of each provider, without the network-config of flintlockd, must
   configure itself from a DHCP server of the segment that the test runs, at
-  10.3.0.6/24 with the router as its default route.
+  10.3.0.6/24 with the router as its default route. A third guest of each
+  provider has no address of its own and prefixes to learn: it must learn
+  10.3.0.6 from the DHCP server and an address of 2001:db8:3::/64 with SLAAC
+  from the router advertisements of the test, keep both, and answer at both
+  after a restart of flintlockd.
 
 ### What shows that a MicroVM is running
 

@@ -58,6 +58,7 @@ func New(cfg *Config) ports.RoutedNetworkService {
 		masquerades:  map[string]*chaindrive.Masquerade{},
 		proxies:      map[string]*dnsProxy{},
 		eventsState:  eventsState{hubs: map[string]*eventHub{}},
+		learning:     learning{learners: map[string]*learner{}},
 	}
 
 	if s.namespaceDir == "" {
@@ -91,6 +92,8 @@ type service struct {
 
 	eventsState
 
+	learning
+
 	mu sync.Mutex
 	// links are the links this process built, by the name of their primary. Their programs
 	// stay attached while the service holds them.
@@ -115,8 +118,9 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	}
 	defer unlock()
 
+	// A guest of a bridged network that learns its addresses needs none of its own.
 	addr, err := guestAddress(input)
-	if err != nil {
+	if err != nil && (!errors.Is(err, errNoAddress) || !network.bridged() || len(input.LearnPrefixes) == 0) {
 		return nil, err
 	}
 
@@ -198,6 +202,10 @@ func (s *service) connect(
 	network Network, uid string, addr netip.Addr, index int, guest guest, forwards []models.PortForward,
 ) error {
 	if err := s.useProxy(network, uid, guest.addresses(addr), guest.egress); err != nil {
+		return err
+	}
+
+	if err := s.startLearning(network, uid, guest.addresses(addr), guest); err != nil {
 		return err
 	}
 
@@ -455,6 +463,8 @@ func (s *service) removeLink(uid, name string) error {
 		proxy.unregister(uid)
 	}
 	s.proxiesMu.Unlock()
+
+	s.stopLearning(name)
 
 	// The masquerades forget the connections of the link first, so that a late reply cannot
 	// reach a guest that gets its address later.
@@ -861,6 +871,8 @@ func netipPrefix(ipnet *net.IPNet) (netip.Prefix, bool) {
 
 // guest is what the guest of an interface sees of its link.
 type guest struct {
+	// learn are the prefixes that the guest of a bridged network learns addresses of.
+	learn       []netip.Prefix
 	gateway     netip.Prefix
 	mtu         int
 	egress      egressPolicy
@@ -901,6 +913,10 @@ func (g guest) attachment(hostName, namespace string, mac net.HardwareAddr, allo
 // addresses are the addresses of the guest: its own, and the IPv6 address that the network
 // allocated it.
 func (g guest) addresses(addr netip.Addr) []netip.Addr {
+	if !addr.IsValid() {
+		return nil
+	}
+
 	if g.address6.IsValid() && g.address6 != addr {
 		return []netip.Addr{addr, g.address6}
 	}

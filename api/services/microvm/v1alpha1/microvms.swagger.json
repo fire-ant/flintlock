@@ -700,6 +700,13 @@
             "$ref": "#/definitions/typesPortForward"
           },
           "description": "PortForwards are ports of the address of the masquerade of the network, which the\nconnections that peers open to them reach ports of the guest through. They need a\nnetwork with a masquerade, and an IPv4 address."
+        },
+        "learnPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "LearnPrefixes are prefixes of a bridged network that the guest may learn addresses of,\nfrom DHCP or SLAAC of its segment, for a segment of one tenant (ADR 1438). An address that\nthe guest claims becomes its own when it answers a probe of flintlockd for it. With them,\nthe interface needs no address of its own. At most 16; they need a bridged network."
         }
       }
     },
@@ -1002,6 +1009,13 @@
         "natCapacity": {
           "type": "integer",
           "format": "int64"
+        },
+        "learnedAddresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "LearnedAddresses are the addresses that the guest of a bridged interface learned and may\nsend from (ADR 1438)."
         }
       },
       "description": "InterfaceNetworkState is what the link of an interface keeps of its traffic."

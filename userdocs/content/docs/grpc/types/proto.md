@@ -356,6 +356,7 @@ Mount represents a volume mount point.
 | egress | [EgressPolicy](#flintlock-types-EgressPolicy) | optional | Egress is the egress policy of the guest on its network, in place of the policy of the network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
 | rate_limit | [RateLimit](#flintlock-types-RateLimit) | optional | RateLimit limits the traffic of the guest on its network. It needs a network. UpdateNetworkPolicy changes it while the microVM runs. |
 | port_forwards | [PortForward](#flintlock-types-PortForward) | repeated | PortForwards are ports of the address of the masquerade of the network, which the connections that peers open to them reach ports of the guest through. They need a network with a masquerade, and an IPv4 address. |
+| learn_prefixes | [string](#string) | repeated | LearnPrefixes are prefixes of a bridged network that the guest may learn addresses of, from DHCP or SLAAC of its segment, for a segment of one tenant (ADR 1438). An address that the guest claims becomes its own when it answers a probe of flintlockd for it. With them, the interface needs no address of its own. At most 16; they need a bridged network. |
 
 
 

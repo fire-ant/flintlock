@@ -135,6 +135,8 @@ func convertNetworkInterfaceToModel(netInt *types.NetworkInterface) *models.Netw
 	converted.Egress = convertEgressPolicyToModel(netInt.Egress)
 	converted.RateLimit = convertRateLimitToModel(netInt.RateLimit)
 
+	converted.LearnPrefixes = append([]string(nil), netInt.LearnPrefixes...)
+
 	for _, forward := range netInt.PortForwards {
 		protocol := models.ProtocolTCP
 		if forward.GetProtocol() == types.PortRange_UDP {
@@ -336,6 +338,8 @@ func convertModelToNetworkInterface(modelNetInt *models.NetworkInterface) *types
 
 	converted.Egress = convertModelToEgressPolicy(modelNetInt.Egress)
 	converted.RateLimit = convertModelToRateLimit(modelNetInt.RateLimit)
+
+	converted.LearnPrefixes = append([]string(nil), modelNetInt.LearnPrefixes...)
 
 	for _, forward := range modelNetInt.PortForwards {
 		protocol := types.PortRange_TCP

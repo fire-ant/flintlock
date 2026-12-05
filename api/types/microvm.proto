@@ -178,6 +178,11 @@ message NetworkInterface {
   // connections that peers open to them reach ports of the guest through. They need a
   // network with a masquerade, and an IPv4 address.
   repeated PortForward port_forwards = 13;
+  // LearnPrefixes are prefixes of a bridged network that the guest may learn addresses of,
+  // from DHCP or SLAAC of its segment, for a segment of one tenant (ADR 1438). An address that
+  // the guest claims becomes its own when it answers a probe of flintlockd for it. With them,
+  // the interface needs no address of its own. At most 16; they need a bridged network.
+  repeated string learn_prefixes = 14;
 }
 
 // PortForward forwards a port of the address of the masquerade of a network to a port of the

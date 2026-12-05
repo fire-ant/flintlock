@@ -311,3 +311,15 @@ func TestConvert_PortForwardsRoundTrip(t *testing.T) {
 	g.Expect(models.ValidatePortForwards(convertNetworkInterfaceToModel(tooBig).PortForwards)).
 		To(g.MatchError(models.ErrInvalidPortForward))
 }
+
+func TestConvert_LearnPrefixesRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	iface := &types.NetworkInterface{DeviceId: "eth0", LearnPrefixes: []string{"10.2.0.0/24", "2001:db8:2::/64"}}
+
+	model := convertNetworkInterfaceToModel(iface)
+	g.Expect(model.LearnPrefixes).To(g.Equal(iface.LearnPrefixes))
+
+	model.Network = "ci"
+	g.Expect(convertModelToNetworkInterface(model).LearnPrefixes).To(g.Equal(iface.LearnPrefixes))
+}

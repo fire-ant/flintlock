@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
@@ -171,4 +172,33 @@ func TestNetworkInterface_ValidateNetwork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestValidateNetworkLearnPrefixes needs a network and masked prefixes, at most
+// MaxLearnPrefixes of them.
+func TestValidateNetworkLearnPrefixes(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	iface := models.NetworkInterface{GuestDeviceName: "eth0", Type: models.IfaceTypeTap, Network: "ci",
+		LearnPrefixes: []string{"10.2.0.0/24", "2001:db8:2::/64"}}
+	g.Expect(iface.ValidateNetwork()).To(g.Succeed())
+
+	for _, prefixes := range [][]string{{"10.2.0.7/24"}, {"nonsense"}, {"::ffff:10.2.0.0/120"}} {
+		bad := iface
+		bad.LearnPrefixes = prefixes
+		g.Expect(bad.ValidateNetwork()).To(g.MatchError(models.ErrInvalidNetworkValue), "%v", prefixes)
+	}
+
+	many := iface
+	many.LearnPrefixes = nil
+
+	for i := range models.MaxLearnPrefixes + 1 {
+		many.LearnPrefixes = append(many.LearnPrefixes, fmt.Sprintf("10.%d.0.0/24", i))
+	}
+
+	g.Expect(many.ValidateNetwork()).To(g.MatchError(models.ErrInvalidNetworkValue))
+
+	without := iface
+	without.Network = ""
+	g.Expect(without.ValidateNetwork()).To(g.MatchError(models.ErrNetworkRequired))
 }

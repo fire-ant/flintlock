@@ -1539,3 +1539,38 @@ func TestAllowByNameNeedsTheProxy(t *testing.T) {
 	})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("needs the DNS proxy")))
 }
+
+// TestAttachLearning attaches a guest without an address that learns its addresses to a
+// bridged network, and refuses prefixes to learn on a routed network and a bridged guest
+// with neither an address nor prefixes to learn.
+func TestAttachLearning(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+	svc := bridgedService(t, h)
+
+	got, err := svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 1), Network: "ci", LearnPrefixes: []string{"10.2.0.0/24", "2001:db8:2::/64"},
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	detachOnCleanup(t, svc, vmidN(t, 1), got)
+
+	state, err := svc.State(ctx, ports.RoutedLinkInput{
+		VMID: vmidN(t, 1), Network: "ci", HostDeviceName: got.HostDeviceName, Index: got.Index,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(state.LearnedSources).To(g.BeEmpty(), "nothing learned yet")
+
+	_, err = svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 2), Network: "ci"})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("static address")))
+
+	_, err = svc.Attach(ctx, ports.RoutedAttachInput{
+		VMID: vmidN(t, 3), Network: "infra", Address: "10.100.1.2/24", LearnPrefixes: []string{"10.100.1.0/24"},
+	})
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("only the guest of a bridged network learns")))
+}
