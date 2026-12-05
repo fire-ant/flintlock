@@ -138,22 +138,28 @@ tests start with a containerd which does not have any of the images. The
 private registry tests use the first of the providers.
 
 - `TestE2ERoutedNetwork`: starts flintlockd with `--routed-network
-  e2e=vrf-e2e,mtu=1400` and creates a MicroVM whose interface is on that routed
-  network (`bridge_name: network:e2e`), with a subtest for each of the
-  providers. The test makes the
-  VRF, with an address to ping from, in the network namespace that it runs in.
-  It checks that the netkit primary of the link is in the VRF with a route to
-  the guest, that Cloud Hypervisor runs in the network namespace of the
-  MicroVM, that the guest has the on-link default route through `169.254.1.1`
-  with the MTU of the network, which it writes to its console with the
-  versions of cloud-init and netplan, and that the guest answers a ping from
-  the VRF. A Firecracker guest must also have read its vendor-data from MMDS
-  through the routed interface, which is its only interface. The test then
-  stops flintlockd: the guest must still answer a ping, because the programs
-  of its link are pinned in `/sys/fs/bpf/flintlock`, and the new flintlockd
-  must adopt the link, which keeps its primary. After the delete, the pins,
-  the primary, its route and the namespace are gone. It needs Linux 6.8 or
-  later with netkit and VRF support, and `ip` and `ping` on the `PATH`.
+  e2e=vrf-e2e,mtu=1400,gateway=198.18.0.1/16` and creates MicroVMs whose
+  interface is on that routed network (`bridge_name: network:e2e`), with
+  subtests for each of the providers in two ways: `static`, with the
+  network-config of flintlockd, and `dhcp`, with `add_network_config` off and
+  a network-config of the caller that asks for DHCP on the interface by its
+  MAC, which the link answers. The test makes the VRF, with an address to ping
+  from, in the network namespace that it runs in. It checks that the netkit
+  primary of the link is in the VRF with a route to the guest, that the VMM
+  runs in the network namespace of the MicroVM, and that the guest has a
+  default route through the gateway, without an on-link flag, and the MTU of
+  the network on its interface, from DHCP in the `dhcp` subtests. The guest
+  writes these to its console with the versions of cloud-init and netplan,
+  and must answer a ping from the VRF. A Firecracker guest must also have read
+  its vendor-data from MMDS through the routed interface, its only interface.
+  The test then stops flintlockd: the guest must still answer a ping, because
+  the programs of its link are pinned in `/sys/fs/bpf/flintlock`, and the new
+  flintlockd must adopt the link, which keeps its primary. After the delete,
+  the pins, the primary, its route and the namespace are gone. It needs Linux
+  6.8 or later with netkit and VRF support, and `ip` and `ping` on the `PATH`.
+  The `dhcp` subtests do not use the fallback of cloud-init: it takes the first
+  interface with a carrier, which on the kernel of the Cloud Hypervisor tests
+  is a `dummy0` that the kernel makes.
 
 ### What shows that a MicroVM is running
 

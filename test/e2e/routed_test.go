@@ -5,6 +5,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
+	"github.com/liquidmetal-dev/flintlock/client/cloudinit"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	u "github.com/liquidmetal-dev/flintlock/test/e2e/utils"
 )
@@ -29,6 +31,8 @@ const (
 	routedVRFTable = "1000"
 	routedNetwork  = "e2e"
 	routedRouteMTU = "1400"
+	// routedGateway is the gateway of the guests, in the prefix of their addresses.
+	routedGateway = "198.18.0.1"
 	// routedHostAddress is the address of the VRF, which the test pings the guest from.
 	routedHostAddress = "198.19.255.1"
 	routedMarker      = "flintlock-e2e routed"
@@ -37,12 +41,13 @@ const (
 )
 
 // TestE2ERoutedNetwork boots a microvm on a routed interface (ADR 1440) with each of the
-// providers: flintlockd builds the netkit link of the interface in a network namespace of
-// the microvm, starts the VMM in it, and gives the guest its address and default route in
-// the network-config of cloud-init. The guest answers a ping from the VRF of the network,
-// which it can only do with that route, and the delete removes the link, its route and the
-// namespace. A Firecracker guest reads its cloud-init data from MMDS through the routed
-// interface.
+// providers, in two ways: with the network-config of flintlockd, an ordinary address,
+// prefix and gateway, and without it, as a guest that configures itself with DHCP, which the
+// link answers. flintlockd builds the netkit link of the interface in a network namespace
+// of the microvm and starts the VMM in it. The guest answers a ping from the VRF of the
+// network, which it can only do with its default route, and the delete removes the link, its
+// route and the namespace. A Firecracker guest reads its cloud-init data from MMDS through
+// the routed interface.
 func TestE2ERoutedNetwork(t *testing.T) {
 	RegisterTestingT(t)
 
@@ -61,7 +66,7 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	run(t, "ip", "addr", "add", routedHostAddress+"/32", "dev", routedVRF)
 
 	r := u.NewRunner(params, "--routed-network",
-		fmt.Sprintf("%s=%s,mtu=%s", routedNetwork, routedVRF, routedRouteMTU))
+		fmt.Sprintf("%s=%s,mtu=%s,gateway=%s/16", routedNetwork, routedVRF, routedRouteMTU, routedGateway))
 	defer func() {
 		log.Println("TEST STEP: cleaning up running processes")
 		r.Teardown()
@@ -70,26 +75,47 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	flintlockClient := r.Setup()
 
 	for _, provider := range params.Providers {
-		t.Run(provider.Name, func(t *testing.T) {
-			RegisterTestingT(t)
-			flintlockClient = runRoutedNetwork(t, &r, flintlockClient, provider)
-		})
+		for _, dhcp := range []bool{false, true} {
+			name := provider.Name + "/static"
+			if dhcp {
+				name = provider.Name + "/dhcp"
+			}
+
+			t.Run(name, func(t *testing.T) {
+				RegisterTestingT(t)
+				flintlockClient = runRoutedNetwork(t, &r, flintlockClient, provider, dhcp)
+			})
+		}
 	}
 }
 
-// runRoutedNetwork runs the test with a provider. It restarts flintlockd, and returns the
-// client of the new one.
+// runRoutedNetwork runs the test with a provider, with the network-config of flintlockd or,
+// with dhcp, without it. It restarts flintlockd, and returns the client of the new one.
 func runRoutedNetwork(
-	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, provider u.Provider,
+	t *testing.T, r *u.Runner, flintlockClient v1alpha1.MicroVMClient, provider u.Provider, dhcp bool,
 ) v1alpha1.MicroVMClient {
 	t.Helper()
 
 	const statePath = "/var/lib/flintlock/vm/%s/%s/%s"
 
 	mvmID, mvmNS := "mvm-routed-"+provider.Name, "ns-routed"
+	if dhcp {
+		mvmID += "-dhcp"
+	}
 
 	spec, err := u.NewMicroVMSpec(provider, mvmID, mvmNS, routedStateCommand())
 	Expect(err).NotTo(HaveOccurred())
+
+	// Without the network-config of flintlockd, the caller's own asks for DHCP on the
+	// interface, by its MAC. The fallback of cloud-init is not used: it takes the first
+	// interface with a carrier, which on the kernel of the Cloud Hypervisor tests is the
+	// dummy0 that the kernel makes, not the interface of the microvm.
+	spec.Kernel.AddNetworkConfig = !dhcp
+	if dhcp {
+		spec.Metadata[cloudinit.NetworkConfigDataKey] = base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf(
+			"version: 2\nethernets:\n  primary:\n    match:\n      macaddress: %q\n    dhcp4: true\n",
+			strings.ToLower(*spec.Interfaces[0].GuestMac))))
+	}
 
 	iface := spec.Interfaces[0]
 	iface.DeviceId = "eth0"
@@ -146,10 +172,14 @@ func runRoutedNetwork(
 	Expect(err).NotTo(HaveOccurred())
 	log.Printf("TEST INFO: the guest reports %s", line)
 
-	log.Println("TEST STEP: verifying the default route of the guest")
-	Expect(line).To(ContainSubstring("via_169.254.1.1"))
-	Expect(line).To(ContainSubstring("onlink"))
-	Expect(line).To(ContainSubstring("mtu_" + routedRouteMTU))
+	log.Println("TEST STEP: verifying the default route and the MTU of the guest")
+	Expect(line).To(ContainSubstring("route=default_via_" + routedGateway + "_"))
+	Expect(line).NotTo(ContainSubstring("onlink"))
+	Expect(line).To(ContainSubstring("mtu=" + routedRouteMTU + " "))
+
+	if dhcp {
+		Expect(line).To(ContainSubstring("proto_dhcp"), "the guest configured itself with DHCP")
+	}
 
 	if provider.ReadsMetadataService {
 		log.Println("TEST STEP: verifying that each try to read the vendor-data from MMDS succeeded")
@@ -233,10 +263,11 @@ func mountBPFFS(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Unmount("/sys/fs/bpf", syscall.MNT_DETACH) })
 }
 
-// routedStateCommand writes the default route of the guest and the versions of cloud-init
-// and netplan to the console, with the spaces of each as underscores.
+// routedStateCommand writes the default route of the guest, the MTU of its device, and the
+// versions of cloud-init and netplan to the console, with the spaces of each as underscores.
 func routedStateCommand() string {
 	return fmt.Sprintf(`echo "%s route=$(ip -o route show default | tr ' ' '_')`+
+		` mtu=$(cat /sys/class/net/$(ip -o route show default | awk '{print $5}')/mtu)`+
 		` cloud-init=$(cloud-init --version 2>&1 | tr ' ' '_')`+
 		` netplan=$(dpkg-query -W -f '${Version}' netplan.io 2>/dev/null)" > /dev/console`, routedMarker)
 }
