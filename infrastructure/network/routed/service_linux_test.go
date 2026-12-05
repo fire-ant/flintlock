@@ -3,6 +3,7 @@ package routed_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -69,7 +70,35 @@ func inOwnNetns(t *testing.T) bool {
 	return false
 }
 
-func newService(t *testing.T) (ports.RoutedNetworkService, string) {
+// host is the configuration of a routed service, so that a test can start another service
+// on it, as flintlockd does after a restart.
+type host struct {
+	namespaceDir string
+	pinRoot      string
+}
+
+func (h host) service() ports.RoutedNetworkService {
+	return routed.New(&routed.Config{
+		NamespaceDir: h.namespaceDir,
+		PinRoot:      h.pinRoot,
+		Networks: []routed.Network{{
+			Name: "infra", VRF: vrfName, RouteMTU: 1450, Mark: chaindrive.Mark{Value: 0x10000, Mask: 0xff0000},
+		}},
+	})
+}
+
+// pinRoot mounts a bpffs for the test, in the mount namespace of the test child.
+func pinRoot(t *testing.T) string {
+	t.Helper()
+
+	root := t.TempDir()
+	g.Expect(unix.Mount("bpf", root, "bpf", 0, "")).To(g.Succeed())
+	t.Cleanup(func() { _ = unix.Unmount(root, unix.MNT_DETACH) })
+
+	return root
+}
+
+func newService(t *testing.T) (ports.RoutedNetworkService, host) {
 	t.Helper()
 
 	probe := &netlink.Netkit{LinkAttrs: netlink.LinkAttrs{Name: "nkprobe"}, Mode: netlink.NETKIT_MODE_L3}
@@ -88,14 +117,9 @@ func newService(t *testing.T) (ports.RoutedNetworkService, string) {
 
 	g.Expect(netlink.LinkSetUp(vrf)).To(g.Succeed())
 
-	dir := t.TempDir()
+	h := host{namespaceDir: t.TempDir(), pinRoot: pinRoot(t)}
 
-	return routed.New(&routed.Config{
-		NamespaceDir: dir,
-		Networks: []routed.Network{{
-			Name: "infra", VRF: vrfName, RouteMTU: 1450, Mark: chaindrive.Mark{Value: 0x10000, Mask: 0xff0000},
-		}},
-	}), dir
+	return h.service(), h
 }
 
 func vmid(t *testing.T) models.VMID {
@@ -156,8 +180,33 @@ func linksIn(t *testing.T, path string) []string {
 	return names
 }
 
-func detachInput(attachment *ports.RoutedAttachment) ports.RoutedDetachInput {
-	return ports.RoutedDetachInput{HostDeviceName: attachment.HostDeviceName, Namespace: attachment.Namespace}
+func detachInput(t *testing.T, attachment *ports.RoutedAttachment) ports.RoutedDetachInput {
+	t.Helper()
+
+	return ports.RoutedDetachInput{
+		VMID: vmid(t), HostDeviceName: attachment.HostDeviceName, Namespace: attachment.Namespace,
+	}
+}
+
+// pinsOf returns the names of the pins of the link of the test microVM.
+func pinsOf(t *testing.T, h host) []string {
+	t.Helper()
+
+	id := vmid(t)
+
+	entries, err := os.ReadDir(filepath.Join(h.pinRoot, id.UID()))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	names := []string{}
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
 }
 
 func TestAttachAndDetach(t *testing.T) {
@@ -168,7 +217,7 @@ func TestAttachAndDetach(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
-	svc, dir := newService(t)
+	svc, h := newService(t)
 
 	attachment, err := svc.Attach(ctx, ports.RoutedAttachInput{
 		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", MAC: "02:00:00:00:00:09",
@@ -176,7 +225,10 @@ func TestAttachAndDetach(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	g.Expect(attachment.HostDeviceName).To(g.MatchRegexp("^flnk[0-9a-f]{11}$"))
-	g.Expect(attachment.Namespace).To(g.Equal(filepath.Join(dir, "flintlock-01J0000000000000000000TEST")))
+	g.Expect(attachment.Namespace).To(g.Equal(filepath.Join(h.namespaceDir, "flintlock-01J0000000000000000000TEST")))
+	g.Expect(svc.Holds(ctx, attachment.HostDeviceName)).To(g.BeTrue())
+	g.Expect(pinsOf(t, h)).To(g.ConsistOf("link_tap_in", "link_guest_out", "link_guest_in",
+		"map_sources", "map_rules", "map_flows", "map_counters"))
 	g.Expect(attachment.TapName).To(g.Equal(chaindrive.DefaultTapName))
 	g.Expect(attachment.MAC).To(g.Equal("02:00:00:00:00:09"))
 	g.Expect(attachment.RouteMTU).To(g.Equal(1450))
@@ -195,25 +247,27 @@ func TestAttachAndDetach(t *testing.T) {
 
 	g.Expect(linksIn(t, attachment.Namespace)).To(g.ContainElements(chaindrive.DefaultTapName, chaindrive.DefaultPeerName))
 
-	exists, err := svc.Exists(ctx, detachInput(attachment))
+	exists, err := svc.Exists(ctx, detachInput(t, attachment))
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(exists).To(g.BeTrue())
 
-	g.Expect(svc.Detach(ctx, detachInput(attachment))).To(g.Succeed())
+	g.Expect(svc.Detach(ctx, detachInput(t, attachment))).To(g.Succeed())
 
 	_, err = netlink.LinkByName(attachment.HostDeviceName)
 	g.Expect(err).To(g.BeAssignableToTypeOf(netlink.LinkNotFoundError{}))
 	g.Expect(attachment.Namespace).NotTo(g.BeAnExistingFile())
+	g.Expect(pinsOf(t, h)).To(g.BeEmpty())
+	g.Expect(svc.Holds(ctx, attachment.HostDeviceName)).To(g.BeFalse())
 
-	exists, err = svc.Exists(ctx, detachInput(attachment))
+	exists, err = svc.Exists(ctx, detachInput(t, attachment))
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(exists).To(g.BeFalse())
 
-	g.Expect(svc.Detach(ctx, detachInput(attachment))).To(g.Succeed(), "detaching twice")
+	g.Expect(svc.Detach(ctx, detachInput(t, attachment))).To(g.Succeed(), "detaching twice")
 }
 
-// TestDetachAfterRestart detaches a link that another service built, as after a restart of
-// flintlockd.
+// TestDetachAfterRestart detaches a link that another service built and pinned, as after a
+// restart of flintlockd: the link, its pins and the namespace go.
 func TestDetachAfterRestart(t *testing.T) {
 	if !inOwnNetns(t) {
 		return
@@ -222,7 +276,7 @@ func TestDetachAfterRestart(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
-	before, dir := newService(t)
+	before, h := newService(t)
 
 	attachment, err := before.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"})
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -232,12 +286,15 @@ func TestDetachAfterRestart(t *testing.T) {
 	g.Expect(mac[0]&1).To(g.BeZero(), "a generated MAC is unicast")
 	g.Expect(mac[0]&2).NotTo(g.BeZero(), "a generated MAC is locally administered")
 
-	after := routed.New(&routed.Config{NamespaceDir: dir})
-	g.Expect(after.Detach(ctx, detachInput(attachment))).To(g.Succeed())
+	// A service without routed networks still detaches the links of earlier ones.
+	after := routed.New(&routed.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot})
+	g.Expect(after.Holds(ctx, attachment.HostDeviceName)).To(g.BeFalse())
+	g.Expect(after.Detach(ctx, detachInput(t, attachment))).To(g.Succeed())
 
 	_, err = netlink.LinkByName(attachment.HostDeviceName)
 	g.Expect(err).To(g.BeAssignableToTypeOf(netlink.LinkNotFoundError{}))
 	g.Expect(attachment.Namespace).NotTo(g.BeAnExistingFile())
+	g.Expect(pinsOf(t, h)).To(g.BeEmpty())
 }
 
 // TestAttachReplacesLeftNamespace attaches an interface whose namespace an earlier attach
@@ -255,22 +312,21 @@ func TestAttachReplacesLeftNamespace(t *testing.T) {
 
 	first, err := svc.Attach(ctx, input)
 	g.Expect(err).NotTo(g.HaveOccurred())
-	g.Expect(svc.Detach(ctx, ports.RoutedDetachInput{HostDeviceName: first.HostDeviceName})).To(g.Succeed())
+	g.Expect(svc.Detach(ctx, ports.RoutedDetachInput{VMID: vmid(t), HostDeviceName: first.HostDeviceName})).
+		To(g.Succeed())
 	g.Expect(first.Namespace).To(g.BeAnExistingFile())
 
 	second, err := svc.Attach(ctx, input)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(second.Namespace).To(g.Equal(first.Namespace))
 	g.Expect(linksIn(t, second.Namespace)).To(g.ContainElement(chaindrive.DefaultTapName))
-	g.Expect(svc.Detach(ctx, detachInput(second))).To(g.Succeed())
+	g.Expect(svc.Detach(ctx, detachInput(t, second))).To(g.Succeed())
 }
 
-// TestAttachAgainAfterRestart attaches an interface whose link an earlier service built and
-// flintlockd did not record, as when it stops between the attach and saving the status. A
-// VMM that still runs keeps the old namespace, and with it the old pair, after its mount is
-// gone: the attach removes the primary of the microVM, whose name and route would clash, and
-// builds the link again.
-func TestAttachAgainAfterRestart(t *testing.T) {
+// TestAttachAdoptsAfterRestart attaches an interface again with a new service, as the attach
+// step does after a restart of flintlockd, while the VMM keeps the namespace: the service
+// adopts the pinned link, with its devices and programs, and does not build it again.
+func TestAttachAdoptsAfterRestart(t *testing.T) {
 	if !inOwnNetns(t) {
 		return
 	}
@@ -278,7 +334,7 @@ func TestAttachAgainAfterRestart(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
-	before, dir := newService(t)
+	before, h := newService(t)
 	input := ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"}
 
 	first, err := before.Attach(ctx, input)
@@ -290,15 +346,91 @@ func TestAttachAgainAfterRestart(t *testing.T) {
 
 	defer vmm.Close()
 
-	after := routed.New(&routed.Config{NamespaceDir: dir, Networks: []routed.Network{{
-		Name: "infra", VRF: vrfName, Mark: chaindrive.Mark{Mask: 0xff0000},
-	}}})
+	after := h.service()
+	g.Expect(after.Holds(ctx, first.HostDeviceName)).To(g.BeFalse())
+
+	input.MAC = first.MAC
+	second, err := after.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(*second).To(g.Equal(*first), "the attachment of the adopted link")
+	g.Expect(after.Holds(ctx, second.HostDeviceName)).To(g.BeTrue())
+	g.Expect(netnsInode(t, second.Namespace)).To(g.Equal(netnsInode(t, fmt.Sprintf("/proc/self/fd/%d", vmm.Fd()))),
+		"the namespace of the VMM")
+
+	g.Expect(after.Detach(ctx, detachInput(t, second))).To(g.Succeed())
+	g.Expect(pinsOf(t, h)).To(g.BeEmpty())
+}
+
+// TestAttachRefusesAnotherPinnedLink attaches an interface with a spec that its pinned link
+// was not built for, as when the network of a running microVM changed: the attach fails and
+// leaves the link and its pins as they are.
+func TestAttachRefusesAnotherPinnedLink(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	before, h := newService(t)
+	input := ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"}
+
+	first, err := before.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	after := h.service()
+	input.MAC = first.MAC
+	input.Address = "10.100.1.3/24"
+
+	_, err = after.Attach(ctx, input)
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("adopting the pinned routed link")))
+
+	primary, err := netlink.LinkByName(first.HostDeviceName)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(primary.Attrs().Index).To(g.Equal(first.Index), "the link is the one built first")
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(7))
+	g.Expect(after.Holds(ctx, first.HostDeviceName)).To(g.BeFalse())
+
+	g.Expect(after.Detach(ctx, detachInput(t, first))).To(g.Succeed())
+}
+
+// TestAttachRebuildsALinkThatIsGone attaches an interface whose pinned link lost its devices,
+// as when an operator deleted its primary: the stale pins go and the link is built again.
+func TestAttachRebuildsALinkThatIsGone(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	before, h := newService(t)
+	input := ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24"}
+
+	first, err := before.Attach(ctx, input)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	primary, err := netlink.LinkByName(first.HostDeviceName)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(netlink.LinkDel(primary)).To(g.Succeed())
+
+	after := h.service()
+	input.MAC = first.MAC
 
 	second, err := after.Attach(ctx, input)
 	g.Expect(err).NotTo(g.HaveOccurred())
-	g.Expect(second.HostDeviceName).To(g.Equal(first.HostDeviceName))
-	g.Expect(linksIn(t, second.Namespace)).To(g.ContainElement(chaindrive.DefaultTapName))
-	g.Expect(after.Detach(ctx, detachInput(second))).To(g.Succeed())
+	g.Expect(second.Index).NotTo(g.Equal(first.Index), "a new link")
+	g.Expect(pinsOf(t, h)).To(g.HaveLen(7))
+	g.Expect(after.Detach(ctx, detachInput(t, second))).To(g.Succeed())
+}
+
+func netnsInode(t *testing.T, path string) uint64 {
+	t.Helper()
+
+	var stat unix.Stat_t
+	g.Expect(unix.Stat(path, &stat)).To(g.Succeed())
+
+	return stat.Ino
 }
 
 // TestDetachRefusesOtherDevices detaches a primary whose name is not of flintlock.
@@ -326,7 +458,7 @@ func TestAttachRejects(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
-	svc, dir := newService(t)
+	svc, h := newService(t)
 
 	_, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "other", Address: "10.100.1.2/24"})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("unknown routed network")))
@@ -338,7 +470,8 @@ func TestAttachRejects(t *testing.T) {
 	_, err = svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", MAC: "01:00:00:00:00:01"})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("building the routed link")))
 
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(h.namespaceDir)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(entries).To(g.BeEmpty())
+	g.Expect(pinsOf(t, h)).To(g.BeEmpty())
 }

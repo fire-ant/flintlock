@@ -53,17 +53,18 @@ func TestRoutedAttach(t *testing.T) {
 		Namespace: "/run/netns/flintlock-testuid", TapName: "tap0", RouteMTU: 1450,
 	}))
 
-	svc.EXPECT().Exists(ctx, ports.RoutedDetachInput{HostDeviceName: "flnk00000001"}).Return(true, nil)
+	svc.EXPECT().Holds(ctx, "flnk00000001").Return(true)
 
 	shouldDo, err = step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
-	g.Expect(shouldDo).To(g.BeFalse(), "an interface whose link exists")
+	g.Expect(shouldDo).To(g.BeFalse(), "an interface whose link the service holds")
 
-	svc.EXPECT().Exists(ctx, ports.RoutedDetachInput{HostDeviceName: "flnk00000001"}).Return(false, nil)
+	// After a restart of flintlockd, the service holds no link until Attach adopts it.
+	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
 
 	shouldDo, err = step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
-	g.Expect(shouldDo).To(g.BeTrue(), "an interface whose link is gone")
+	g.Expect(shouldDo).To(g.BeTrue(), "an interface whose link the service does not hold")
 }
 
 // TestRoutedAttachKeepsGeneratedMAC builds the link of an interface without a MAC in its
@@ -78,7 +79,7 @@ func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress}
 	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
 
-	svc.EXPECT().Exists(ctx, ports.RoutedDetachInput{HostDeviceName: "flnk00000001"}).Return(false, nil)
+	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
 	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: reverseMACAddress,
 	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: reverseMACAddress}, nil)
@@ -122,7 +123,9 @@ func TestRoutedDetach(t *testing.T) {
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-testuid"}
-	input := ports.RoutedDetachInput{HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-testuid"}
+	input := ports.RoutedDetachInput{
+		VMID: *vmid, HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-testuid",
+	}
 
 	step := network.NewRoutedDetach(vmid, status, svc)
 

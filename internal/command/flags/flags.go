@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm/firecracker"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
 )
@@ -16,6 +17,7 @@ const (
 	parentIfaceFlag           = "parent-iface"
 	bridgeNameFlag            = "bridge-name"
 	routedNetworkFlag         = "routed-network"
+	routedPinRootFlag         = "routed-pin-root"
 	disableReconcileFlag      = "disable-reconcile"
 	disableAPIFlag            = "disable-api"
 	firecrackerBinFlag        = "firecracker-bin"
@@ -142,6 +144,13 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 		nil,
 		"A routed network of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]]; repeat it for more. "+
 			"A tap interface whose bridge name is network:NAME attaches to it (experimental, needs Linux 6.8)")
+
+	cmd.Flags().StringVar(
+		&cfg.RoutedPinRoot,
+		routedPinRootFlag,
+		routed.DefaultPinRoot,
+		"The directory in a bpffs that the eBPF programs and maps of routed interfaces are pinned in, "+
+			"so that they stay enforced while flintlockd is stopped")
 
 	return nil
 }

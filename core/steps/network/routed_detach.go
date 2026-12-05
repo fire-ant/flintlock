@@ -38,7 +38,9 @@ func (s *routedDetach) Name() string {
 }
 
 func (s *routedDetach) input() ports.RoutedDetachInput {
-	return ports.RoutedDetachInput{HostDeviceName: s.status.HostDeviceName, Namespace: s.status.Namespace}
+	return ports.RoutedDetachInput{
+		VMID: *s.vmid, HostDeviceName: s.status.HostDeviceName, Namespace: s.status.Namespace,
+	}
 }
 
 // ShouldDo is true while the link or the network namespace is on the host.

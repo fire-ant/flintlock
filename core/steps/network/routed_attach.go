@@ -35,20 +35,14 @@ func (s *routedAttach) Name() string {
 	return "network_routed_attach"
 }
 
-// ShouldDo is true while the link of the interface is not on the host. A link whose devices
-// remain after a restart of flintlockd is left as it is: it drops the traffic of the microVM
-// until it is adopted (ADR 1439).
+// ShouldDo is true while the service does not hold the link of the interface: before it is
+// built, and after a restart of flintlockd, when Attach adopts the pinned link (ADR 1439).
 func (s *routedAttach) ShouldDo(ctx context.Context) (bool, error) {
 	if s.status == nil || s.status.HostDeviceName == "" {
 		return true, nil
 	}
 
-	exists, err := s.svc.Exists(ctx, ports.RoutedDetachInput{HostDeviceName: s.status.HostDeviceName})
-	if err != nil {
-		return false, fmt.Errorf("checking if routed link %s exists: %w", s.status.HostDeviceName, err)
-	}
-
-	return !exists, nil
+	return !s.svc.Holds(ctx, s.status.HostDeviceName), nil
 }
 
 // Do attaches the interface and records the link in its status.

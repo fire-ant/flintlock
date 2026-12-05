@@ -137,7 +137,8 @@ type NetworkService interface {
 // link of the interface in it: the tap that the VMM opens, and the netkit pair, eBPF
 // programs and host route that connect it to the VRF of the network.
 type RoutedNetworkService interface {
-	// Attach builds the routed link of an interface.
+	// Attach builds the routed link of an interface, or adopts the one that an earlier
+	// flintlockd built and pinned.
 	Attach(ctx context.Context, input RoutedAttachInput) (*RoutedAttachment, error)
 	// Detach removes the routed link of an interface and the network namespace of the
 	// microVM. It does nothing for what is already gone.
@@ -145,6 +146,10 @@ type RoutedNetworkService interface {
 	// Exists reports whether the routed link of an interface, or the network namespace of
 	// its microVM, is still on the host.
 	Exists(ctx context.Context, input RoutedDetachInput) (bool, error)
+	// Holds reports whether the service holds the routed link with the given primary, so
+	// that it can check and change it. After a restart of flintlockd it holds no link until
+	// Attach adopts it.
+	Holds(ctx context.Context, hostDeviceName string) bool
 }
 
 type RoutedAttachInput struct {
@@ -175,6 +180,8 @@ type RoutedAttachment struct {
 }
 
 type RoutedDetachInput struct {
+	// VMID is the microVM of the interface.
+	VMID models.VMID
 	// HostDeviceName is the name of the netkit primary on the host.
 	HostDeviceName string
 	// Namespace is the path of the network namespace of the microVM.

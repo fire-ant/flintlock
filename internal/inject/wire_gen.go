@@ -142,7 +142,7 @@ func routedNetworkService(cfg *config.Config) (ports.RoutedNetworkService, error
 		return nil, err
 	}
 
-	return routed.New(&routed.Config{Networks: networks}), nil
+	return routed.New(&routed.Config{Networks: networks, PinRoot: cfg.RoutedPinRoot}), nil
 }
 
 func overlayConfig(cfg *config.Config) overlay.Config {

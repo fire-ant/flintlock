@@ -12,6 +12,10 @@ import (
 // DefaultNamespaceDir is the directory of the named network namespaces, as iproute2 uses it.
 const DefaultNamespaceDir = "/run/netns"
 
+// DefaultPinRoot is the directory in a bpffs that the links of microVMs are pinned in, in a
+// directory for each microVM named by its UID (ADR 1439).
+const DefaultPinRoot = "/sys/fs/bpf/flintlock"
+
 // DefaultMarkMask is the mask of the tenant mark when a network gives none.
 const DefaultMarkMask = 0x00ff0000
 
@@ -24,6 +28,9 @@ type Config struct {
 	// NamespaceDir is the directory of the network namespaces of the microVMs. Empty means
 	// DefaultNamespaceDir.
 	NamespaceDir string
+	// PinRoot is the directory in a bpffs that the links of microVMs are pinned in. Empty
+	// means DefaultPinRoot.
+	PinRoot string
 }
 
 // Network is a routed network of the host.

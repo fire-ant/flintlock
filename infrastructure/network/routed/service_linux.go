@@ -41,11 +41,16 @@ func New(cfg *Config) ports.RoutedNetworkService {
 	s := &service{
 		networks:     map[string]Network{},
 		namespaceDir: cfg.NamespaceDir,
+		pinRoot:      cfg.PinRoot,
 		links:        map[string]*chaindrive.Link{},
 	}
 
 	if s.namespaceDir == "" {
 		s.namespaceDir = DefaultNamespaceDir
+	}
+
+	if s.pinRoot == "" {
+		s.pinRoot = DefaultPinRoot
 	}
 
 	for _, network := range cfg.Networks {
@@ -58,6 +63,7 @@ func New(cfg *Config) ports.RoutedNetworkService {
 type service struct {
 	networks     map[string]Network
 	namespaceDir string
+	pinRoot      string
 
 	mu sync.Mutex
 	// links are the links this process built, by the name of their primary. Their programs
@@ -92,9 +98,37 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 	}
 
 	hostName := hostNameFor(input.VMID)
-	namespace := s.namespacePath(input)
+	namespace := s.namespacePath(input.VMID)
+	spec := chaindrive.Spec{
+		HostName:  hostName,
+		Namespace: namespace,
+		VRF:       network.VRF,
+		GuestMAC:  mac,
+		Addresses: []netip.Addr{addr},
+		Mark:      network.Mark,
+		PinDir:    s.pinDir(input.VMID),
+	}
 
-	if err := s.removeLink(hostName); err != nil {
+	attachment := &ports.RoutedAttachment{
+		HostDeviceName: hostName,
+		Namespace:      namespace,
+		TapName:        chaindrive.DefaultTapName,
+		MAC:            mac.String(),
+		RouteMTU:       network.RouteMTU,
+	}
+
+	adopted, err := s.adopt(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	if adopted {
+		logger.Debugf("adopted the pinned routed link %s", hostName)
+
+		return attachment, s.setIndex(attachment)
+	}
+
+	if err := s.removeLink(input.VMID, hostName); err != nil {
 		return nil, err
 	}
 
@@ -108,36 +142,77 @@ func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*p
 
 	logger.Debugf("building routed link %s in VRF %s for %s", hostName, network.VRF, addr)
 
-	link, err := chaindrive.Create(chaindrive.Spec{
-		HostName:  hostName,
-		Namespace: namespace,
-		VRF:       network.VRF,
-		GuestMAC:  mac,
-		Addresses: []netip.Addr{addr},
-		Mark:      network.Mark,
-	})
+	link, err := chaindrive.Create(spec)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("building the routed link: %w", err), removeNamespace(namespace))
 	}
 
-	primary, err := netlink.LinkByName(hostName)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("finding the netkit primary %s: %w", hostName, err),
-			link.Delete(), removeNamespace(namespace))
+	s.hold(hostName, link)
+
+	if err := s.setIndex(attachment); err != nil {
+		return nil, errors.Join(err, s.removeLink(input.VMID, hostName), removeNamespace(namespace))
 	}
 
+	return attachment, nil
+}
+
+// adopt takes over the link that an earlier flintlockd pinned for spec, and reports whether
+// there was one. A pinned link that does not match spec is left as it is while its primary
+// is there, since a running microVM may use it: the error names what does not match. Pins
+// whose primary is gone, such as after the host lost its devices, are removed.
+func (s *service) adopt(spec chaindrive.Spec) (bool, error) {
+	entries, err := os.ReadDir(spec.PinDir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("reading pin directory %s: %w", spec.PinDir, err)
+	}
+
+	link, adoptErr := chaindrive.Adopt(spec)
+	if adoptErr == nil {
+		s.hold(spec.HostName, link)
+
+		return true, nil
+	}
+
+	if _, err := netlink.LinkByName(spec.HostName); err == nil {
+		return false, fmt.Errorf("adopting the pinned routed link %s: %w", spec.HostName, adoptErr)
+	}
+
+	if err := os.RemoveAll(spec.PinDir); err != nil {
+		return false, fmt.Errorf("removing the pins of a link that is gone, %s: %w", spec.PinDir, err)
+	}
+
+	return false, nil
+}
+
+func (s *service) hold(hostName string, link *chaindrive.Link) {
 	s.mu.Lock()
 	s.links[hostName] = link
 	s.mu.Unlock()
+}
 
-	return &ports.RoutedAttachment{
-		HostDeviceName: hostName,
-		Index:          primary.Attrs().Index,
-		Namespace:      namespace,
-		TapName:        chaindrive.DefaultTapName,
-		MAC:            mac.String(),
-		RouteMTU:       network.RouteMTU,
-	}, nil
+// Holds reports whether the service holds the link with the primary hostName.
+func (s *service) Holds(_ context.Context, hostName string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, held := s.links[hostName]
+
+	return held
+}
+
+func (s *service) setIndex(attachment *ports.RoutedAttachment) error {
+	primary, err := netlink.LinkByName(attachment.HostDeviceName)
+	if err != nil {
+		return fmt.Errorf("finding the netkit primary %s: %w", attachment.HostDeviceName, err)
+	}
+
+	attachment.Index = primary.Attrs().Index
+
+	return nil
 }
 
 // Detach removes the routed link of an interface and the network namespace of its microVM.
@@ -147,7 +222,7 @@ func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error
 	var errs []error
 
 	if input.HostDeviceName != "" {
-		errs = append(errs, s.removeLink(input.HostDeviceName))
+		errs = append(errs, s.removeLink(input.VMID, input.HostDeviceName))
 	}
 
 	if input.Namespace != "" {
@@ -157,8 +232,9 @@ func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error
 	return errors.Join(errs...)
 }
 
-// Exists reports whether the primary of the link named in input, or the network namespace
-// named in input, is on the host. Empty fields are not checked.
+// Exists reports whether the primary of the link named in input, the pins of the link of its
+// microVM, or the network namespace named in input, is on the host. Empty fields are not
+// checked.
 func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool, error) {
 	if input.HostDeviceName != "" {
 		_, err := netlink.LinkByName(input.HostDeviceName)
@@ -168,6 +244,13 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 
 		if !errors.As(err, &netlink.LinkNotFoundError{}) {
 			return false, fmt.Errorf("finding the netkit primary %s: %w", input.HostDeviceName, err)
+		}
+	}
+
+	if dir := s.pinDir(input.VMID); dir != "" {
+		entries, err := os.ReadDir(dir)
+		if err == nil && len(entries) > 0 {
+			return true, nil
 		}
 	}
 
@@ -185,9 +268,10 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 	return false, nil
 }
 
-// removeLink removes the link whose primary has name: the link that the service holds, and
-// a primary of flintlock by that name that it does not hold.
-func (s *service) removeLink(name string) error {
+// removeLink removes the link of a microVM whose primary has name: the link that the
+// service holds, the pins of one that it does not hold, and a primary of flintlock by that
+// name. The pins go first, so the pair drops the traffic of the microVM until it is gone.
+func (s *service) removeLink(vmid models.VMID, name string) error {
 	s.mu.Lock()
 	link, held := s.links[name]
 	delete(s.links, name)
@@ -198,11 +282,27 @@ func (s *service) removeLink(name string) error {
 		errs = append(errs, link.Delete())
 	}
 
+	if dir := s.pinDir(vmid); dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("removing pin directory %s: %w", dir, err))
+		}
+	}
+
 	return errors.Join(append(errs, deleteLinkByName(name))...)
 }
 
-func (s *service) namespacePath(input ports.RoutedAttachInput) string {
-	return filepath.Join(s.namespaceDir, "flintlock-"+input.VMID.UID())
+func (s *service) namespacePath(vmid models.VMID) string {
+	return filepath.Join(s.namespaceDir, "flintlock-"+vmid.UID())
+}
+
+// pinDir is the directory of the pins of the link of a microVM, or "" without a UID, so that
+// no caller can take the pin root for the directory of one microVM.
+func (s *service) pinDir(vmid models.VMID) string {
+	if vmid.UID() == "" {
+		return ""
+	}
+
+	return filepath.Join(s.pinRoot, vmid.UID())
 }
 
 // deleteLinkByName deletes the netkit primary of flintlock with name, if there is one. It

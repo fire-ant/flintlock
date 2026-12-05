@@ -636,6 +636,20 @@ func (mr *MockRoutedNetworkServiceMockRecorder) Exists(arg0, arg1 interface{}) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exists", reflect.TypeOf((*MockRoutedNetworkService)(nil).Exists), arg0, arg1)
 }
 
+// Holds mocks base method.
+func (m *MockRoutedNetworkService) Holds(arg0 context.Context, arg1 string) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Holds", arg0, arg1)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// Holds indicates an expected call of Holds.
+func (mr *MockRoutedNetworkServiceMockRecorder) Holds(arg0, arg1 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Holds", reflect.TypeOf((*MockRoutedNetworkService)(nil).Holds), arg0, arg1)
+}
+
 // MockMicroVMCommandUseCases is a mock of MicroVMCommandUseCases interface.
 type MockMicroVMCommandUseCases struct {
 	ctrl     *gomock.Controller

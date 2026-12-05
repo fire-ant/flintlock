@@ -139,7 +139,7 @@ func TestMicroVMDeletePlan_routed(t *testing.T) {
 	mList.MicroVMService.EXPECT().Capabilities().Return(models.Capabilities{models.RoutedNetworkCapability}).AnyTimes()
 	mList.MicroVMRepository.EXPECT().Exists(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 	routedSvc.EXPECT().Exists(gomock.Any(), ports.RoutedDetachInput{
-		HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-vm",
+		VMID: vm.ID, HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-vm",
 	}).Return(true, nil)
 
 	plan := plans.MicroVMDeletePlan(&plans.DeletePlanInput{
