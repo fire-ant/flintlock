@@ -124,6 +124,19 @@ func TestGuestOutL2(t *testing.T) {
 			ipv4Packet("10.2.0.5", "255.255.255.255", protoUDP, udpDatagram(67, 68))), netkitDrop, "out_drop_router"},
 		{"a DHCPv6 answer", ip6FrameUDP("2001:db8:2::5", "fe80::7", udpDatagram(547, 546)), netkitDrop, "out_drop_router"},
 
+		{"a DHCP discover", dhcpFrame(broadcastMAC, "0.0.0.0", "255.255.255.255", dhcpMessage(1, "", "", false)),
+			netkitPass, "out_pass_neighbour"},
+		{"a DHCP renewal from the address of the guest", dhcpFrame(otherMAC, "10.2.0.5", "10.2.0.1",
+			dhcpMessage(3, "", "10.2.0.5", false)), netkitPass, "out_pass_neighbour"},
+		{"a DHCP discover for another MAC", dhcpFrame(broadcastMAC, "0.0.0.0", "255.255.255.255",
+			dhcpForMAC(otherMAC)), netkitDrop, "out_drop_neighbour"},
+		{"a DHCP request from another address", dhcpFrame(otherMAC, "10.2.0.6", "10.2.0.1",
+			dhcpMessage(3, "", "10.2.0.6", false)), netkitDrop, "out_drop_neighbour"},
+		{"a DHCPv6 solicit", ip6FrameUDP("fe80::5", "ff02::1:2", udpDatagram(546, 547)), netkitPass,
+			"out_pass_neighbour"},
+		{"a DHCPv6 solicit from another address", ip6FrameUDP("2001:db8:2::6", "ff02::1:2", udpDatagram(546, 547)),
+			netkitDrop, "out_drop_neighbour"},
+
 		{"IPv4 from the guest", ethFrame(otherMAC, guestMAC, etherTypeIPv4,
 			ipv4Packet("10.2.0.5", "10.2.0.1", protoTCP, tcpSegment(40000, 443, tcpSYN))), netkitPass, "out_pass"},
 		{"IPv4 from another address", ethFrame(otherMAC, guestMAC, etherTypeIPv4,
@@ -172,6 +185,14 @@ func arpWithHardwareLength(length byte) []byte {
 	return arp
 }
 
+// dhcpForMAC is a DHCP discover of the guest that asks for the lease of mac.
+func dhcpForMAC(mac net.HardwareAddr) []byte {
+	msg := dhcpMessage(1, "", "", false)
+	copy(msg[28:34], mac)
+
+	return msg
+}
+
 func ip6FrameUDP(src, dst string, datagram []byte) []byte {
 	return ethFrame(otherMAC, guestMAC, etherTypeIPv6, ipv6Packet(src, dst, protoUDP, 64, datagram))
 }
@@ -203,6 +224,12 @@ func TestGuestInL2(t *testing.T) {
 		{"LLDP", ethFrame(broadcastMAC, otherMAC, etherTypeLLDP, make([]byte, 46)), netkitDrop, "in_drop_l2"},
 		{"a connection that the guest did not open", ethFrame(guestMAC, otherMAC, etherTypeIPv4, syn),
 			netkitDrop, "in_drop_unsolicited"},
+		{"a DHCP offer", ethFrame(broadcastMAC, otherMAC, etherTypeIPv4,
+			ipv4Packet("10.2.0.1", "255.255.255.255", protoUDP, udpDatagram(67, 68))), tcActRedirect, "in_forward"},
+		{"a DHCPv6 advertise", ethFrame(guestMAC, otherMAC, etherTypeIPv6,
+			ipv6Packet("fe80::1", "fe80::5", protoUDP, 64, udpDatagram(547, 546))), tcActRedirect, "in_forward"},
+		{"a datagram to the port of a DHCP client from another port", ethFrame(guestMAC, otherMAC, etherTypeIPv4,
+			ipv4Packet("10.2.0.1", "10.2.0.5", protoUDP, udpDatagram(1067, 68))), netkitDrop, "in_drop_unsolicited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gt := g.NewWithT(t)
@@ -240,4 +267,52 @@ func TestBridgedSpec(t *testing.T) {
 			g.NewWithT(t).Expect(err).To(g.MatchError(g.ContainSubstring("bridged")))
 		})
 	}
+}
+
+// TestBridgedRepliesOnly lets the reply to a connection that the guest opened reach a guest
+// that gets replies only.
+func TestBridgedRepliesOnly(t *testing.T) {
+	spec := bridgedSpec()
+	spec.IngressRepliesOnly = true
+	programs := loadPrograms(t, spec)
+	gt := g.NewWithT(t)
+
+	syn := ethFrame(otherMAC, guestMAC, etherTypeIPv4, ipv4Packet("10.2.0.5", "10.2.0.1", protoTCP, tcpSegment(40000, 443, tcpSYN)))
+	verdict, _, err := programs.Run(chaindrive.GuestOut, syn)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(verdict).To(g.BeEquivalentTo(netkitPass))
+
+	synAck := ethFrame(guestMAC, otherMAC, etherTypeIPv4,
+		ipv4Packet("10.2.0.1", "10.2.0.5", protoTCP, tcpSegment(443, 40000, tcpSYN|tcpACK)))
+	verdict, _, err = programs.Run(chaindrive.GuestIn, synAck)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(verdict).To(g.BeEquivalentTo(tcActRedirect), "the reply to the connection of the guest")
+}
+
+// TestGuestOutL2LimitsNeighbours counts ARP against the packets a second of the guest, so that
+// a guest cannot flood its segment with it.
+func TestGuestOutL2LimitsNeighbours(t *testing.T) {
+	spec := bridgedSpec()
+	spec.Limits = &chaindrive.Limits{PacketsPerSecond: 5}
+	programs := loadPrograms(t, spec)
+	gt := g.NewWithT(t)
+
+	arp := ethFrame(broadcastMAC, guestMAC, etherTypeARP, arpPacket(1, guestMAC, "10.2.0.5", "10.2.0.1"))
+	passed := 0
+
+	for range 50 {
+		verdict, _, err := programs.Run(chaindrive.GuestOut, arp)
+		gt.Expect(err).NotTo(g.HaveOccurred())
+
+		if verdict == netkitPass {
+			passed++
+		}
+	}
+
+	gt.Expect(passed).To(g.BeNumerically("<=", 6), "about a second of packets")
+	gt.Expect(passed).To(g.BeNumerically(">=", 5))
+
+	counters, err := programs.Counters()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(counters.RateDropPackets).To(g.BeNumerically(">=", 44))
 }

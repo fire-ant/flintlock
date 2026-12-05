@@ -594,19 +594,23 @@ the limits. What the guest sends:
 | Neighbour solicitation, router solicitation | from a source of the guest or a link-local address, or a solicitation from no address without a link-layer address, to detect a duplicate; every link-layer address option the MAC of the guest | `out_drop_neighbour` |
 | Neighbour advertisement | from a source of the guest or a link-local address, for a target that is one of them, with the MAC of the guest | `out_drop_neighbour` |
 | MLD report or done | from a source of the guest, a link-local address or no address | `out_drop_neighbour` |
+| DHCP from port 68 to 67 | from no address or a source of the guest, for the MAC of the guest in `chaddr`, so that it cannot take the leases of others | `out_drop_neighbour` |
+| DHCPv6 from port 546 to 547 | from a source of the guest or a link-local address | `out_drop_neighbour` |
 | Router advertisement, redirect, MLD query, DHCP or DHCPv6 answer | never: only the routers and servers of the segment send them | `out_drop_router` |
 | Other IP | the sources, limits and rules of a routed link | as on a routed link |
 
 Neighbour discovery is found behind extension headers, as `parse` walks them,
 and fragmented neighbour discovery is IP like any other, so a link-local
 source drops it. What passed as ARP, neighbour discovery or MLD counts
-`out_pass_neighbour`, and is not also IP.
+`out_pass_neighbour`, is not also IP, and takes the tokens of the packets a
+second of the guest, so that a guest cannot flood its segment with it; it
+passes whatever the egress policy of the guest, which covers IP only.
 
 What the bridge sends: `guest_in_l2` passes the frames for the MAC of the
 guest, broadcast and multicast; a frame for another MAC, which the bridge
 floods while it has not learned where the MAC is, counts `in_drop_l2`
-without an event. ARP, neighbour discovery and MLD pass whatever the guest
-asked for; IP of a guest that gets replies only must answer a connection that
+without an event. ARP, neighbour discovery, MLD and the answers of DHCP and
+DHCPv6 servers pass whatever the guest asked for; IP of a guest that gets replies only must answer a connection that
 it opened, as on a routed link. Frames reach the guest as they are.
 
 The pair, the peer and the tap take the MTU of the bridge, so that a new port
@@ -628,8 +632,10 @@ ports, which changes as links come and go: give the bridge a fixed MAC.
 | Masquerade, port forwards, DNS proxy | Yes | No: the segment has its own router |
 
 Not done: the learning of addresses on single-tenant segments (ADR 1438). A
-bridged guest has the addresses of its spec, and a guest that takes another
-from a DHCP server of the segment reaches nobody from it.
+bridged guest has the addresses of its spec. It may use DHCP or DHCPv6 of the
+segment, whose server must give it one of them; another address that it takes
+from a server, or an IPv6 address that it makes itself with SLAAC from the
+prefix of a router advertisement, reaches nobody.
 
 ## Chained mode: another CNI owns the link
 

@@ -243,6 +243,17 @@ func TestLink_bridgedAdoption(t *testing.T) {
 	_, err := chaindrive.Adopt(routed)
 	gt.Expect(err).To(g.HaveOccurred(), "a bridged link is not adopted as a routed one")
 
+	// Nor a routed link as a bridged one.
+	other := guestSpec("nkvm2", "vrf-a", "10.1.0.6")
+	other.PinDir = filepath.Join(pinRoot(t), "vm2")
+	routedGuest := newVM(t, other)
+	gt.Expect(routedGuest.link.Close()).To(g.Succeed())
+
+	other.Namespace = routedGuest.spec.Namespace
+	other.VRF, other.Bridge = "", "br0"
+	_, err = chaindrive.Adopt(other)
+	gt.Expect(err).To(g.HaveOccurred(), "a routed link is not adopted as a bridged one")
+
 	// The bridge loses its ports, as when it is made again.
 	primary, err := netlink.LinkByName("nkvm1")
 	gt.Expect(err).NotTo(g.HaveOccurred())
@@ -259,6 +270,66 @@ func TestLink_bridgedAdoption(t *testing.T) {
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(primary.Attrs().MasterIndex).To(g.Equal(bridge.Attrs().Index), "back on the bridge")
 	gt.Eventually(func() error { return guest.reaches(segmentRouter + ":7") }, 5*time.Second).Should(g.Succeed())
+}
+
+// TestLink_bridgedLimitsTheBandwidth limits what a guest on a bridge sends and gets to 8
+// Mbit/s each: 2 MiB takes about two seconds either way, through the pacing of tap_in and
+// guest_in_l2.
+func TestLink_bridgedLimitsTheBandwidth(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	router := newSegment(t, 1500)
+
+	var routerSink net.Listener
+
+	gt.Expect(inNetns(router, func() error {
+		var err error
+		routerSink, err = net.Listen("tcp", segmentRouter+":9")
+
+		return err
+	})).To(g.Succeed())
+	t.Cleanup(func() { _ = routerSink.Close() })
+	sink(routerSink)
+
+	spec := bridgedGuest("nkvm1", guestMAC, "10.2.0.5")
+	spec.Limits = &chaindrive.Limits{OutBitsPerSecond: 8 << 20, InBitsPerSecond: 8 << 20}
+	guest := newVM(t, spec)
+	sink(guest.listen("10.2.0.5:9"))
+
+	const size = 2 << 20
+
+	var out time.Duration
+
+	gt.Eventually(func() error {
+		conn, err := guest.dial("tcp", "", segmentRouter+":9")
+		if err != nil {
+			return err
+		}
+
+		out, err = send(conn, size)
+
+		return err
+	}, 10*time.Second).Should(g.Succeed())
+	gt.Expect(out).To(g.BeNumerically("~", 2*time.Second, 700*time.Millisecond), "what the guest sends")
+
+	var in time.Duration
+
+	gt.Expect(inNetns(router, func() error {
+		conn, err := net.Dial("tcp", "10.2.0.5:9")
+		if err != nil {
+			return err
+		}
+
+		in, err = send(conn, size)
+
+		return err
+	})).To(g.Succeed())
+	gt.Expect(in).To(g.BeNumerically("~", 2*time.Second, 700*time.Millisecond), "what the guest gets")
 }
 
 // TestLink_bridgedPairDropsWithoutItsPrograms checks that a bridged pair drops traffic

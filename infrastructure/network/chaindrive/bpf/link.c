@@ -2049,6 +2049,21 @@ static __always_inline int l2_drop(enum counter counter)
 	return NETKIT_DROP_;
 }
 
+// l2_pass passes what the guest sends for its own neighbours and configuration:
+// ARP, neighbour discovery, MLD and the DHCP of a client. They take the
+// tokens of the packets a second of the guest as its IP does, so that a guest
+// cannot flood the segment with them.
+static __always_inline int l2_pass(struct __sk_buff *skb)
+{
+	struct limit_settings *lim = limit_settings();
+	struct limit_state *st = limit_state_of();
+
+	if (lim && st && lim->packets && !take(&st->packets_time, &st->packets_tokens, lim->packets))
+		return l2_drop(COUNTER_RATE_DROP_PACKETS);
+
+	return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+}
+
 static __always_inline int is_source(__u8 family, const __u8 *addr)
 {
 	struct lpm_key key;
@@ -2081,7 +2096,7 @@ static __noinline int l2_arp(struct __sk_buff *skb)
 	if (!(arp.spa == 0 && arp.oper == bpf_htons(1)) && !is_source(FAMILY_IPV4, (const __u8 *)&arp.spa))
 		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
 
-	return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+	return l2_pass(skb);
 }
 
 // l2_link_layer_options checks that each link-layer address option of a
@@ -2136,7 +2151,7 @@ static __noinline int l2_neighbour(struct __sk_buff *skb, const struct packet *p
 		if (!is_unspecified(pkt->saddr) && !is_ipv6_link_local(pkt->saddr) &&
 		    !is_source(FAMILY_IPV6, pkt->saddr))
 			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
-		return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+		return l2_pass(skb);
 	case ICMPV6_ROUTER_SOLICIT_:
 	case ICMPV6_NEIGH_SOLICIT_:
 	case ICMPV6_NEIGH_ADVERT_:
@@ -2164,7 +2179,38 @@ static __noinline int l2_neighbour(struct __sk_buff *skb, const struct packet *p
 			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
 	}
 
-	return out_pass(skb, COUNTER_OUT_PASS_NEIGHBOUR);
+	return l2_pass(skb);
+}
+
+// l2_dhcp_client checks the DHCP and DHCPv6 of the guest as a client of a
+// server of the segment, which pkt holds: from no address or an address of
+// the guest, for the MAC of the guest, so that it cannot take the leases of
+// others; and DHCPv6 from a link-local address or an address of the guest. It
+// returns -1 for other packets, and otherwise the verdict.
+static __noinline int l2_dhcp_client(struct __sk_buff *skb, const struct packet *pkt)
+{
+	__u8 chaddr[ETH_ALEN_];
+
+	if (pkt->protocol != IPPROTO_UDP || pkt->fragment)
+		return -1;
+
+	if (pkt->family == FAMILY_IPV4 && pkt->sport == 68 && pkt->dport == 67) {
+		if (!is_unspecified(pkt->saddr) && !is_source(FAMILY_IPV4, pkt->saddr))
+			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+		// chaddr, at 28 bytes into the message, after the UDP header.
+		if (bpf_skb_load_bytes(skb, pkt->l4_offset + 8 + 28, chaddr, sizeof(chaddr)) < 0 ||
+		    !equal_config(chaddr, cfg.guest_mac, ETH_ALEN_))
+			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+		return l2_pass(skb);
+	}
+
+	if (pkt->family == FAMILY_IPV6 && pkt->sport == 546 && pkt->dport == 547) {
+		if (!is_ipv6_link_local(pkt->saddr) && !is_source(FAMILY_IPV6, pkt->saddr))
+			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+		return l2_pass(skb);
+	}
+
+	return -1;
 }
 
 // is_dhcp_server reports whether a packet answers DHCP or DHCPv6, as only the
@@ -2205,6 +2251,10 @@ int guest_out_l2(struct __sk_buff *skb)
 		return out_drop(&pkt, COUNTER_OUT_DROP_MALFORMED);
 
 	ret = l2_neighbour(skb, &pkt);
+	if (ret >= 0)
+		return ret;
+
+	ret = l2_dhcp_client(skb, &pkt);
 	if (ret >= 0)
 		return ret;
 
@@ -2330,6 +2380,15 @@ static __always_inline int in_deliver(struct __sk_buff *skb)
 	return bpf_redirect(cfg.tap_ifindex, 0);
 }
 
+// is_dhcp_answer reports whether a packet answers the DHCP or DHCPv6 of a
+// client.
+static __always_inline int is_dhcp_answer(const struct packet *pkt)
+{
+	return pkt->protocol == IPPROTO_UDP && !pkt->fragment &&
+	       ((pkt->family == FAMILY_IPV4 && pkt->sport == 67 && pkt->dport == 68) ||
+		(pkt->family == FAMILY_IPV6 && pkt->sport == 547 && pkt->dport == 546));
+}
+
 // is_neighbour_message reports whether an ICMPv6 packet is neighbour
 // discovery or MLD, which the guest needs from its segment whatever it asked
 // for.
@@ -2378,7 +2437,9 @@ int guest_in_l2(struct __sk_buff *skb)
 		return NETKIT_DROP_;
 	}
 
-	if (is_neighbour_message(&pkt))
+	// Neighbour discovery, MLD and the answers of the DHCP servers of the
+	// segment reach the guest whatever it asked for.
+	if (is_neighbour_message(&pkt) || is_dhcp_answer(&pkt))
 		return in_deliver(skb);
 
 	// A guest that gets replies only gets those of the connections that it
