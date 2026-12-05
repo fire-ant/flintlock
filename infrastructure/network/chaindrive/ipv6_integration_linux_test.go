@@ -226,6 +226,11 @@ func TestLink_ingressRepliesOnly(t *testing.T) {
 	echo(guest.listen("10.1.0.5:7000"), "")
 	echo(guest.listen("["+guestAddress6+"]:7000"), "")
 
+	// The multicast of the host on the link, such as its MLD reports, is no unsolicited
+	// traffic: nothing reaches the guest unasked before anything tries.
+	time.Sleep(2 * time.Second)
+	gt.Expect(guest.counters().InDropUnsolicited).To(g.BeZero())
+
 	for _, remote := range []string{serviceIPv4 + ":7", "[" + internetServer6 + "]:7", internetServer + ":7"} {
 		conn, err := guest.dial("tcp", "", remote)
 		gt.Expect(err).NotTo(g.HaveOccurred(), remote)

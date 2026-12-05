@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [37]uint64
+	Values [38]uint64
 }
 
 type linkbpfDropEvent struct {
@@ -49,6 +49,20 @@ type linkbpfFlowKey struct {
 	Pad       uint16
 	Guest     [16]uint8
 	Peer      [16]uint8
+}
+
+type linkbpfLearnedKey struct {
+	_      structs.HostLayout
+	Family uint8
+	Pad    [3]uint8
+	Addr   [16]uint8
+}
+
+type linkbpfLearnedValue struct {
+	_       structs.HostLayout
+	Expires uint64
+	Rule    linkbpfRule
+	_       [4]byte
 }
 
 type linkbpfLimitSettings struct {
@@ -166,6 +180,7 @@ const (
 	linkbpfMapEventBudget     = "event_budget"
 	linkbpfMapEvents          = "events"
 	linkbpfMapFlows           = "flows"
+	linkbpfMapLearned         = "learned"
 	linkbpfMapLimitState      = "limit_state"
 	linkbpfMapLimits          = "limits"
 	linkbpfMapMasqConfig      = "masq_config"
@@ -240,6 +255,7 @@ type linkbpfMapSpecs struct {
 	EventBudget *ebpf.MapSpec `ebpf:"event_budget"`
 	Events      *ebpf.MapSpec `ebpf:"events"`
 	Flows       *ebpf.MapSpec `ebpf:"flows"`
+	Learned     *ebpf.MapSpec `ebpf:"learned"`
 	LimitState  *ebpf.MapSpec `ebpf:"limit_state"`
 	Limits      *ebpf.MapSpec `ebpf:"limits"`
 	MasqConfig  *ebpf.MapSpec `ebpf:"masq_config"`
@@ -282,6 +298,7 @@ type linkbpfMaps struct {
 	EventBudget *ebpf.Map `ebpf:"event_budget"`
 	Events      *ebpf.Map `ebpf:"events"`
 	Flows       *ebpf.Map `ebpf:"flows"`
+	Learned     *ebpf.Map `ebpf:"learned"`
 	LimitState  *ebpf.Map `ebpf:"limit_state"`
 	Limits      *ebpf.Map `ebpf:"limits"`
 	MasqConfig  *ebpf.Map `ebpf:"masq_config"`
@@ -298,6 +315,7 @@ func (m *linkbpfMaps) Close() error {
 		m.EventBudget,
 		m.Events,
 		m.Flows,
+		m.Learned,
 		m.LimitState,
 		m.Limits,
 		m.MasqConfig,

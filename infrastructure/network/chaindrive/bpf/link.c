@@ -114,6 +114,7 @@
 #define AF_INET_ 2
 #define AF_INET6_ 10
 #define MAX_OUT_FLOWS 16384
+#define MAX_LEARNED 4096
 
 enum family {
 	FAMILY_IPV4 = 4,
@@ -175,6 +176,8 @@ enum counter {
 	COUNTER_RATE_DROP_IN_BANDWIDTH,
 	COUNTER_RATE_DROP_PACKETS,
 	COUNTER_RATE_DROP_CONNECTIONS,
+	// what the guest sent to an address that a rule by name let it learn
+	COUNTER_OUT_PASS_LEARNED,
 	COUNTER_MAX,
 };
 
@@ -370,6 +373,27 @@ struct {
 	__type(key, struct flow_key);
 	__type(value, __u64);
 } out_flows SEC(".maps");
+
+// An address that the guest learned from the answer of a resolver for a name
+// that a rule of its policy allows, with the ports of the rule, until the time
+// to live of the answer runs out.
+struct learned_key {
+	__u8 family;
+	__u8 pad[3];
+	__u8 addr[16];
+};
+
+struct learned_value {
+	__u64 expires; // bpf_ktime_get_ns
+	struct rule rule;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, MAX_LEARNED);
+	__type(key, struct learned_key);
+	__type(value, struct learned_value);
+} learned SEC(".maps");
 
 // Drop events, for those who watch the link. Nobody reading costs nothing
 // but the space: a full buffer loses events, and counts them.
@@ -1808,6 +1832,27 @@ static __always_inline int answers_guest(const struct packet *pkt)
 	return 1;
 }
 
+// learned_allows reports whether the guest learned the destination of a packet
+// from a resolver, for its ports, and the time to live has not run out.
+static __attribute__((noinline)) int learned_allows(const struct packet *pkt)
+{
+	struct learned_key key = {};
+	struct learned_value *entry;
+
+	key.family = pkt->family;
+	__builtin_memcpy(key.addr, pkt->daddr, 16);
+
+	entry = bpf_map_lookup_elem(&learned, &key);
+	if (!entry || bpf_ktime_get_ns() > entry->expires)
+		return 0;
+
+	if (entry->rule.nports == 0)
+		return 1;
+
+	return !pkt->fragment && pkt->has_ports && !pkt->is_icmp &&
+	       port_allowed(&entry->rule, pkt->protocol, pkt->dport);
+}
+
 SEC("netkit/peer")
 int guest_out(struct __sk_buff *skb)
 {
@@ -1846,11 +1891,18 @@ int guest_out(struct __sk_buff *skb)
 
 	lpm_key(&key, pkt.family, pkt.daddr);
 	rule = bpf_map_lookup_elem(&rules, &key);
+
+	if (rule && rule->action == ACTION_BLOCK)
+		return out_drop(&pkt, COUNTER_OUT_DROP_BLOCKED);
+
+	// An address of a name that a rule allows, which the guest resolved,
+	// passes for the ports of the rule. A block, such as of the metadata
+	// services, decides before it.
+	if (learned_allows(&pkt))
+		return out_forward(skb, &pkt, COUNTER_OUT_PASS_LEARNED);
+
 	if (!rule)
 		return out_drop(&pkt, COUNTER_OUT_DROP_DENIED);
-
-	if (rule->action == ACTION_BLOCK)
-		return out_drop(&pkt, COUNTER_OUT_DROP_BLOCKED);
 
 	if (rule->action == ACTION_ALLOW) {
 		if (rule->nports == 0)
@@ -1919,6 +1971,15 @@ int guest_in(struct __sk_buff *skb)
 	}
 	if (ret < 0) {
 		drop(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, &pkt);
+		return NETKIT_DROP_;
+	}
+
+	// Multicast that the host sends on the link of the primary, such as the
+	// MLD reports of its link-local address, is not for the guest: a routed
+	// link carries none. It is dropped without an event.
+	if ((pkt.family == FAMILY_IPV6 && pkt.daddr[0] == 0xff) ||
+	    (pkt.family == FAMILY_IPV4 && (pkt.daddr[0] & 0xf0) == 0xe0)) {
+		count(COUNTER_IN_DROP_PROTOCOL);
 		return NETKIT_DROP_;
 	}
 

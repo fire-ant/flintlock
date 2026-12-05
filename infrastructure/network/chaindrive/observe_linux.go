@@ -31,6 +31,7 @@ var counterNames = [...]string{
 	"out_bytes", "in_bytes", "event_skipped", "event_lost",
 	"in_drop_unsolicited", "fwd6_out", "fwd6_in", "ndp_proxy",
 	"rate_drop_out_bandwidth", "rate_drop_in_bandwidth", "rate_drop_packets", "rate_drop_connections",
+	"out_pass_learned",
 }
 
 // ByName returns the counters by their names, such as out_drop_denied.
@@ -56,6 +57,7 @@ func (c Counters) values() [len(counterNames)]uint64 {
 		c.OutBytes, c.InBytes, c.EventSkipped, c.EventLost,
 		c.InDropUnsolicited, c.Fwd6Out, c.Fwd6In, c.NDPProxy,
 		c.RateDropOutBandwidth, c.RateDropInBandwidth, c.RateDropPackets, c.RateDropConnections,
+		c.OutPassLearned,
 	}
 }
 
@@ -84,10 +86,21 @@ type NATEntry struct {
 	Idle time.Duration
 }
 
+// LearnedAddress is an address that a guest learned from a resolver, for the name of a
+// rule of its policy.
+type LearnedAddress struct {
+	Addr  netip.Addr
+	Ports []PortRange
+	// ExpiresIn is the time left until the time to live runs out.
+	ExpiresIn time.Duration
+}
+
 // LinkState is what a link keeps of its traffic.
 type LinkState struct {
 	Counters Counters
 	Flows    []Flow
+	// Learned are the addresses that the guest learned and may still reach.
+	Learned []LearnedAddress
 	// FlowCapacity is how many flows the link tracks before the oldest go.
 	FlowCapacity int
 }
@@ -142,7 +155,45 @@ func ReadPinnedLink(pinDir string) (LinkState, error) {
 		return state, fmt.Errorf("reading the flows: %w", err)
 	}
 
-	return state, nil
+	state.Learned, err = readLearned(pinDir, now)
+
+	return state, err
+}
+
+func readLearned(pinDir string, now uint64) ([]LearnedAddress, error) {
+	learned, err := loadPinnedReadOnly(pinDir, pinLearned)
+	if err != nil {
+		return nil, err
+	}
+	defer learned.Close()
+
+	var (
+		key   linkbpfLearnedKey
+		value linkbpfLearnedValue
+		addrs []LearnedAddress
+	)
+
+	entries := learned.Iterate()
+	for entries.Next(&key, &value) {
+		if value.Expires <= now {
+			continue
+		}
+
+		address := LearnedAddress{Addr: keyAddr(key.Family, key.Addr), ExpiresIn: time.Duration(value.Expires - now)}
+
+		for i := range min(int(value.Rule.Nports), len(value.Rule.Ports)) {
+			port := value.Rule.Ports[i]
+			address.Ports = append(address.Ports, PortRange{Protocol: port.Protocol, First: port.First, Last: port.Last})
+		}
+
+		addrs = append(addrs, address)
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("reading the learned addresses: %w", err)
+	}
+
+	return addrs, nil
 }
 
 // ReadPinnedMasquerade reads the counters and connections of the masquerade pinned in

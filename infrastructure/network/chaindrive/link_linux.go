@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -88,6 +89,8 @@ type Counters struct {
 	RateDropInBandwidth  uint64
 	RateDropPackets      uint64
 	RateDropConnections  uint64
+	// What the guest sent to an address that a rule by name let it learn.
+	OutPassLearned uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -763,6 +766,39 @@ func (l *Link) route(prefix netip.Prefix) *netlink.Route {
 	}
 }
 
+// Learn lets the guest reach an address that it resolved, for the ports of the rule that
+// allowed its name, until the time to live runs out. A link learns at most 4096 addresses,
+// and the oldest go first.
+func (l *Link) Learn(addr netip.Addr, ports []PortRange, ttl time.Duration) error {
+	if len(ports) > MaxPortRanges {
+		return fmt.Errorf("%w: %d port ranges", errInvalidSpec, len(ports))
+	}
+
+	key := linkbpfLearnedKey{Family: familyIPv4}
+	if addr.Is4() {
+		raw := addr.As4()
+		copy(key.Addr[:], raw[:])
+	} else {
+		key.Family, key.Addr = familyIPv6, addr.As16()
+	}
+
+	value := linkbpfLearnedValue{Expires: monotonicNow() + uint64(ttl)}
+	value.Rule = ruleValue(&compiledRule{action: actionAllow, ports: ports})
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return errClosed
+	}
+
+	if err := l.objs.Learned.Update(key, value, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("learning %s: %w", addr, err)
+	}
+
+	return nil
+}
+
 // settings are the limits as the programs read them.
 func (l *Limits) settings() linkbpfLimitSettings {
 	if l == nil {
@@ -898,7 +934,7 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		OutBytes: total[25], InBytes: total[26], EventSkipped: total[27], EventLost: total[28],
 		InDropUnsolicited: total[29], Fwd6Out: total[30], Fwd6In: total[31], NDPProxy: total[32],
 		RateDropOutBandwidth: total[33], RateDropInBandwidth: total[34], RateDropPackets: total[35],
-		RateDropConnections: total[36],
+		RateDropConnections: total[36], OutPassLearned: total[37],
 	}, nil
 }
 

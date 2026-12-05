@@ -329,6 +329,16 @@ too big: `guest_out` records each connection that the guest opens in
 it as `in_drop_unsolicited`. A guest with a public IPv6 address is then not
 reachable from the internet, as a masqueraded IPv4 guest is not.
 
+## Learned addresses
+
+`Link.Learn` lets a guest reach an address, for the ports of a rule, until a
+time to live runs out: the DNS proxy of the routed provider learns the
+addresses of the names that the rules of a guest allow, before it answers.
+`guest_out` passes a packet to a learned address after the rules, unless a
+block of the rules decides first, and counts it as `out_pass_learned`. The
+`learned` map is an LRU of 4096 addresses, pinned with the link, so what a
+guest learned outlives a restart of the process; `ReadPinnedLink` lists it.
+
 ## Limits of a guest
 
 `Spec.Limits`, which `UpdateLimits` changes while the guest runs, limits the
