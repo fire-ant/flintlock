@@ -21,8 +21,8 @@ What is in the spike:
 | Addresses | static, IPv4 tested; IPv6 generated but not tested in a guest |
 | Interfaces of a microVM on a routed network | one, the routed one |
 | Pinning in bpffs and adoption after a restart | yes |
-| Replacing the programs on an upgrade, make-before-break | no |
-| Removing the pins of microVMs that no longer exist, at start | no: only their delete removes them |
+| Replacing the programs on an upgrade, make-before-break | yes, in chaindrive's `Adopt`; not run across two real builds of flintlockd |
+| Removing the links and pins of microVMs that no longer exist, at start | yes |
 | Addresses from a CNI IPAM plugin, chained networks | no (ADR 1440) |
 
 ## Configuring a host
@@ -190,19 +190,37 @@ stateDiagram-v2
     [*] --> Pins: Attach
     Pins --> Adopt: the pin directory holds a link
     Pins --> Build: no pins
-    Adopt --> Held: the link is as the microVM needs it
-    Adopt --> Refused: it is not, and its primary is there
+    Adopt --> Held: completely pinned at this layout, the programs of this version in place
+    Adopt --> Replaced: not completely pinned, or another layout
+    Replaced --> Held: a new instance, make before break
+    Adopt --> Refused: devices, routes, frozen configuration or maps differ, and its primary is there
     Adopt --> Build: its primary is gone, and the stale pins go
     Build --> Held: Create, pinned
     Held --> [*]: Detach removes the pins and the link
     Refused --> Refused: the error names what differs, the link is left as it is
 ```
 
-Adopt checks that each pinned program is still attached to its device and
-hook, and runs the checks of `chaindrive.Link.Check` against the spec of the
-microVM: the devices, the routes, the programs, and the sources and rules in
-the maps. A link that does not match is never removed to recover, since the
-VMM of a running microVM uses it.
+Adopt, in chaindrive, has three outcomes:
+
+- **Take over** a link that is completely pinned at the layout of this
+  version. The programs of this version take the place of those that differ,
+  each with an atomic update of its link, so an upgraded flintlockd runs its
+  own programs and the guest keeps its connections and the maps their state.
+- **Replace** a link that is not completely pinned, or is pinned at another
+  layout. A new instance of the programs and maps is attached in front of the
+  old one, pinned beside it, and then takes the place of its pins. The flows
+  of the old instance are lost.
+- **Refuse** a link whose devices, routes, frozen configuration (the MAC of
+  the guest, its tenant mark, the indexes of its devices) or maps are not what
+  the microVM needs. It is never removed to recover, since the VMM of a
+  running microVM uses it.
+
+When flintlockd starts, before its API and controllers run, it lists the
+microVMs in its repository and sweeps the links of those that are not in it:
+the link, its pins and the namespace. Such links are left by a delete that
+stopped part way. A microVM marked deleted counts as live, since its delete
+detaches it, and a failure to list sweeps nothing, since a wrong empty list
+would cut off every running microVM.
 
 Pinning is split between the two packages:
 
@@ -211,30 +229,31 @@ Pinning is split between the two packages:
 | Pinning | what to pin and its names, refusing a directory that is not a bpffs or holds a link | the pin root, and one directory for each microVM |
 | Adoption | loading the pins and checking them | when to adopt, build again or refuse |
 | Removal | removing the pins in `Delete` and in the undo of `Create` | removing the pins of a deleted microVM; never the pin root for a microVM without a UID |
-| Upgrades (not done) | replacing the programs, and recording the layout of the maps in the pin directory | when to upgrade the links of a host |
-| Leftovers (not done) | listing pinned links | removing those of microVMs that no longer exist |
+| Upgrades | the layout version in the pin directory, replacing the programs of an adopted link, and replacing an instance of another layout make before break | none: a new flintlockd upgrades each link when it adopts it |
+| Leftovers | listing the pin directories of a pin root | sweeping those of microVMs that are not in the repository, when it starts |
 
 ## Limits
 
 - **One routed interface** for each microVM, with no other interface.
 - **Static addresses.** Addresses from a CNI IPAM plugin are in ADR 1440, not
   in the spike.
-- **No upgrades of the programs.** A new flintlockd adopts pinned links with
-  the programs that an older one loaded, and does not replace them. The pin
-  directory does not record the layout of the maps yet, so a change of the
-  layout is found only by the checks of the adoption, and such a link is left
-  as it is.
+- **Upgrades are tested within chaindrive**, with programs of another version
+  made by a test seam, not with two real builds of flintlockd.
+- **A replacement loses the flows** of the old instance: replies to
+  connections that the guest opened before it may be dropped, under an egress
+  policy that passes only replies.
 - **A link that is gone under a running microVM**, such as one an operator
   deleted, is built again in a new namespace, but the VMM stays on the tap of
   the old one until the microVM is created again.
-- **Pins of microVMs that no longer exist** are removed only by their delete.
 - **The guest must use netplan**, see above.
 
 ## Tests
 
 | Test | What it shows |
 | ---- | ------------- |
-| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, and detach after a restart; in a network and mount namespace of their own, with a bpffs of their own |
+| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; in a network and mount namespace of their own, with a bpffs of their own |
+| `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
+| `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
 | `core/steps/network/routed_test.go` | the attach and detach steps, the MAC kept for a link built again |
 | `core/plans/microvm_routed_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
 | `infrastructure/microvm/*/routed_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |

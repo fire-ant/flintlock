@@ -17,7 +17,7 @@ What the spike covers and what it does not:
 | Egress modes and stateful replies | 1433 | yes |
 | Bridged segment: L2 pair, tc redirects, guard with learning | 1434, 1438 | no |
 | Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes; run once with Cilium over IPv4 |
-| Pinning in bpffs and adoption after a restart | 1439 | yes, for routed links (`Spec.PinDir`, `Adopt`); not for chained adapters, upgrades or make-before-break |
+| Pinning in bpffs and adoption after a restart | 1439 | yes, for routed links (`Spec.PinDir`, `Adopt`), with a layout version, upgrades of the programs and make-before-break replacement; not for chained adapters |
 | API fields, CAPMVM and `fl` | 1436 | no |
 | A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | yes, through flintlockd: the routed provider ([`../routed`](../routed/README.md)) and its e2e boot both on Linux 7.2. The tests of this package use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
 
@@ -658,12 +658,19 @@ stateDiagram-v2
     state Adopting {
         direction LR
         find: Find the devices by name
-        loadpins: Load the pinned maps and links
-        hooks: Each link still on its device and hook
+        ending: End a replacement that stopped
+        layout: Read the layout version
+        loadpins: Load the pinned maps and links, each on its hook
+        upgrade: Same frozen configuration, put the programs of this version in place
+        replace: Or, for another layout, a new instance make before break
         checked: Check against the spec
-        find --> loadpins
-        loadpins --> hooks
-        hooks --> checked
+        find --> ending
+        ending --> layout
+        layout --> loadpins
+        layout --> replace
+        loadpins --> upgrade
+        upgrade --> checked
+        replace --> checked
     }
     Creating --> [*]: a step fails, the steps before it are undone
     Adopting --> [*]: the link does not match, it is left as it is
@@ -705,26 +712,49 @@ and the four maps of the link there (ADR 1439):
 | `map_rules` | the egress rules |
 | `map_flows` | the flows the guest started, for the replies |
 | `map_counters` | the counters |
+| `layout` | the layout version, pinned last, so it also marks a link that is completely pinned |
 
 A pinned link stays attached when the process that built it closes it or
 exits: the guest keeps its traffic, a spoofed source is still dropped, and
 the maps keep their state. `Create` refuses a pin directory that is not in a
 bpffs, or that holds a link already.
 
-`Adopt` takes over a pinned link with the spec it was built for. It finds the
-devices by name, loads the maps and links from their pins, checks that each
-link is still on its device and hook, and runs the checks of `Check`. The
-link of the `peer` program names the peer, in the namespace of the microVM,
-not the primary. A link that does not match is left as it is: `Adopt` never
-removes or replaces it. `Delete` removes the pins before the devices.
+`Adopt` takes over a pinned link with the spec it was built for:
+
+- A link **completely pinned at the layout of this version** is loaded from
+  its pins, and each link is checked to be still on its device and hook. The
+  frozen configuration of its programs must be the one of the spec. The
+  programs of this version then take the place of those that differ, each with
+  an update of its link, so the link never has no program. Two programs are
+  the same when their tags are, which leave out the maps. The guest keeps its
+  connections and the maps their state.
+- A link **not completely pinned, or pinned at another layout** gets a new
+  instance, make before break: the new programs are attached at the head of
+  each hook, in front of the old ones, so they decide from then on. They are
+  pinned in `next/` in the pin directory, and each pin then takes the place of
+  the old one with a rename, the layout version last. The flows of the old
+  instance are lost.
+- A link whose **devices, routes, frozen configuration or maps** are not what
+  the spec describes is refused and left as it is.
+
+A replacement that stopped part way, as after a crash, is ended by the next
+`Adopt`: a `next/` that is completely pinned is promoted, an incomplete one
+dropped. One complete instance stays attached and pinned throughout. The
+kernel frees a link whose last pin is gone after a grace period, so `Adopt`
+detaches released links of its programs on the hooks of the link, and waits
+for those it cannot open, before it checks the link.
+
+The link of the `peer` program names the peer, in the namespace of the
+microVM, not the primary. `Delete` removes the pins before the devices.
+`ListPinned` lists the pin directories of a pin root, for a caller that
+removes those of microVMs that no longer exist.
 
 The caller chooses the pin directory and decides when to adopt; flintlockd
 does that in its [routed provider](../routed/README.md#restarts-and-pinning).
 
-Not yet in the spike (ADR 1439): pinning adapters, recording the layout of
-the maps in the pin directory, replacing the programs of an adopted link on
-an upgrade without a gap, and building a new instance before removing one
-that does not match.
+Not yet in the spike (ADR 1439): pinning adapters. An adapter keeps the
+addresses and routes it moved from the device in memory, to give them back,
+which bpffs cannot hold, and no provider of flintlockd uses one yet.
 
 ## Running the tests
 
