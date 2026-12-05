@@ -46,6 +46,11 @@ type Spec struct {
 	// link has no Gateway, DHCP or Masquerade.
 	VRF    string
 	Bridge string
+	// LearnPrefixes are the prefixes of a bridged link that the guest may learn addresses of,
+	// for a segment of one tenant (ADR 1438): an address of them that the guest claims, in
+	// ARP, neighbour discovery or its traffic, is reported to ReadClaims, and becomes a
+	// source only when Bind binds it. A guest with them needs no address of its own.
+	LearnPrefixes []netip.Prefix
 	// GuestMAC is the MAC address of the virtio-net interface of the guest.
 	GuestMAC net.HardwareAddr
 	// Addresses are the static addresses of the guest. The link routes each
@@ -150,8 +155,12 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("%w: GuestMAC %q must be a unicast MAC other than the gateway's", errInvalidSpec, s.GuestMAC)
 	}
 
-	if len(s.Addresses) == 0 && len(s.Routed) == 0 {
+	if len(s.Addresses) == 0 && len(s.Routed) == 0 && len(s.LearnPrefixes) == 0 {
 		return errNoSource
+	}
+
+	if err := s.validateLearnPrefixes(); err != nil {
+		return err
 	}
 
 	if err := s.validateSources(); err != nil {
@@ -204,6 +213,39 @@ func (s *Spec) inName() string {
 	}
 
 	return "guest_in"
+}
+
+func (s *Spec) validateLearnPrefixes() error {
+	if len(s.LearnPrefixes) == 0 {
+		return nil
+	}
+
+	if !s.bridged() {
+		return fmt.Errorf("%w: only a bridged link learns addresses", errInvalidSpec)
+	}
+
+	if len(s.LearnPrefixes) > MaxLearnPrefixes {
+		return fmt.Errorf("%w: %d prefixes to learn, at most %d", errInvalidSpec, len(s.LearnPrefixes), MaxLearnPrefixes)
+	}
+
+	for _, prefix := range s.LearnPrefixes {
+		if err := validatePrefix(prefix); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// learns reports whether addr is in a prefix that the guest may learn addresses of.
+func (s *Spec) learns(addr netip.Addr) bool {
+	for _, prefix := range s.LearnPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // bridged reports whether the link is a port of a bridge.
@@ -318,6 +360,8 @@ func (s *Spec) validateSources() error {
 const (
 	sourceOwn    uint8 = 1
 	sourceShared uint8 = 2
+	// sourceLearned is an address that the guest learned and Bind bound (ADR 1438).
+	sourceLearned uint8 = 3
 )
 
 // sources returns the prefixes the guest can send from, with their values in the sources map.

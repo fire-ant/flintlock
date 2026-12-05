@@ -13,6 +13,14 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type linkbpfClaimEvent struct {
+	_      structs.HostLayout
+	Family uint8
+	Kind   uint8
+	Pad    [2]uint8
+	Addr   [16]uint8
+}
+
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
 	Values [44]uint64
@@ -199,30 +207,34 @@ type linkbpfRule struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	linkbpfMapCounters        = "counters"
-	linkbpfMapEventBudget     = "event_budget"
-	linkbpfMapEvents          = "events"
-	linkbpfMapFlows           = "flows"
-	linkbpfMapForwardsIn      = "forwards_in"
-	linkbpfMapForwardsOut     = "forwards_out"
-	linkbpfMapLearned         = "learned"
-	linkbpfMapLimitState      = "limit_state"
-	linkbpfMapLimits          = "limits"
-	linkbpfMapMasqConfig      = "masq_config"
-	linkbpfMapNatIn           = "nat_in"
-	linkbpfMapNatOut          = "nat_out"
-	linkbpfMapOutFlows        = "out_flows"
-	linkbpfMapRules           = "rules"
-	linkbpfMapSources         = "sources"
-	linkbpfProgDevIn          = "dev_in"
-	linkbpfProgGuestIn        = "guest_in"
-	linkbpfProgGuestInL2      = "guest_in_l2"
-	linkbpfProgGuestOut       = "guest_out"
-	linkbpfProgGuestOutL2     = "guest_out_l2"
-	linkbpfProgTapIn          = "tap_in"
-	linkbpfProgUplinkIn       = "uplink_in"
-	linkbpfVarCfg             = "cfg"
-	linkbpfVarUnusedDropEvent = "unused_drop_event"
+	linkbpfMapClaimBudget      = "claim_budget"
+	linkbpfMapClaims           = "claims"
+	linkbpfMapCounters         = "counters"
+	linkbpfMapEventBudget      = "event_budget"
+	linkbpfMapEvents           = "events"
+	linkbpfMapFlows            = "flows"
+	linkbpfMapForwardsIn       = "forwards_in"
+	linkbpfMapForwardsOut      = "forwards_out"
+	linkbpfMapLearnable        = "learnable"
+	linkbpfMapLearned          = "learned"
+	linkbpfMapLimitState       = "limit_state"
+	linkbpfMapLimits           = "limits"
+	linkbpfMapMasqConfig       = "masq_config"
+	linkbpfMapNatIn            = "nat_in"
+	linkbpfMapNatOut           = "nat_out"
+	linkbpfMapOutFlows         = "out_flows"
+	linkbpfMapRules            = "rules"
+	linkbpfMapSources          = "sources"
+	linkbpfProgDevIn           = "dev_in"
+	linkbpfProgGuestIn         = "guest_in"
+	linkbpfProgGuestInL2       = "guest_in_l2"
+	linkbpfProgGuestOut        = "guest_out"
+	linkbpfProgGuestOutL2      = "guest_out_l2"
+	linkbpfProgTapIn           = "tap_in"
+	linkbpfProgUplinkIn        = "uplink_in"
+	linkbpfVarCfg              = "cfg"
+	linkbpfVarUnusedClaimEvent = "unused_claim_event"
+	linkbpfVarUnusedDropEvent  = "unused_drop_event"
 )
 
 // loadLinkbpf returns the embedded CollectionSpec for linkbpf.
@@ -280,12 +292,15 @@ type linkbpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfMapSpecs struct {
+	ClaimBudget *ebpf.MapSpec `ebpf:"claim_budget"`
+	Claims      *ebpf.MapSpec `ebpf:"claims"`
 	Counters    *ebpf.MapSpec `ebpf:"counters"`
 	EventBudget *ebpf.MapSpec `ebpf:"event_budget"`
 	Events      *ebpf.MapSpec `ebpf:"events"`
 	Flows       *ebpf.MapSpec `ebpf:"flows"`
 	ForwardsIn  *ebpf.MapSpec `ebpf:"forwards_in"`
 	ForwardsOut *ebpf.MapSpec `ebpf:"forwards_out"`
+	Learnable   *ebpf.MapSpec `ebpf:"learnable"`
 	Learned     *ebpf.MapSpec `ebpf:"learned"`
 	LimitState  *ebpf.MapSpec `ebpf:"limit_state"`
 	Limits      *ebpf.MapSpec `ebpf:"limits"`
@@ -301,8 +316,9 @@ type linkbpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfVariableSpecs struct {
-	Cfg             *ebpf.VariableSpec `ebpf:"cfg"`
-	UnusedDropEvent *ebpf.VariableSpec `ebpf:"unused_drop_event"`
+	Cfg              *ebpf.VariableSpec `ebpf:"cfg"`
+	UnusedClaimEvent *ebpf.VariableSpec `ebpf:"unused_claim_event"`
+	UnusedDropEvent  *ebpf.VariableSpec `ebpf:"unused_drop_event"`
 }
 
 // linkbpfObjects contains all objects after they have been loaded into the kernel.
@@ -325,12 +341,15 @@ func (o *linkbpfObjects) Close() error {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfMaps struct {
+	ClaimBudget *ebpf.Map `ebpf:"claim_budget"`
+	Claims      *ebpf.Map `ebpf:"claims"`
 	Counters    *ebpf.Map `ebpf:"counters"`
 	EventBudget *ebpf.Map `ebpf:"event_budget"`
 	Events      *ebpf.Map `ebpf:"events"`
 	Flows       *ebpf.Map `ebpf:"flows"`
 	ForwardsIn  *ebpf.Map `ebpf:"forwards_in"`
 	ForwardsOut *ebpf.Map `ebpf:"forwards_out"`
+	Learnable   *ebpf.Map `ebpf:"learnable"`
 	Learned     *ebpf.Map `ebpf:"learned"`
 	LimitState  *ebpf.Map `ebpf:"limit_state"`
 	Limits      *ebpf.Map `ebpf:"limits"`
@@ -344,12 +363,15 @@ type linkbpfMaps struct {
 
 func (m *linkbpfMaps) Close() error {
 	return _LinkbpfClose(
+		m.ClaimBudget,
+		m.Claims,
 		m.Counters,
 		m.EventBudget,
 		m.Events,
 		m.Flows,
 		m.ForwardsIn,
 		m.ForwardsOut,
+		m.Learnable,
 		m.Learned,
 		m.LimitState,
 		m.Limits,
@@ -366,8 +388,9 @@ func (m *linkbpfMaps) Close() error {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfVariables struct {
-	Cfg             *ebpf.Variable `ebpf:"cfg"`
-	UnusedDropEvent *ebpf.Variable `ebpf:"unused_drop_event"`
+	Cfg              *ebpf.Variable `ebpf:"cfg"`
+	UnusedClaimEvent *ebpf.Variable `ebpf:"unused_claim_event"`
+	UnusedDropEvent  *ebpf.Variable `ebpf:"unused_drop_event"`
 }
 
 // linkbpfPrograms contains all programs after they have been loaded into the kernel.

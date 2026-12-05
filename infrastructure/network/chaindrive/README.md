@@ -624,18 +624,61 @@ ports, which changes as links come and go: give the bridge a fixed MAC.
 | --- | --- | --- |
 | Neighbours of a guest | The host only | Every guest on the bridge |
 | Broadcast, multicast, ARP and ND between guests | Dropped by the adapter | Carried; ARP and ND checked against the MAC and sources of the guest |
-| Guest addresses | Set by the caller, or allocated by flintlockd on a network that allocates; each is a host route | Static, from the caller |
+| Guest addresses | Set by the caller, or allocated by flintlockd on a network that allocates; each is a host route | Static, from the caller, or learned from DHCP and SLAAC of a segment of one tenant |
 | Virtual IPs | Routes, moved by BGP or by the layer above flintlock | Gratuitous ARP within one L2 domain, for a shared address of the guest |
 | Across racks | Yes, the fabric carries the routes | Only as far as the L2 domain reaches |
 | Bare-metal nodes in the same cluster | On the routed fabric | On the same VLAN or VNI |
 | DHCP and SLAAC in the guest | DHCP for IPv4, answered by the adapter for its own guest; no SLAAC | From a server or router on the segment |
 | Masquerade, port forwards, DNS proxy | Yes | No: the segment has its own router |
 
-Not done: the learning of addresses on single-tenant segments (ADR 1438). A
-bridged guest has the addresses of its spec. It may use DHCP or DHCPv6 of the
-segment, whose server must give it one of them; another address that it takes
-from a server, or an IPv6 address that it makes itself with SLAAC from the
-prefix of a router advertisement, reaches nobody.
+### Learning the addresses of a guest
+
+A bridged guest has the addresses of its spec, and, with
+`Spec.LearnPrefixes`, those of its segment that it takes with DHCP or SLAAC,
+for a segment of one tenant (ADR 1438). A claim of the guest to an address of
+those prefixes that is not a source binds nothing: the caller probes the guest
+for it, and binds it only when the guest answers.
+
+```mermaid
+sequenceDiagram
+    participant G as guest
+    participant O as guest_out_l2
+    participant C as claims (ring buffer)
+    participant F as flintlockd
+    participant I as guest_in_l2
+    G->>O: ARP, a solicitation or traffic from 10.2.0.7
+    O->>O: in learnable, not a source: dropped
+    O->>C: claim 10.2.0.7, announce
+    C->>F: the claim
+    F->>F: not never-bound, no other guest of the network has it
+    F->>I: Probe: ARP request from no address, or a solicitation from fe80::ff:fe00:ffe
+    I->>G: the probe, to the guest only
+    G->>O: ARP reply or advertisement for 10.2.0.7
+    O->>C: claim 10.2.0.7, reply
+    C->>F: the answer, within two seconds of the probe
+    F->>O: Bind: 10.2.0.7 is a source
+```
+
+- **Claims.** `guest_out_l2` reports an address of the `learnable` prefixes
+  that is not a source, from an ARP request or reply, a neighbour
+  solicitation or advertisement, or IP traffic, to the `claims` ring buffer,
+  at most 64 a second, and drops what claimed it as before. The guest's own
+  checks for duplicates, an ARP probe or a solicitation from no address, are
+  no claims. `ReadClaims` reads them.
+- **Probes.** `Probe` sends an ARP request from no address, or a neighbour
+  solicitation from a link-local address that a guest still checking the
+  address for duplicates does not take for one, from `ProbeMAC`, through the
+  primary, so that the guest alone gets it. Its answer is a claim of the
+  kind `ClaimReply`.
+- **Sources.** `Bind` adds the address to `sources` as learned, up to 16 for
+  each guest; `LearnedSources` and `ReadPinnedLink` list them. They are pinned
+  with the link, so an adoption keeps them, and checks that they are in the
+  prefixes to learn of the spec, which must be those of the link.
+
+What the probe shows is that the guest holds the address, not that no other
+host of the segment does: the DHCP server of the segment, or the duplicate
+detection of the guest, decides that. A learned address has no lifetime: it
+stays with the link, and a link that is built again learns again.
 
 ## Chained mode: another CNI owns the link
 

@@ -22,7 +22,7 @@ go run github.com/cilium/ebpf/cmd/bpf2go \
 	-go-package chaindrive \
 	-target bpfel,bpfeb \
 	-type lpm_key -type rule -type flow_key -type counter_values \
-	-type masq_settings -type nat_out_key -type nat_in_key -type nat_target -type drop_event -type limit_settings -type learned_key -type learned_value -type forward_in_key -type forward_target -type forward_out_key \
+	-type masq_settings -type nat_out_key -type nat_in_key -type nat_target -type drop_event -type limit_settings -type learned_key -type learned_value -type forward_in_key -type forward_target -type forward_out_key -type claim_event \
 	-cc clang \
 	-cflags "-O2 -g -Wall -Werror -I${BPF_INCLUDE}" \
 	linkbpf bpf/link.c

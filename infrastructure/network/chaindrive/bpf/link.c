@@ -228,6 +228,22 @@ const struct drop_event *unused_drop_event __attribute__((unused));
 // counter and not a ring buffer.
 #define EVENTS_PER_SECOND 256
 
+// A claim of the guest of a bridged link to an address that it may learn (ADR
+// 1438): an address of a learnable prefix that is not a source, from an
+// announcement or traffic of the guest, or from its answer to a probe.
+struct claim_event {
+	__u8 family;
+	__u8 kind;
+	__u8 pad[2];
+	__u8 addr[16];
+};
+
+#define CLAIM_ANNOUNCE 0 // an ARP request or traffic from the address
+#define CLAIM_REPLY 1	 // an ARP reply or a neighbour advertisement
+
+#define CLAIMS_PER_SECOND 64
+#define MAX_LEARNABLE 16
+
 struct event_budget {
 	__u64 second;
 	__u32 used;
@@ -429,6 +445,30 @@ struct {
 	__type(key, __u32);
 	__type(value, struct event_budget);
 } event_budget SEC(".maps");
+
+// The prefixes that the guest of a bridged link may learn addresses of, the
+// claims to them that userspace probes, and the budget of a second of claims.
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__uint(max_entries, MAX_LEARNABLE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct lpm_key);
+	__type(value, __u8);
+} learnable SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 16 * 1024);
+} claims SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct event_budget);
+} claim_budget SEC(".maps");
+
+const struct claim_event *unused_claim_event __attribute__((unused));
 
 // The masquerade of a network: host-level state, which the links of the
 // network and uplink_in share. The configuration is not frozen, so that the
@@ -2078,6 +2118,48 @@ static __always_inline int is_ipv6_link_local(const __u8 *addr)
 	return addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80;
 }
 
+// claim reports a claim of the guest to an address of a learnable prefix that
+// is not a source, within the budget of the second. Userspace decides whether
+// to probe the guest for it, and binds it only when the guest answers.
+static __noinline void claim(__u8 family, const __u8 *addr, __u8 kind)
+{
+	struct event_budget *budget;
+	struct claim_event *event;
+	struct lpm_key key;
+	__u32 zero = 0;
+	__u64 second = bpf_ktime_get_ns() / 1000000000ULL;
+
+	lpm_key(&key, family, addr);
+	if (!bpf_map_lookup_elem(&learnable, &key) || bpf_map_lookup_elem(&sources, &key))
+		return;
+
+	budget = bpf_map_lookup_elem(&claim_budget, &zero);
+	if (!budget)
+		return;
+
+	if (budget->second != second) {
+		budget->second = second;
+		budget->used = 0;
+	}
+
+	if (budget->used >= CLAIMS_PER_SECOND)
+		return;
+
+	budget->used++;
+
+	event = bpf_ringbuf_reserve(&claims, sizeof(*event), 0);
+	if (!event)
+		return;
+
+	event->family = family;
+	event->kind = kind;
+	event->pad[0] = 0;
+	event->pad[1] = 0;
+	__builtin_memcpy(event->addr, key.addr, 16);
+
+	bpf_ringbuf_submit(event, 0);
+}
+
 // l2_arp checks the ARP of the guest: a request or reply for IPv4 over
 // Ethernet, from the MAC of the guest and an address of it, or a probe from no
 // address.
@@ -2093,8 +2175,11 @@ static __noinline int l2_arp(struct __sk_buff *skb)
 	if (!equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
 		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
 
-	if (!(arp.spa == 0 && arp.oper == bpf_htons(1)) && !is_source(FAMILY_IPV4, (const __u8 *)&arp.spa))
+	if (!(arp.spa == 0 && arp.oper == bpf_htons(1)) && !is_source(FAMILY_IPV4, (const __u8 *)&arp.spa)) {
+		claim(FAMILY_IPV4, (const __u8 *)&arp.spa,
+		      arp.oper == bpf_htons(2) ? CLAIM_REPLY : CLAIM_ANNOUNCE);
 		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+	}
 
 	return l2_pass(skb);
 }
@@ -2164,8 +2249,12 @@ static __noinline int l2_neighbour(struct __sk_buff *skb, const struct packet *p
 	// come from no address, to detect a duplicate, without a link-layer
 	// address.
 	if (!is_ipv6_link_local(pkt->saddr) && !is_source(FAMILY_IPV6, pkt->saddr) &&
-	    !(is_unspecified(pkt->saddr) && pkt->icmp_type != ICMPV6_NEIGH_ADVERT_))
+	    !(is_unspecified(pkt->saddr) && pkt->icmp_type != ICMPV6_NEIGH_ADVERT_)) {
+		// A guest answers a solicitation from the address that it was asked for.
+		claim(FAMILY_IPV6, pkt->saddr,
+		      pkt->icmp_type == ICMPV6_NEIGH_ADVERT_ ? CLAIM_REPLY : CLAIM_ANNOUNCE);
 		return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+	}
 
 	options = l2_link_layer_options(skb, pkt->l4_offset + (pkt->icmp_type == ICMPV6_ROUTER_SOLICIT_ ? 8 : 24));
 	if (options < 0 || (options > 0 && is_unspecified(pkt->saddr)))
@@ -2175,8 +2264,10 @@ static __noinline int l2_neighbour(struct __sk_buff *skb, const struct packet *p
 	if (pkt->icmp_type == ICMPV6_NEIGH_ADVERT_) {
 		if (bpf_skb_load_bytes(skb, pkt->l4_offset + 8, target, sizeof(target)) < 0)
 			return l2_drop(COUNTER_OUT_DROP_L2);
-		if (!is_ipv6_link_local(target) && !is_source(FAMILY_IPV6, target))
+		if (!is_ipv6_link_local(target) && !is_source(FAMILY_IPV6, target)) {
+			claim(FAMILY_IPV6, target, CLAIM_REPLY);
 			return l2_drop(COUNTER_OUT_DROP_NEIGHBOUR);
+		}
 	}
 
 	return l2_pass(skb);
@@ -2260,6 +2351,10 @@ int guest_out_l2(struct __sk_buff *skb)
 
 	if (is_dhcp_server(&pkt))
 		return out_drop(&pkt, COUNTER_OUT_DROP_ROUTER);
+
+	// Traffic from an address that the guest may learn claims it; egress drops
+	// it until the address is bound.
+	claim(pkt.family, pkt.saddr, CLAIM_ANNOUNCE);
 
 	return egress(skb, &pkt);
 }

@@ -648,6 +648,12 @@ func (l *Link) load() error {
 		return errors.Join(fmt.Errorf("writing the limits: %w", err), l.objs.Close())
 	}
 
+	for _, prefix := range l.spec.LearnPrefixes {
+		if err := l.objs.Learnable.Update(lpmKey(prefix), uint8(1), ebpf.UpdateNoExist); err != nil {
+			return errors.Join(fmt.Errorf("adding the prefix %s to learn: %w", prefix, err), l.objs.Close())
+		}
+	}
+
 	return nil
 }
 
@@ -1357,8 +1363,31 @@ func (l *Link) checkMaps() error {
 		sources[lpmKey(source)] = value
 	}
 
+	// The addresses that the guest learned are sources too, in its prefixes to learn.
+	learned, err := l.learnedSources()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errCheck, err)
+	}
+
+	for _, addr := range learned {
+		if !l.spec.learns(addr) {
+			return fmt.Errorf("%w: learned source %s is not in a prefix to learn", errCheck, addr)
+		}
+
+		sources[lpmKey(hostPrefix(addr))] = sourceLearned
+	}
+
 	if err := checkMap(l.objs.Sources, sources); err != nil {
 		return fmt.Errorf("%w: sources: %w", errCheck, err)
+	}
+
+	learnable := make(map[linkbpfLpmKey]uint8, len(l.spec.LearnPrefixes))
+	for _, prefix := range l.spec.LearnPrefixes {
+		learnable[lpmKey(prefix)] = 1
+	}
+
+	if err := checkMap(l.objs.Learnable, learnable); err != nil {
+		return fmt.Errorf("%w: prefixes to learn: %w", errCheck, err)
 	}
 
 	rules := make(map[linkbpfLpmKey]linkbpfRule, len(l.rules))

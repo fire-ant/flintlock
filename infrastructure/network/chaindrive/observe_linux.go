@@ -103,6 +103,9 @@ type LinkState struct {
 	Flows    []Flow
 	// Learned are the addresses that the guest learned and may still reach.
 	Learned []LearnedAddress
+	// LearnedSources are the addresses that the guest of a bridged link learned and may send
+	// from (ADR 1438).
+	LearnedSources []netip.Addr
 	// FlowCapacity is how many flows the link tracks before the oldest go.
 	FlowCapacity int
 }
@@ -159,7 +162,17 @@ func ReadPinnedLink(pinDir string) (LinkState, error) {
 		return state, fmt.Errorf("reading the flows: %w", err)
 	}
 
-	state.Learned, err = readLearned(pinDir, now)
+	if state.Learned, err = readLearned(pinDir, now); err != nil {
+		return state, err
+	}
+
+	sources, err := loadPinnedReadOnly(pinDir, pinSources)
+	if err != nil {
+		return state, err
+	}
+	defer sources.Close()
+
+	state.LearnedSources, err = readLearnedSources(sources)
 
 	return state, err
 }
