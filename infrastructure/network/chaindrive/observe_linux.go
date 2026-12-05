@@ -31,7 +31,7 @@ var counterNames = [...]string{
 	"out_bytes", "in_bytes", "event_skipped", "event_lost",
 	"in_drop_unsolicited", "fwd6_out", "fwd6_in", "ndp_proxy",
 	"rate_drop_out_bandwidth", "rate_drop_in_bandwidth", "rate_drop_packets", "rate_drop_connections",
-	"out_pass_learned",
+	"out_pass_learned", "forward_in",
 }
 
 // ByName returns the counters by their names, such as out_drop_denied.
@@ -57,7 +57,7 @@ func (c Counters) values() [len(counterNames)]uint64 {
 		c.OutBytes, c.InBytes, c.EventSkipped, c.EventLost,
 		c.InDropUnsolicited, c.Fwd6Out, c.Fwd6In, c.NDPProxy,
 		c.RateDropOutBandwidth, c.RateDropInBandwidth, c.RateDropPackets, c.RateDropConnections,
-		c.OutPassLearned,
+		c.OutPassLearned, c.ForwardIn,
 	}
 }
 
@@ -109,6 +109,8 @@ type LinkState struct {
 type MasqueradeState struct {
 	Counters Counters
 	Entries  []NATEntry
+	// Forwards are the port forwards: of the link, or all.
+	Forwards []PortForward
 	// Capacity is how many connections the masquerade maps before the oldest go.
 	Capacity int
 }
@@ -245,7 +247,41 @@ func ReadPinnedMasquerade(pinDir string, primaryIndex int) (MasqueradeState, err
 		return state, fmt.Errorf("reading the connections of the masquerade: %w", err)
 	}
 
-	return state, nil
+	state.Forwards, err = readForwards(pinDir, primaryIndex)
+
+	return state, err
+}
+
+func readForwards(pinDir string, primaryIndex int) ([]PortForward, error) {
+	forwards, err := loadPinnedReadOnly(pinDir, pinFwdIn)
+	if err != nil {
+		return nil, err
+	}
+	defer forwards.Close()
+
+	var (
+		key    linkbpfForwardInKey
+		target linkbpfForwardTarget
+		list   []PortForward
+	)
+
+	entries := forwards.Iterate()
+	for entries.Next(&key, &target) {
+		if primaryIndex != 0 && int(target.PrimaryIfindex) != primaryIndex {
+			continue
+		}
+
+		list = append(list, PortForward{
+			Protocol: key.Protocol, Port: key.Port, Guest: beAddr(target.Guest), GuestPort: target.GuestPort,
+			PrimaryIndex: int(target.PrimaryIfindex),
+		})
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("reading the port forwards: %w", err)
+	}
+
+	return list, nil
 }
 
 // DropEvent is a packet or frame that a link dropped.

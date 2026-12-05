@@ -3,6 +3,7 @@ package chaindrive
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ const (
 	pinMasqConfig = "map_masq_config"
 	pinNatOut     = "map_nat_out"
 	pinNatIn      = "map_nat_in"
+	pinFwdIn      = "map_forwards_in"
+	pinFwdOut     = "map_forwards_out"
 )
 
 // minNATPorts is the fewest ports that a masquerade takes outside the ephemeral ports of the
@@ -60,15 +63,18 @@ type MasqueradeSpec struct {
 
 // masqueradeObjects are the program and maps of a masquerade.
 type masqueradeObjects struct {
-	UplinkIn   *ebpf.Program `ebpf:"uplink_in"`
-	MasqConfig *ebpf.Map     `ebpf:"masq_config"`
-	NatOut     *ebpf.Map     `ebpf:"nat_out"`
-	NatIn      *ebpf.Map     `ebpf:"nat_in"`
-	Counters   *ebpf.Map     `ebpf:"counters"`
+	UplinkIn    *ebpf.Program `ebpf:"uplink_in"`
+	MasqConfig  *ebpf.Map     `ebpf:"masq_config"`
+	NatOut      *ebpf.Map     `ebpf:"nat_out"`
+	NatIn       *ebpf.Map     `ebpf:"nat_in"`
+	Counters    *ebpf.Map     `ebpf:"counters"`
+	ForwardsIn  *ebpf.Map     `ebpf:"forwards_in"`
+	ForwardsOut *ebpf.Map     `ebpf:"forwards_out"`
 }
 
 func (o *masqueradeObjects) close() error {
-	return errors.Join(o.UplinkIn.Close(), o.MasqConfig.Close(), o.NatOut.Close(), o.NatIn.Close(), o.Counters.Close())
+	return errors.Join(o.UplinkIn.Close(), o.MasqConfig.Close(), o.NatOut.Close(), o.NatIn.Close(), o.Counters.Close(),
+		o.ForwardsIn.Close(), o.ForwardsOut.Close())
 }
 
 // masqueradeLayoutVersion is the version of the layout of a pinned masquerade: its pins, its
@@ -77,7 +83,7 @@ func (o *masqueradeObjects) close() error {
 // connections. Bump it with any change of them.
 //
 //nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
-var masqueradeLayoutVersion uint64 = 5
+var masqueradeLayoutVersion uint64 = 6
 
 // Masquerade is the masquerade of a network, with its program attached to the uplink.
 type Masquerade struct {
@@ -277,11 +283,8 @@ func hostHasAddress(addr netip.Addr) (bool, error) {
 // natPorts picks the ports of a masquerade: all but the well-known ones for an address of
 // its own, and the ports above or below the ephemeral ports of the host for an address of
 // the host. The ephemeral ports are read, never changed.
-func natPorts(own bool) (uint16, uint16, error) {
-	if !own {
-		return 1024, 65535, nil
-	}
-
+// localPortRange returns the ephemeral ports of the host.
+func localPortRange() (uint16, uint16, error) {
 	raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		return 0, 0, fmt.Errorf("reading the ephemeral ports of the host: %w", err)
@@ -298,6 +301,21 @@ func natPorts(own bool) (uint16, uint16, error) {
 	if err := errors.Join(err1, err2); err != nil {
 		return 0, 0, fmt.Errorf("parsing ip_local_port_range: %w", err)
 	}
+
+	return uint16(low), uint16(high), nil
+}
+
+func natPorts(own bool) (uint16, uint16, error) {
+	if !own {
+		return 1024, 65535, nil
+	}
+
+	low16, high16, err := localPortRange()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	low, high := uint64(low16), uint64(high16)
 
 	if 65535-high >= minNATPorts {
 		return uint16(high + 1), 65535, nil
@@ -351,7 +369,7 @@ func (m *Masquerade) create() error {
 func (m *Masquerade) pins() map[string]interface{ Pin(string) error } {
 	return map[string]interface{ Pin(string) error }{
 		pinUplinkIn: m.link, pinMasqConfig: m.objs.MasqConfig, pinNatOut: m.objs.NatOut,
-		pinNatIn: m.objs.NatIn, pinCounters: m.objs.Counters,
+		pinNatIn: m.objs.NatIn, pinCounters: m.objs.Counters, pinFwdIn: m.objs.ForwardsIn, pinFwdOut: m.objs.ForwardsOut,
 	}
 }
 
@@ -370,6 +388,7 @@ func (m *Masquerade) pin() error {
 func (m *Masquerade) adopt() error {
 	for name, target := range map[string]**ebpf.Map{
 		pinMasqConfig: &m.objs.MasqConfig, pinNatOut: &m.objs.NatOut, pinNatIn: &m.objs.NatIn, pinCounters: &m.objs.Counters,
+		pinFwdIn: &m.objs.ForwardsIn, pinFwdOut: &m.objs.ForwardsOut,
 	} {
 		pinned, err := ebpf.LoadPinnedMap(filepath.Join(m.spec.PinDir, name), nil)
 		if err != nil {
@@ -406,6 +425,7 @@ func (m *Masquerade) adopt() error {
 
 	err = spec.LoadAndAssign(&next, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
 		"masq_config": m.objs.MasqConfig, "nat_out": m.objs.NatOut, "nat_in": m.objs.NatIn, "counters": m.objs.Counters,
+		"forwards_in": m.objs.ForwardsIn, "forwards_out": m.objs.ForwardsOut,
 	}})
 	if err != nil {
 		return fmt.Errorf("%w: loading the masquerade with the pinned maps: %w", errLayout, err)
@@ -459,7 +479,10 @@ func (m *Masquerade) sharedMaps() map[string]*ebpf.Map {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return map[string]*ebpf.Map{"masq_config": m.objs.MasqConfig, "nat_out": m.objs.NatOut, "nat_in": m.objs.NatIn}
+	return map[string]*ebpf.Map{
+		"masq_config": m.objs.MasqConfig, "nat_out": m.objs.NatOut, "nat_in": m.objs.NatIn,
+		"forwards_in": m.objs.ForwardsIn, "forwards_out": m.objs.ForwardsOut,
+	}
 }
 
 // Forget removes the connections of the link with the primary primaryIndex, before the link
@@ -468,7 +491,179 @@ func (m *Masquerade) Forget(primaryIndex int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return forget(m.objs.NatIn, m.objs.NatOut, primaryIndex)
+	return errors.Join(forget(m.objs.NatIn, m.objs.NatOut, primaryIndex),
+		unforwardLink(m.objs.ForwardsIn, m.objs.ForwardsOut, primaryIndex))
+}
+
+// PortForward is a port of the address of the masquerade, which the connections that peers
+// open to it reach a port of a guest through.
+type PortForward struct {
+	// Protocol is ProtocolTCP or ProtocolUDP.
+	Protocol uint8
+	// Port is the port of the masquerade.
+	Port uint16
+	// Guest and GuestPort are the address and port of the guest.
+	Guest     netip.Addr
+	GuestPort uint16
+	// PrimaryIndex is the index of the primary of the link of the guest.
+	PrimaryIndex int
+}
+
+var errForward = errors.New("chaindrive: invalid port forward")
+
+// Forward forwards a port of the masquerade to a port of a guest. A port of the host's own
+// address must be outside the local port range of the host, and no socket of the host may
+// have it: the port forward takes its packets before the host. A port that another guest
+// has is refused, unless the link of that guest is gone; forwarding it again to the same
+// guest changes nothing.
+func (m *Masquerade) Forward(forward PortForward) error {
+	if forward.Protocol != ProtocolTCP && forward.Protocol != ProtocolUDP || forward.Port == 0 ||
+		forward.GuestPort == 0 || !forward.Guest.Is4() {
+		return fmt.Errorf("%w: %+v", errForward, forward)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inKey := linkbpfForwardInKey{Protocol: forward.Protocol, Port: forward.Port}
+	target := linkbpfForwardTarget{
+		Guest: ipv4NetworkOrder(forward.Guest), GuestPort: forward.GuestPort,
+		PrimaryIfindex: uint32(forward.PrimaryIndex),
+	}
+
+	var existing linkbpfForwardTarget
+	if err := m.objs.ForwardsIn.Lookup(inKey, &existing); err == nil {
+		if existing == target {
+			return nil
+		}
+
+		if linkExists(int(existing.PrimaryIfindex)) {
+			return fmt.Errorf("%w: port %d is forwarded to another guest", errForward, forward.Port)
+		}
+
+		// The link of that guest is gone without its forwards: they are stale.
+		if err := unforwardLink(m.objs.ForwardsIn, m.objs.ForwardsOut, int(existing.PrimaryIfindex)); err != nil {
+			return err
+		}
+	}
+
+	if m.config.Own == 1 {
+		if err := checkHostPort(forward); err != nil {
+			return err
+		}
+	}
+
+	outKey := linkbpfForwardOutKey{Protocol: forward.Protocol, GuestPort: forward.GuestPort, Guest: target.Guest}
+
+	if err := m.objs.ForwardsOut.Update(outKey, forward.Port, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("forwarding port %d: %w", forward.Port, err)
+	}
+
+	if err := m.objs.ForwardsIn.Update(inKey, target, ebpf.UpdateNoExist); err != nil {
+		return errors.Join(fmt.Errorf("forwarding port %d: %w", forward.Port, err), m.objs.ForwardsOut.Delete(outKey))
+	}
+
+	return nil
+}
+
+// checkHostPort refuses a port of the host's own address that the host may use.
+func checkHostPort(forward PortForward) error {
+	low, high, err := localPortRange()
+	if err != nil {
+		return err
+	}
+
+	if forward.Port >= low && forward.Port <= high {
+		return fmt.Errorf("%w: port %d is in the local port range %d-%d of the host", errForward, forward.Port, low, high)
+	}
+
+	network := map[uint8]string{ProtocolTCP: "tcp4", ProtocolUDP: "udp4"}[forward.Protocol]
+	address := fmt.Sprintf(":%d", forward.Port)
+
+	if forward.Protocol == ProtocolTCP {
+		listener, err := net.Listen(network, address)
+		if err != nil {
+			return fmt.Errorf("%w: port %d is in use on the host: %w", errForward, forward.Port, err)
+		}
+
+		return listener.Close()
+	}
+
+	conn, err := net.ListenPacket(network, address)
+	if err != nil {
+		return fmt.Errorf("%w: port %d is in use on the host: %w", errForward, forward.Port, err)
+	}
+
+	return conn.Close()
+}
+
+// Unforward removes the port forward of a port of the masquerade.
+func (m *Masquerade) Unforward(protocol uint8, port uint16) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inKey := linkbpfForwardInKey{Protocol: protocol, Port: port}
+
+	var target linkbpfForwardTarget
+
+	err := m.objs.ForwardsIn.Lookup(inKey, &target)
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("finding the forward of port %d: %w", port, err)
+	}
+
+	outKey := linkbpfForwardOutKey{Protocol: protocol, GuestPort: target.GuestPort, Guest: target.Guest}
+
+	return errors.Join(ignoreMissing(m.objs.ForwardsIn.Delete(inKey)), ignoreMissing(m.objs.ForwardsOut.Delete(outKey)))
+}
+
+// linkExists reports whether the host has a link with index, or may have it.
+func linkExists(index int) bool {
+	_, err := netlink.LinkByIndex(index)
+
+	var notFound netlink.LinkNotFoundError
+
+	return !errors.As(err, &notFound)
+}
+
+// unforwardLink removes the port forwards to the link with the primary primaryIndex.
+func unforwardLink(in, out *ebpf.Map, primaryIndex int) error {
+	var (
+		key    linkbpfForwardInKey
+		target linkbpfForwardTarget
+		stale  []linkbpfForwardInKey
+		outs   []linkbpfForwardOutKey
+	)
+
+	entries := in.Iterate()
+	for entries.Next(&key, &target) {
+		if int(target.PrimaryIfindex) == primaryIndex {
+			stale = append(stale, key)
+			outs = append(outs, linkbpfForwardOutKey{Protocol: key.Protocol, GuestPort: target.GuestPort, Guest: target.Guest})
+		}
+	}
+
+	if err := entries.Err(); err != nil {
+		return fmt.Errorf("listing the port forwards: %w", err)
+	}
+
+	errs := make([]error, 0, 2*len(stale))
+	for i := range stale {
+		errs = append(errs, ignoreMissing(in.Delete(&stale[i])), ignoreMissing(out.Delete(&outs[i])))
+	}
+
+	return errors.Join(errs...)
+}
+
+func ignoreMissing(err error) error {
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return nil
+	}
+
+	return err
 }
 
 // ForgetPinned is Forget for the masquerade pinned in pinDir, which needs neither its spec
@@ -490,7 +685,19 @@ func ForgetPinned(pinDir string, primaryIndex int) error {
 	}
 	defer natOut.Close()
 
-	return forget(natIn, natOut, primaryIndex)
+	fwdIn, err := ebpf.LoadPinnedMap(filepath.Join(pinDir, pinFwdIn), nil)
+	if err != nil {
+		return fmt.Errorf("loading %s: %w", pinFwdIn, err)
+	}
+	defer fwdIn.Close()
+
+	fwdOut, err := ebpf.LoadPinnedMap(filepath.Join(pinDir, pinFwdOut), nil)
+	if err != nil {
+		return fmt.Errorf("loading %s: %w", pinFwdOut, err)
+	}
+	defer fwdOut.Close()
+
+	return errors.Join(forget(natIn, natOut, primaryIndex), unforwardLink(fwdIn, fwdOut, primaryIndex))
 }
 
 // DeletePinnedMasquerade detaches the masquerade pinned in pinDir, if there is one, and removes its

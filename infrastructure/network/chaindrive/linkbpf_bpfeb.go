@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [38]uint64
+	Values [39]uint64
 }
 
 type linkbpfDropEvent struct {
@@ -49,6 +49,29 @@ type linkbpfFlowKey struct {
 	Pad       uint16
 	Guest     [16]uint8
 	Peer      [16]uint8
+}
+
+type linkbpfForwardInKey struct {
+	_        structs.HostLayout
+	Protocol uint8
+	Pad      uint8
+	Port     uint16
+}
+
+type linkbpfForwardOutKey struct {
+	_         structs.HostLayout
+	Protocol  uint8
+	Pad       uint8
+	GuestPort uint16
+	Guest     uint32
+}
+
+type linkbpfForwardTarget struct {
+	_              structs.HostLayout
+	Guest          uint32
+	GuestPort      uint16
+	Pad            uint16
+	PrimaryIfindex uint32
 }
 
 type linkbpfLearnedKey struct {
@@ -180,6 +203,8 @@ const (
 	linkbpfMapEventBudget     = "event_budget"
 	linkbpfMapEvents          = "events"
 	linkbpfMapFlows           = "flows"
+	linkbpfMapForwardsIn      = "forwards_in"
+	linkbpfMapForwardsOut     = "forwards_out"
 	linkbpfMapLearned         = "learned"
 	linkbpfMapLimitState      = "limit_state"
 	linkbpfMapLimits          = "limits"
@@ -255,6 +280,8 @@ type linkbpfMapSpecs struct {
 	EventBudget *ebpf.MapSpec `ebpf:"event_budget"`
 	Events      *ebpf.MapSpec `ebpf:"events"`
 	Flows       *ebpf.MapSpec `ebpf:"flows"`
+	ForwardsIn  *ebpf.MapSpec `ebpf:"forwards_in"`
+	ForwardsOut *ebpf.MapSpec `ebpf:"forwards_out"`
 	Learned     *ebpf.MapSpec `ebpf:"learned"`
 	LimitState  *ebpf.MapSpec `ebpf:"limit_state"`
 	Limits      *ebpf.MapSpec `ebpf:"limits"`
@@ -298,6 +325,8 @@ type linkbpfMaps struct {
 	EventBudget *ebpf.Map `ebpf:"event_budget"`
 	Events      *ebpf.Map `ebpf:"events"`
 	Flows       *ebpf.Map `ebpf:"flows"`
+	ForwardsIn  *ebpf.Map `ebpf:"forwards_in"`
+	ForwardsOut *ebpf.Map `ebpf:"forwards_out"`
 	Learned     *ebpf.Map `ebpf:"learned"`
 	LimitState  *ebpf.Map `ebpf:"limit_state"`
 	Limits      *ebpf.Map `ebpf:"limits"`
@@ -315,6 +344,8 @@ func (m *linkbpfMaps) Close() error {
 		m.EventBudget,
 		m.Events,
 		m.Flows,
+		m.ForwardsIn,
+		m.ForwardsOut,
 		m.Learned,
 		m.LimitState,
 		m.Limits,

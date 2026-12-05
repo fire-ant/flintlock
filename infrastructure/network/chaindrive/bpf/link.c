@@ -178,6 +178,8 @@ enum counter {
 	COUNTER_RATE_DROP_CONNECTIONS,
 	// what the guest sent to an address that a rule by name let it learn
 	COUNTER_OUT_PASS_LEARNED,
+	// connections to a port forward of the masquerade sent on to the guest
+	COUNTER_FORWARD_IN,
 	COUNTER_MAX,
 };
 
@@ -475,6 +477,61 @@ struct {
 	__type(key, struct nat_in_key);
 	__type(value, struct nat_target);
 } nat_in SEC(".maps");
+
+// The port forwards of the masquerade: a port of its address, which the
+// connections that peers open to it reach a port of a guest through, and the
+// way back, by the address and port of the guest.
+#define MAX_FORWARDS 1024
+
+struct forward_in_key {
+	__u8 protocol;
+	__u8 pad;
+	__u16 port; // of the masquerade, host byte order
+};
+
+struct forward_target {
+	__be32 guest;
+	__u16 guest_port; // host byte order
+	__u16 pad;
+	__u32 primary_ifindex;
+};
+
+struct forward_out_key {
+	__u8 protocol;
+	__u8 pad;
+	__u16 guest_port; // host byte order
+	__be32 guest;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, MAX_FORWARDS);
+	__type(key, struct forward_in_key);
+	__type(value, struct forward_target);
+} forwards_in SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, MAX_FORWARDS);
+	__type(key, struct forward_out_key);
+	__type(value, __u16); // the port of the masquerade
+} forwards_out SEC(".maps");
+
+// forwarded reports whether a port of a guest is forwarded, and returns the
+// port of the masquerade for it.
+static __always_inline __u16 forwarded(__u8 protocol, const __u8 *guest, __u16 guest_port)
+{
+	struct forward_out_key key = {};
+	__u16 *port;
+
+	key.protocol = protocol;
+	key.guest_port = guest_port;
+	__builtin_memcpy(&key.guest, guest, 4);
+
+	port = bpf_map_lookup_elem(&forwards_out, &key);
+
+	return port ? *port : 0;
+}
 
 static __always_inline void count_by(enum counter counter, __u64 by)
 {
@@ -1400,6 +1457,11 @@ static __always_inline __u16 nat_port(const struct packet *pkt, __be32 guest, __
 
 	for (int i = 0; i < NAT_PORT_TRIES; i++) {
 		__u16 port = mc->port_min + (start + i) % range;
+		struct forward_in_key fwd = {.protocol = pkt->protocol, .port = port};
+
+		// A port of a port forward is not the masquerade's to give.
+		if (bpf_map_lookup_elem(&forwards_in, &fwd))
+			continue;
 
 		in.nat_port = port;
 		if (bpf_map_update_elem(&nat_in, &in, &target, BPF_NOEXIST) == 0) {
@@ -1553,7 +1615,13 @@ static __attribute__((noinline)) int masquerade(struct __sk_buff *skb, struct pa
 		return NETKIT_DROP_;
 	}
 
-	port = nat_port(pkt, guest, remote, mc);
+	// The replies of a guest to a connection through a port forward leave
+	// from the port of the forward.
+	port = 0;
+	if (!pkt->is_icmp)
+		port = forwarded(pkt->protocol, pkt->saddr, pkt->sport);
+	if (!port)
+		port = nat_port(pkt, guest, remote, mc);
 	if (!port ||
 	    rewrite(skb, pkt, sizeof(struct ethhdr) + 12, guest, mc->address,
 		    pkt->protocol == IPPROTO_ICMP ? pkt->l4_offset + 4 : pkt->l4_offset, pkt->sport, port) < 0) {
@@ -1914,10 +1982,17 @@ int guest_out(struct __sk_buff *skb)
 		reason = COUNTER_OUT_DROP_PORT;
 	}
 
-	// A reply to a connection that a peer opened reaches the guest through
-	// the host, not the masquerade, so it goes back the same way.
-	if (is_reply(&pkt))
+	// A reply to a connection that a peer opened goes back the way the
+	// connection came: through the host, or, for a peer of the internet that
+	// came through a port forward, out of the masquerade from the port of the
+	// forward.
+	if (is_reply(&pkt)) {
+		ret = masquerade(skb, &pkt);
+		if (ret >= 0)
+			return ret;
+
 		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
+	}
 
 	return out_drop(&pkt, reason);
 }
@@ -1985,7 +2060,9 @@ int guest_in(struct __sk_buff *skb)
 
 	// A guest that gets replies only gets those of the connections that it
 	// opened, and the ICMP errors about them, such as packet too big.
-	if (cfg.ingress_replies && !answers_guest(&pkt)) {
+	if (cfg.ingress_replies && !answers_guest(&pkt) &&
+	    !(pkt.family == FAMILY_IPV4 && pkt.has_ports && !pkt.is_icmp && !pkt.fragment &&
+	      forwarded(pkt.protocol, pkt.daddr, pkt.dport))) {
 		struct packet quoted = pkt;
 
 		if (!is_icmp_error(&pkt) || quoted_packet(skb, &quoted) != 0 || !answers_guest(&quoted)) {
@@ -2237,6 +2314,27 @@ int uplink_in(struct __sk_buff *skb)
 				return TCX_DROP;
 
 			count(COUNTER_NAT_IN);
+
+			// The primary sends it on to the guest: guest_in runs there.
+			return bpf_redirect(primary, 0);
+		}
+	}
+
+	// A connection to a port forward goes on to its guest.
+	if (!pkt.fragment && pkt.has_ports && !pkt.is_icmp) {
+		struct forward_in_key fwd = {.protocol = pkt.protocol, .port = pkt.dport};
+		struct forward_target *to = bpf_map_lookup_elem(&forwards_in, &fwd);
+
+		if (to) {
+			__be32 guest = to->guest;
+			__u16 guest_port = to->guest_port;
+			__u32 primary = to->primary_ifindex;
+
+			if (rewrite(skb, &pkt, sizeof(struct ethhdr) + 16, daddr, guest, pkt.l4_offset + 2, pkt.dport,
+				    guest_port) < 0)
+				return TCX_DROP;
+
+			count(COUNTER_FORWARD_IN);
 
 			// The primary sends it on to the guest: guest_in runs there.
 			return bpf_redirect(primary, 0);

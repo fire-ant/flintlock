@@ -91,6 +91,8 @@ type Counters struct {
 	RateDropConnections  uint64
 	// What the guest sent to an address that a rule by name let it learn.
 	OutPassLearned uint64
+	// Connections to a port forward of the masquerade sent on to the guest.
+	ForwardIn uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -934,7 +936,7 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		OutBytes: total[25], InBytes: total[26], EventSkipped: total[27], EventLost: total[28],
 		InDropUnsolicited: total[29], Fwd6Out: total[30], Fwd6In: total[31], NDPProxy: total[32],
 		RateDropOutBandwidth: total[33], RateDropInBandwidth: total[34], RateDropPackets: total[35],
-		RateDropConnections: total[36], OutPassLearned: total[37],
+		RateDropConnections: total[36], OutPassLearned: total[37], ForwardIn: total[38],
 	}, nil
 }
 

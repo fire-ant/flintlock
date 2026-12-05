@@ -282,8 +282,8 @@ sequenceDiagram
 - **Ports.** Each connection gets a port of the masquerade, chosen at random
   among free ones. When the address of the masquerade is one of the host's,
   the ports are outside `ip_local_port_range`, so the host's own connections
-  keep theirs, and `uplink_in` lets everything that is not a reply go on to
-  the host. With an address of its own, the masquerade takes 1024 to 65535,
+  keep theirs, and `uplink_in` lets everything that is not a reply or a
+  port forward go on to the host. With an address of its own, the masquerade takes 1024 to 65535,
   and drops what is not a reply.
 - **State.** `nat_out` and `nat_in` are LRU hash maps of 65,536
   connections, shared by the links and the masquerade, and pinned with the
@@ -328,6 +328,50 @@ too big: `guest_out` records each connection that the guest opens in
 `out_flows`, an LRU of 16,384, and `guest_in` drops anything else, counting
 it as `in_drop_unsolicited`. A guest with a public IPv6 address is then not
 reachable from the internet, as a masqueraded IPv4 guest is not.
+
+### Port forwards
+
+`Masquerade.Forward` forwards a TCP or UDP port of the address of the
+masquerade to a port of a guest, so the internet can open connections to a
+guest that it otherwise cannot reach:
+
+```mermaid
+sequenceDiagram
+    participant R as peer 203.0.113.7
+    participant I as uplink_in (tcx ingress)
+    participant F as forwards_in / forwards_out
+    participant P as guest_in (primary)
+    participant G as guest 100.64.0.2
+    participant O as guest_out (peer)
+    R->>I: 203.0.113.7:50000 to 192.0.2.1:30080
+    I->>I: no connection of nat_in
+    I->>F: TCP 30080 is 100.64.0.2:8000 behind primary 7
+    I->>P: 203.0.113.7:50000 to 100.64.0.2:8000, bpf_redirect
+    P->>G: replies only lets a forwarded port in
+    G->>O: 100.64.0.2:8000 to 203.0.113.7:50000, a reply
+    O->>F: 100.64.0.2:8000 is port 30080
+    O->>R: 192.0.2.1:30080 to 203.0.113.7:50000
+```
+
+- **Ports.** `forwards_in`, from a protocol and port to a guest, and
+  `forwards_out`, its reverse, are hash maps of 1024 forwards, shared and
+  pinned with the masquerade. A port of the host's own address must be
+  outside `ip_local_port_range`, and no socket of the host may have it,
+  since the forward takes its packets before the host does. The masquerade
+  never gives a forwarded port to a connection of a guest.
+- **Who gets in.** The peer keeps its own address, so the guest sees who
+  connected, and `guest_in` lets a packet to a forwarded port of the guest
+  in although the guest gets replies only, and paces and records it as any
+  packet to the guest. The guest's replies leave from the port of the forward, as
+  `guest_out` masquerades replies as well as new connections.
+- **Ownership.** A port that another guest has is refused, unless the link
+  of that guest is gone, as after a crash between the removal of a primary
+  and the forget of its forwards. `Unforward` removes one; `Forget` removes
+  those of a link with its connections; `ReadPinnedMasquerade` lists them.
+
+Not forwarded: IPv6, which reaches a guest without NAT and needs no forward;
+ICMP and fragments; and connections from the host itself or from a guest to
+the address of the masquerade, which do not pass `uplink_in`.
 
 ## Learned addresses
 
