@@ -173,12 +173,12 @@ func (p *microvmDeletePlan) addNetworkSteps(
 
 		step := network.DeleteNetworkInterface(&vm.ID, ifaceStats, svcs.NetworkService)
 
-		if _, routed := iface.RoutedNetwork(); routed {
-			if svcs.RoutedNetworkService == nil {
-				return errRoutedServiceMissing
+		if _, linked := iface.LinkNetwork(); linked {
+			if svcs.LinkService == nil {
+				return errLinkServiceMissing
 			}
 
-			step = network.NewRoutedDetach(&vm.ID, ifaceStats, svcs.RoutedNetworkService)
+			step = network.NewLinkDetach(&vm.ID, ifaceStats, svcs.LinkService)
 		}
 
 		if err := p.addStep(ctx, step); err != nil {

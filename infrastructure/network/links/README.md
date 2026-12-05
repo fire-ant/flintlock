@@ -1,12 +1,24 @@
-# Routed networks in flintlockd
+# Networks of microVMs in flintlockd: routed and bridged
 
-This package is the routed network provider of ADR 1440, in the spike of
-ADRs 1433 to 1440. It attaches a network interface of a microVM to a routed
-network of the host: it makes a network namespace for the microVM, and builds
-a link of [`chaindrive`](../chaindrive/README.md) in it. The link is the tap
-that the VMM opens, a netkit pair to the host, the eBPF programs that enforce
-the policy of the microVM, and a host route to the guest in the VRF of the
-network.
+This package, `links`, is the link service of ADR 1440 (`ports.LinkService`),
+in the spike of ADRs 1433 to 1440. It attaches a network interface of a
+microVM to a network of the host: it makes a network namespace for the
+microVM, and builds a link of [`chaindrive`](../chaindrive/README.md) in it.
+The link is the tap that the VMM opens, a netkit pair to the host, and the
+eBPF programs that enforce the policy of the microVM. A network is of a kind,
+whose provider connects the link to it:
+
+| Kind | Flag | Provider | The link |
+| --- | --- | --- | --- |
+| routed | `--routed-network` | `routed_linux.go` | in a VRF, with a host route to the guest |
+| bridged | `--bridged-network` | `bridged_linux.go` | a port of a bridge (see [Bridged networks](#bridged-networks)) |
+
+The rest of the life of a link is the same for both kinds, in
+`service_linux.go`: its namespace, its pins and adoption, its egress policy
+and rate limit, its state and drop events, and, on a bridged network, the
+learning of the addresses of its guest. The attach, policy and detach steps
+of a microVM (`core/steps/network/link_*.go`) and the API do not depend on the
+kind.
 
 The same link and the same programs serve Cloud Hypervisor and Firecracker:
 the VMM only opens the tap, so the enforcement does not depend on the VMM.
@@ -38,7 +50,7 @@ flintlockd gets its routed networks from flags:
 flintlockd run \
   --routed-network infra=vrf-infra,mtu=1450,mark=0x10000/0xff0000,gateway=10.100.1.1/24 \
   --routed-network tenant-a=vrf-a,mark=0x20000,gateway=10.200.0.1/16 \
-  --routed-pin-root /sys/fs/bpf/flintlock
+  --link-pin-root /sys/fs/bpf/flintlock
 ```
 
 | Option | Meaning |
@@ -57,7 +69,7 @@ flintlockd run \
 | `prefix6=PREFIX` | an IPv6 prefix of the guests: `allocate` gives each new guest a /128 of it too, and a `masquerade=` uplink forwards their IPv6 without NAT; needs `allocate` |
 | `ingress=any\|replies` | `replies` lets the guests get only replies to the connections that they opened, and the ICMP errors about them; `any`, the default, takes anything that reaches the link |
 | `masquerade=UPLINK[@ADDRESS]` | send what the guests send to the outside from ADDRESS, or the first IPv4 address of UPLINK; needs `gateway=`, and one network for each uplink. See [Sandboxes](#sandboxes) |
-| `--routed-pin-root` | the directory in a bpffs that the links are pinned in, one directory for each microVM, named by its UID |
+| `--link-pin-root` | the directory in a bpffs that the links are pinned in, one directory for each microVM, named by its UID |
 
 The host also needs Linux 6.8 or later with netkit and VRF support, a bpffs
 at the pin root, and a routing agent that announces the routes of the VRF to
@@ -181,7 +193,7 @@ What the links and masquerades keep of their traffic (see
 [chaindrive](../chaindrive/README.md#observing-a-link)) is read from their
 pins, so it needs no adoption and keeps coming while flintlockd is stopped.
 
-**Metrics.** `flintlock-metrics serve --routed-pin-root DIR` serves Prometheus
+**Metrics.** `flintlock-metrics serve --link-pin-root DIR` serves Prometheus
 metrics at `/network`, with the labels `uid`, `namespace`, `name`,
 `interface` and `network`:
 
@@ -763,11 +775,14 @@ Pinning is split between the two packages:
 | `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, and destinations that the VRF routes staying in it |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
 | `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
+| `learn_linux_test.go`, `learn_internal_linux_test.go` | the learner against a guest played on the tap of its link: it learns, refuses the infrastructure and the addresses of other guests, and learns for an adopted link; the addresses never bound, the probe window, the retry and the caps |
+| `chaindrive/bridged_*_test.go`, `chaindrive/learn_integration_linux_test.go` | the guards of a bridged link frame by frame, two guests and a router on a bridge, adoption and pacing; claims, probes and binding of learned addresses |
 | `guest_linux_test.go` | the gateway, MTU and DNS servers of a guest, kept for its life, and the refusals of an address or gateway of the API that disagree with the network, and of a guest that needs DHCP on a network without a gateway |
-| `core/steps/network/routed_test.go` | the attach, policy and detach steps, the MAC, gateway and MTU kept for a link built again |
+| `core/steps/network/link_test.go` | the attach, policy and detach steps, the MAC, gateway and MTU kept for a link built again |
 | `chaindrive/gateway_*_test.go` | the ARP and DHCP answers of the adapter, frame by frame; two guests of one prefix on one host; udhcpc and dhcpcd in guests without addresses |
 | `hack/demo/routed-renderers` | the network-config of a guest, rendered and applied with the tools of six distributions |
-| `core/plans/microvm_routed_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
-| `infrastructure/microvm/*/routed_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
+| `core/plans/microvm_link_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
+| `infrastructure/microvm/*/link_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
 | `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link. `GetNetworkState` shows the bytes and the connection through the masquerade, flintlock-metrics serves the bytes also while flintlockd is stopped, and `WatchNetworkEvents` shows the drops of a guest that `UpdateNetworkPolicy` cut off |
+| `test/e2e/bridged_test.go` | Cloud Hypervisor and Firecracker guests on a bridged network: static, configured by the DHCP server of the segment, and learning their addresses from DHCP and SLAAC, across a restart of flintlockd |
 | `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |

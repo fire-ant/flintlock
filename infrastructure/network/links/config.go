@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"errors"
@@ -21,11 +21,11 @@ const DefaultPinRoot = "/sys/fs/bpf/flintlock"
 // DefaultMarkMask is the mask of the tenant mark when a network gives none.
 const DefaultMarkMask = 0x00ff0000
 
-var errInvalidNetwork = errors.New("invalid routed network")
+var errInvalidNetwork = errors.New("invalid network")
 
-// Config is the configuration of the routed networks of the host.
+// Config is the configuration of the networks of the host, routed and bridged.
 type Config struct {
-	// Networks are the routed networks of the host.
+	// Networks are the networks of the host.
 	Networks []Network
 	// NamespaceDir is the directory of the network namespaces of the microVMs. Empty means
 	// DefaultNamespaceDir.
@@ -91,7 +91,7 @@ func (network Network) bridged() bool {
 	return network.Bridge != ""
 }
 
-// ParseNetwork parses a routed network from NAME=VRF and options, separated by commas:
+// ParseRoutedNetwork parses a routed network from NAME=VRF and options, separated by commas:
 //
 //   - mtu=MTU: the MTU of the guests;
 //   - mark=VALUE[/MASK]: the tenant mark; the mask defaults to DefaultMarkMask;
@@ -104,7 +104,7 @@ func (network Network) bridged() bool {
 //     address of UPLINK, out of the device UPLINK of the host.
 //
 // For example: sandbox=vrf-sandbox,gateway=100.64.0.1/16,egress=internet,dns=100.64.0.53.
-func ParseNetwork(value string) (Network, error) {
+func ParseRoutedNetwork(value string) (Network, error) {
 	fields := strings.Split(value, ",")
 
 	name, vrf, ok := strings.Cut(fields[0], "=")
@@ -152,7 +152,7 @@ func ParseNetwork(value string) (Network, error) {
 }
 
 // ParseBridgedNetwork parses a bridged network from NAME=BRIDGE and the options of
-// ParseNetwork that apply to it: mtu, mark, gateway (the router of the segment), egress,
+// ParseRoutedNetwork that apply to it: mtu, mark, gateway (the router of the segment), egress,
 // allow and deny by prefix, dns and ingress. The segment has its own routers and DHCP
 // servers, so it has none of the options that make the host one: allocate, masquerade,
 // prefix6, dnsproxy and upstream, nor allow rules by name, which need dnsproxy.
@@ -196,20 +196,15 @@ func ParseBridgedNetwork(value string) (Network, error) {
 	return network, nil
 }
 
-// ParseNetworks parses routed networks with ParseNetwork. Names must be unique.
-func ParseNetworks(values []string) ([]Network, error) {
-	return ParseAllNetworks(values, nil)
-}
-
-// ParseAllNetworks parses routed networks with ParseNetwork and bridged ones with
+// ParseNetworks parses routed networks with ParseRoutedNetwork and bridged ones with
 // ParseBridgedNetwork. Names must be unique across both.
-func ParseAllNetworks(routedValues, bridgedValues []string) ([]Network, error) {
+func ParseNetworks(routedValues, bridgedValues []string) ([]Network, error) {
 	networks := make([]Network, 0, len(routedValues)+len(bridgedValues))
 	seen := map[string]bool{}
 	uplinks := map[string]string{}
 
 	for i, value := range append(slices.Clone(routedValues), bridgedValues...) {
-		parse := ParseNetwork
+		parse := ParseRoutedNetwork
 		if i >= len(routedValues) {
 			parse = ParseBridgedNetwork
 		}

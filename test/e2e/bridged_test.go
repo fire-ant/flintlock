@@ -264,7 +264,7 @@ func finishBridged(
 ) v1alpha1.MicroVMClient {
 	t.Helper()
 
-	pins := filepath.Join(routedPinRoot, uid)
+	pins := filepath.Join(linkPinRoot, uid)
 	Expect(pins).To(BeADirectory(), "the pins of the link")
 
 	r.StopFlintlockd()

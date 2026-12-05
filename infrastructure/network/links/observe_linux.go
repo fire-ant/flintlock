@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"context"
@@ -13,20 +13,20 @@ import (
 
 // State reads what the link of an interface keeps of its traffic, and what the masquerade
 // of its network keeps of its connections, from their pins.
-func (s *service) State(_ context.Context, input ports.RoutedLinkInput) (*ports.RoutedState, error) {
+func (s *service) State(_ context.Context, input ports.LinkInput) (*ports.LinkState, error) {
 	link, err := chaindrive.ReadPinnedLink(s.pinDir(input.VMID.UID()))
 	if err != nil {
 		return nil, err
 	}
 
-	state := &ports.RoutedState{Counters: link.Counters.ByName(), FlowCapacity: link.FlowCapacity}
+	state := &ports.LinkState{Counters: link.Counters.ByName(), FlowCapacity: link.FlowCapacity}
 
 	for _, addr := range link.LearnedSources {
 		state.LearnedSources = append(state.LearnedSources, addr.String())
 	}
 
 	for _, flow := range link.Flows {
-		state.Connections = append(state.Connections, ports.RoutedConnection{
+		state.Connections = append(state.Connections, ports.LinkConnection{
 			Protocol: protocolName(flow.Protocol), Guest: flow.Guest.String(), Peer: flow.Peer.String(), Idle: flow.Idle,
 		})
 	}
@@ -53,7 +53,7 @@ func (s *service) State(_ context.Context, input ports.RoutedLinkInput) (*ports.
 			continue
 		}
 
-		state.Connections = append(state.Connections, ports.RoutedConnection{
+		state.Connections = append(state.Connections, ports.LinkConnection{
 			Masquerade: true, Protocol: protocolName(entry.Protocol), Guest: entry.Guest.String(),
 			Peer: entry.Remote.String(), NATPort: entry.Port, Idle: entry.Idle,
 		})
@@ -64,7 +64,7 @@ func (s *service) State(_ context.Context, input ports.RoutedLinkInput) (*ports.
 
 // WatchEvents sends the drops of the link of an interface until ctx is done or send fails.
 func (s *service) WatchEvents(
-	ctx context.Context, input ports.RoutedLinkInput, send func(ports.RoutedEvent) error,
+	ctx context.Context, input ports.LinkInput, send func(ports.LinkEvent) error,
 ) error {
 	events, unsubscribe, err := s.subscribe(input.VMID.UID())
 	if err != nil {
@@ -92,14 +92,14 @@ func (s *service) WatchEvents(
 // reader, so the watchers of a link share one.
 type eventHub struct {
 	reader   *chaindrive.EventReader
-	watchers map[int]chan ports.RoutedEvent
+	watchers map[int]chan ports.LinkEvent
 	next     int
 }
 
 // watcherBuffer is how many events a watcher may be behind before it misses events.
 const watcherBuffer = 256
 
-func (s *service) subscribe(uid string) (<-chan ports.RoutedEvent, func(), error) {
+func (s *service) subscribe(uid string) (<-chan ports.LinkEvent, func(), error) {
 	s.eventsMu.Lock()
 	defer s.eventsMu.Unlock()
 
@@ -110,7 +110,7 @@ func (s *service) subscribe(uid string) (<-chan ports.RoutedEvent, func(), error
 			return nil, nil, err
 		}
 
-		hub = &eventHub{reader: reader, watchers: map[int]chan ports.RoutedEvent{}}
+		hub = &eventHub{reader: reader, watchers: map[int]chan ports.LinkEvent{}}
 		s.hubs[uid] = hub
 
 		go s.dispatch(uid, hub)
@@ -119,7 +119,7 @@ func (s *service) subscribe(uid string) (<-chan ports.RoutedEvent, func(), error
 	id := hub.next
 	hub.next++
 
-	events := make(chan ports.RoutedEvent, watcherBuffer)
+	events := make(chan ports.LinkEvent, watcherBuffer)
 	hub.watchers[id] = events
 
 	unsubscribe := func() {
@@ -165,19 +165,19 @@ func (s *service) dispatch(uid string, hub *eventHub) {
 			return
 		}
 
-		routed := ports.RoutedEvent{
+		sent := ports.LinkEvent{
 			Time: event.Time, Reason: event.Reason, Direction: event.Direction,
 		}
 
 		if event.Source.IsValid() {
-			routed.Protocol = protocolName(event.Protocol)
-			routed.Source, routed.Destination = event.Source.String(), event.Destination.String()
+			sent.Protocol = protocolName(event.Protocol)
+			sent.Source, sent.Destination = event.Source.String(), event.Destination.String()
 		}
 
 		s.eventsMu.Lock()
 		for _, events := range hub.watchers {
 			select {
-			case events <- routed:
+			case events <- sent:
 			default: // a watcher that does not keep up misses events
 			}
 		}

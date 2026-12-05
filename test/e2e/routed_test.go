@@ -42,8 +42,8 @@ const (
 	routedShared       = "198.18.255.10"
 	routedPrefix       = "198.20.0.0/24"
 	routedPrefixMember = "198.20.0.1"
-	// routedPinRoot is the default pin root of flintlockd.
-	routedPinRoot = "/sys/fs/bpf/flintlock"
+	// linkPinRoot is the default pin root of flintlockd.
+	linkPinRoot = "/sys/fs/bpf/flintlock"
 )
 
 // TestE2ERoutedNetwork boots a microvm on a routed interface (ADR 1440) with each of the
@@ -223,7 +223,7 @@ func runRoutedNetwork(
 		run(t, "ip", "route", "del", routedShared+"/32", "vrf", routedVRF)
 	}
 
-	pins := filepath.Join(routedPinRoot, uid)
+	pins := filepath.Join(linkPinRoot, uid)
 	Expect(pins).To(BeADirectory(), "the pins of the link")
 
 	primaryIndex := strings.TrimSpace(output(t, "cat", "/sys/class/net/"+primary+"/ifindex"))

@@ -57,7 +57,7 @@ func (p *fcProvider) Create(ctx context.Context, vm *models.MicroVM) error {
 		return err
 	}
 
-	namespace, err := shared.RoutedNamespace(vm)
+	namespace, err := shared.LinkNamespace(vm)
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func (p *fcProvider) command(vm *models.MicroVM, vmState State) *exec.Cmd {
 	return cmd
 }
 
-// startFirecracker starts firecracker, in the network namespace of a routed link if
+// startFirecracker starts firecracker, in the network namespace of a link if
 // namespace is not empty.
 func (p *fcProvider) startFirecracker(
 	cmd *exec.Cmd, vmState State, namespace string, detached bool,

@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"bytes"
@@ -36,20 +36,20 @@ const (
 )
 
 var (
-	errUnknownNetwork  = errors.New("unknown routed network")
-	errNoAddress       = errors.New("a routed interface needs a static address")
+	errUnknownNetwork  = errors.New("unknown network")
+	errNoAddress       = errors.New("an interface on a network needs a static address")
 	errNotOurs         = errors.New("not a netkit primary of flintlock")
 	errNeedsDHCP       = errors.New("a guest that flintlockd does not configure needs DHCP")
-	errNotTheNetwork   = errors.New("the interface does not match its routed network")
-	errNoFreeAddress   = errors.New("no free address in the prefix of the routed network")
-	errNoMasquerade    = errors.New("the routed network has no masquerade")
+	errNotTheNetwork   = errors.New("the interface does not match its network")
+	errNoFreeAddress   = errors.New("no free address in the prefix of the network")
+	errNoMasquerade    = errors.New("the network has no masquerade")
 	errInvalidSource   = errors.New("invalid source of the guest")
-	errNotHeld         = errors.New("the service does not hold the routed link")
+	errNotHeld         = errors.New("the service does not hold the link")
 	errAllocatedPrefix = errors.New("the network allocates the addresses of this prefix")
 )
 
-// New returns the service of the routed networks in cfg.
-func New(cfg *Config) ports.RoutedNetworkService {
+// New returns the service of the networks in cfg.
+func New(cfg *Config) ports.LinkService {
 	s := &service{
 		networks:     map[string]Network{},
 		namespaceDir: cfg.NamespaceDir,
@@ -100,11 +100,11 @@ type service struct {
 	links map[string]*chaindrive.Link
 }
 
-// Attach builds the routed link of an interface, in a new network namespace of its microVM.
+// Attach builds the link of an interface, in a new network namespace of its microVM.
 // What an earlier attach of the microVM left behind, such as one that flintlockd did not
 // record before it stopped, is removed first: the primary, which has the name of the
 // microVM, with its route, and the namespace.
-func (s *service) Attach(ctx context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
+func (s *service) Attach(ctx context.Context, input ports.LinkAttachInput) (*ports.LinkAttachment, error) {
 	logger := attachLogger(ctx, input)
 
 	network, ok := s.networks[input.Network]
@@ -242,7 +242,7 @@ func (s *service) connect(
 }
 
 // build builds the link of spec in a new namespace, for a microVM whose link was not pinned.
-func (s *service) build(spec chaindrive.Spec, uid string, attachment *ports.RoutedAttachment) error {
+func (s *service) build(spec chaindrive.Spec, uid string, attachment *ports.LinkAttachment) error {
 	hostName, namespace := spec.HostName, spec.Namespace
 
 	if err := s.removeLink(uid, hostName); err != nil {
@@ -259,7 +259,7 @@ func (s *service) build(spec chaindrive.Spec, uid string, attachment *ports.Rout
 
 	link, err := chaindrive.Create(spec)
 	if err != nil {
-		return errors.Join(fmt.Errorf("building the routed link: %w", err), removeNamespace(namespace))
+		return errors.Join(fmt.Errorf("building the link: %w", err), removeNamespace(namespace))
 	}
 
 	s.hold(hostName, link)
@@ -332,7 +332,7 @@ func (s *service) adopt(spec chaindrive.Spec) (bool, error) {
 	}
 
 	if _, err := netlink.LinkByName(spec.HostName); err == nil {
-		return false, fmt.Errorf("adopting the pinned routed link %s: %w", spec.HostName, adoptErr)
+		return false, fmt.Errorf("adopting the pinned link %s: %w", spec.HostName, adoptErr)
 	}
 
 	if err := os.RemoveAll(spec.PinDir); err != nil {
@@ -358,7 +358,7 @@ func (s *service) Holds(_ context.Context, hostName string) bool {
 	return held
 }
 
-func (s *service) setIndex(attachment *ports.RoutedAttachment) error {
+func (s *service) setIndex(attachment *ports.LinkAttachment) error {
 	primary, err := netlink.LinkByName(attachment.HostDeviceName)
 	if err != nil {
 		return fmt.Errorf("finding the netkit primary %s: %w", attachment.HostDeviceName, err)
@@ -369,10 +369,10 @@ func (s *service) setIndex(attachment *ports.RoutedAttachment) error {
 	return nil
 }
 
-// Detach removes the routed link of an interface and the network namespace of its microVM.
+// Detach removes the link of an interface and the network namespace of its microVM.
 // A link that the service does not hold, such as one from before a restart, is removed by
 // the name of its primary: its routes go with it, and its peer and tap with the namespace.
-func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error {
+func (s *service) Detach(_ context.Context, input ports.LinkDetachInput) error {
 	var errs []error
 
 	if input.HostDeviceName != "" {
@@ -389,7 +389,7 @@ func (s *service) Detach(_ context.Context, input ports.RoutedDetachInput) error
 // Exists reports whether the primary of the link named in input, the pins of the link of its
 // microVM, or the network namespace named in input, is on the host. Empty fields are not
 // checked.
-func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool, error) {
+func (s *service) Exists(_ context.Context, input ports.LinkDetachInput) (bool, error) {
 	if input.HostDeviceName != "" {
 		_, err := netlink.LinkByName(input.HostDeviceName)
 		if err == nil {
@@ -427,7 +427,7 @@ func (s *service) Exists(_ context.Context, input ports.RoutedDetachInput) (bool
 // The caller lists live from the repository of the microVMs, with those marked deleted, before
 // any microVM can be created, and does not sweep if the list fails.
 func (s *service) Sweep(ctx context.Context, live []string) error {
-	logger := log.GetLogger(ctx).WithField("service", "routed_network")
+	logger := log.GetLogger(ctx).WithField("service", "network_link")
 
 	pinned, err := chaindrive.ListPinned(s.pinRoot)
 	if err != nil {
@@ -452,7 +452,7 @@ func (s *service) Sweep(ctx context.Context, live []string) error {
 			continue
 		}
 
-		logger.Infof("removing the routed link of microvm %s, which no longer exists", uid)
+		logger.Infof("removing the link of microvm %s, which no longer exists", uid)
 
 		errs = append(errs, s.removeLink(uid, hostNameFor(uid)), removeNamespace(s.namespacePath(uid)))
 	}
@@ -540,7 +540,7 @@ func deleteLinkByName(name string) error {
 // apply: the link routes the single address.
 // UpdateEgress puts the policy of the spec of an interface in place on its link, or the
 // policy of its network for none, and returns it as the status records it.
-func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput) (string, error) {
+func (s *service) UpdateEgress(_ context.Context, input ports.LinkPolicyInput) (string, error) {
 	network, ok := s.networks[input.Network]
 	if !ok {
 		return "", fmt.Errorf("%w %q", errUnknownNetwork, input.Network)
@@ -590,7 +590,7 @@ func (s *service) UpdateEgress(_ context.Context, input ports.RoutedPolicyInput)
 }
 
 // UpdateLimits puts the rate limit of the spec of an interface in place on its link.
-func (s *service) UpdateLimits(_ context.Context, input ports.RoutedLimitsInput) error {
+func (s *service) UpdateLimits(_ context.Context, input ports.LinkLimitsInput) error {
 	s.mu.Lock()
 	link, held := s.links[input.HostDeviceName]
 	s.mu.Unlock()
@@ -711,7 +711,7 @@ func firstIPv4(device string) (netip.Addr, error) {
 // allocates, and returns it, or "" for an interface with an address. The address is free
 // until the link routes it, so allocations wait for each other: the caller calls unlock once
 // it has built the link.
-func (s *service) allocateFor(network Network, input *ports.RoutedAttachInput) (string, func(), error) {
+func (s *service) allocateFor(network Network, input *ports.LinkAttachInput) (string, func(), error) {
 	needs4 := input.Address == "" && network.Allocate
 	// A guest gets an IPv6 address when it is new: one attached before the network had a
 	// prefix keeps what it got.
@@ -891,8 +891,8 @@ type guest struct {
 }
 
 // attachment is what the attach step records of the guest.
-func (g guest) attachment(hostName, namespace string, mac net.HardwareAddr, allocated string) *ports.RoutedAttachment {
-	attachment := &ports.RoutedAttachment{
+func (g guest) attachment(hostName, namespace string, mac net.HardwareAddr, allocated string) *ports.LinkAttachment {
+	attachment := &ports.LinkAttachment{
 		HostDeviceName: hostName,
 		Namespace:      namespace,
 		TapName:        chaindrive.DefaultTapName,
@@ -948,7 +948,7 @@ func (g guest) dhcpNameservers() []netip.Addr {
 // got when the interface was attached first, or those of the network and its address. An
 // address or gateway of the API that disagrees with the gateway is an error, as is a guest
 // that must use DHCP on a network without a gateway.
-func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Addr) (guest, error) {
+func guestNetwork(network Network, input ports.LinkAttachInput, addr netip.Addr) (guest, error) {
 	result := guest{
 		gateway: network.Gateway, mtu: network.RouteMTU, egress: network.Egress, nameservers: input.Nameservers,
 		masquerade: network.Masquerade != nil, repliesOnly: network.IngressRepliesOnly,
@@ -1037,9 +1037,9 @@ func guestNetwork(network Network, input ports.RoutedAttachInput, addr netip.Add
 	return result, nil
 }
 
-func attachLogger(ctx context.Context, input ports.RoutedAttachInput) *logrus.Entry {
+func attachLogger(ctx context.Context, input ports.LinkAttachInput) *logrus.Entry {
 	return log.GetLogger(ctx).WithFields(logrus.Fields{
-		"service": "routed_network",
+		"service": "network_link",
 		"network": input.Network,
 		"vmid":    input.VMID.String(),
 	})
@@ -1047,7 +1047,7 @@ func attachLogger(ctx context.Context, input ports.RoutedAttachInput) *logrus.En
 
 // guestSources parses the shared addresses and routed prefixes of the guest. A network that
 // allocates refuses those in the prefix of its gateway, which it could give to another guest.
-func guestSources(network Network, input ports.RoutedAttachInput) ([]netip.Addr, []netip.Prefix, error) {
+func guestSources(network Network, input ports.LinkAttachInput) ([]netip.Addr, []netip.Prefix, error) {
 	// Nil, not empty, without any: the guest of most links has none.
 	var ( //nolint:prealloc // nil when the input has none
 		shared []netip.Addr
@@ -1083,7 +1083,7 @@ func guestSources(network Network, input ports.RoutedAttachInput) ([]netip.Addr,
 	return shared, routed, nil
 }
 
-func guestAddress(input ports.RoutedAttachInput) (netip.Addr, error) {
+func guestAddress(input ports.LinkAttachInput) (netip.Addr, error) {
 	if input.Address == "" {
 		return netip.Addr{}, errNoAddress
 	}

@@ -1,4 +1,4 @@
-package routed
+package links
 
 import "github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 

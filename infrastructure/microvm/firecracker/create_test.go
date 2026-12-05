@@ -159,9 +159,9 @@ func TestVmmConfig_MetadataKernelIP(t *testing.T) {
 	}
 }
 
-// routedVM returns a microvm on a routed interface whose link is built, with MMDS on the
+// linkedVM returns a microvm with an interface on a network whose link is built, with MMDS on the
 // interface as the app sets it.
-func routedVM(t *testing.T) (*models.MicroVM, *models.VMID) {
+func linkedVM(t *testing.T) (*models.MicroVM, *models.VMID) {
 	t.Helper()
 
 	vmid, err := models.NewVMID("test", "ns", "344780b0-6249-11ec-90d6-0242ac120003")
@@ -203,13 +203,13 @@ func routedVM(t *testing.T) (*models.MicroVM, *models.VMID) {
 	}, vmid
 }
 
-// TestVmmConfig_RoutedInterface checks that firecracker opens the tap of the link with its
+// TestVmmConfig_LinkedInterface checks that firecracker opens the tap of the link with its
 // MAC, answers the metadata requests of the guest on it, and leaves the address of the guest
 // to network-config, even with --firecracker-metadata-kernel-ip.
-func TestVmmConfig_RoutedInterface(t *testing.T) {
+func TestVmmConfig_LinkedInterface(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm, vmid := routedVM(t)
+	vm, vmid := linkedVM(t)
 	p := &fcProvider{config: &Config{MetadataKernelIP: true}, fs: afero.NewMemMapFs()}
 	vmState := NewState(*vmid, "/var/lib/flintlock/vm", "/run/flintlock", p.fs)
 
@@ -238,10 +238,10 @@ func TestVmmConfig_RoutedInterface(t *testing.T) {
 	g.Expect(string(decoded)).To(g.ContainSubstring(`macaddress: "02:00:00:00:00:09"`))
 }
 
-// TestStartFirecrackerInRoutedNamespace starts a stand-in for firecracker for a microvm on a
-// routed interface, attached and detached, and checks that it runs in the network namespace
+// TestStartFirecrackerInLinkNamespace starts a stand-in for firecracker for a microvm on a
+// interface on a network, attached and detached, and checks that it runs in the network namespace
 // of the interface.
-func TestStartFirecrackerInRoutedNamespace(t *testing.T) {
+func TestStartFirecrackerInLinkNamespace(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	if os.Geteuid() != 0 {
@@ -268,14 +268,14 @@ func TestStartFirecrackerInRoutedNamespace(t *testing.T) {
 		t.Run(fmt.Sprintf("detached=%t", detached), func(t *testing.T) {
 			g.RegisterTestingT(t)
 
-			vm, vmid := routedVM(t)
+			vm, vmid := linkedVM(t)
 			vm.Status.NetworkInterfaces["eth0"].Namespace = namespace
 
 			p := &fcProvider{config: &Config{}, fs: afero.NewOsFs()}
 			vmState := NewState(*vmid, t.TempDir(), t.TempDir(), p.fs)
 			g.Expect(p.fs.MkdirAll(vmState.Root(), 0o750)).To(g.Succeed())
 
-			ns, err := shared.RoutedNamespace(vm)
+			ns, err := shared.LinkNamespace(vm)
 			g.Expect(err).NotTo(g.HaveOccurred())
 
 			proc, err := p.startFirecracker(exec.Command("sleep", "60"), vmState, ns, detached)

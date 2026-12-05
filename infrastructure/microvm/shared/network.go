@@ -22,10 +22,10 @@ const (
 	cloudInitNetVersion = 2
 )
 
-var errRoutedNeedsAddress = stderrors.New("a routed interface needs a static address")
+var errLinkNeedsAddress = stderrors.New("an interface on a network needs a static address")
 
 // networkConfig and ethernet extend the types of the cloud-init client with the routes that
-// a routed interface needs.
+// an interface on a network needs.
 type networkConfig struct {
 	Version  int                 `yaml:"version"`
 	Ethernet map[string]ethernet `yaml:"ethernets"`
@@ -79,9 +79,9 @@ func GenerateNetworkConfig(vm *models.MicroVM, exclude ...string) (string, error
 			eth.Match.Name = iface.GuestDeviceName
 		}
 
-		if _, routed := iface.RoutedNetwork(); routed {
-			if err := configureRoutedEthernet(&iface, status, eth); err != nil {
-				return "", fmt.Errorf("configuring routed interface %s: %w", iface.GuestDeviceName, err)
+		if _, linked := iface.LinkNetwork(); linked {
+			if err := configureLinkedEthernet(&iface, status, eth); err != nil {
+				return "", fmt.Errorf("configuring interface on a network %s: %w", iface.GuestDeviceName, err)
 			}
 		} else if iface.StaticAddress != nil {
 			if err := configureStaticEthernet(&iface, &eth.Ethernet); err != nil {
@@ -135,7 +135,7 @@ func configureStaticEthernet(iface *models.NetworkInterface, eth *network.Ethern
 	return nil
 }
 
-// configureRoutedEthernet configures the guest end of a routed link (ADR 1437).
+// configureLinkedEthernet configures the guest end of a link (ADR 1437).
 //
 // With a gateway in the prefix of the guest (status.Gateway), the guest gets an ordinary
 // configuration, which every renderer of cloud-init and every distribution handles: its
@@ -150,7 +150,7 @@ func configureStaticEthernet(iface *models.NetworkInterface, eth *network.Ethern
 //
 // An IPv6 guest gets a single address and a default route through fe80::1, which is on its
 // link as any link-local address is, with the MTU on its interface.
-func configureRoutedEthernet(
+func configureLinkedEthernet(
 	iface *models.NetworkInterface, status *models.NetworkInterfaceStatus, eth *ethernet,
 ) error {
 	address := status.Address
@@ -165,7 +165,7 @@ func configureRoutedEthernet(
 	}
 
 	if address == "" {
-		return errRoutedNeedsAddress
+		return errLinkNeedsAddress
 	}
 
 	ip, _, err := net.ParseCIDR(address)
@@ -282,8 +282,8 @@ func configureLearningGuest(iface *models.NetworkInterface, status *models.Netwo
 }
 
 func getMacAddress(iface *models.NetworkInterface, status *models.NetworkInterfaceStatus) string {
-	// The MAC of a routed interface is the one that its link was built for.
-	if _, routed := iface.RoutedNetwork(); routed && status.MACAddress != "" {
+	// The MAC of an interface on a network is the one that its link was built for.
+	if _, linked := iface.LinkNetwork(); linked && status.MACAddress != "" {
 		return status.MACAddress
 	}
 

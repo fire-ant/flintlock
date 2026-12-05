@@ -13,10 +13,10 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/links"
 )
 
-// networkHandler serves the metrics of the traffic of the links of routed interfaces and of
+// networkHandler serves the metrics of the traffic of the links of interfaces on a network and of
 // the masquerades of their networks. They are read from the pins of the links, so they do
 // not need flintlockd, and keep coming while it is stopped.
 func networkHandler(repo ports.MicroVMRepository, pinRoot string) http.Handler {
@@ -76,7 +76,7 @@ func (c *networkCollector) Collect(ch chan<- prometheus.Metric) {
 		for i := range vm.Spec.NetworkInterfaces {
 			iface := &vm.Spec.NetworkInterfaces[i]
 
-			network, onNetwork := iface.RoutedNetwork()
+			network, onNetwork := iface.LinkNetwork()
 			status := vm.Status.NetworkInterfaces[iface.GuestDeviceName]
 
 			if !onNetwork || status == nil || status.HostDeviceName == "" {
@@ -128,7 +128,7 @@ func (c *networkCollector) collectMasquerades(ch chan<- prometheus.Metric) {
 	}
 
 	for _, name := range pinned {
-		network, ok := strings.CutPrefix(name, routed.MasqueradePinPrefix)
+		network, ok := strings.CutPrefix(name, links.MasqueradePinPrefix)
 		if !ok {
 			continue
 		}

@@ -16,7 +16,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/models"
 )
 
-func routedIface(name string) models.NetworkInterface {
+func linkedIface(name string) models.NetworkInterface {
 	return models.NetworkInterface{
 		GuestDeviceName: name,
 		Type:            models.IfaceTypeTap,
@@ -25,7 +25,7 @@ func routedIface(name string) models.NetworkInterface {
 	}
 }
 
-func routedStatus(namespace string) *models.NetworkInterfaceStatus {
+func linkedStatus(namespace string) *models.NetworkInterfaceStatus {
 	return &models.NetworkInterfaceStatus{
 		HostDeviceName: "flnk00000001",
 		MACAddress:     "02:00:00:00:00:09",
@@ -40,18 +40,18 @@ func TestBuildArgs_RoutedUsesTheTapAndMACOfTheLink(t *testing.T) {
 	p, _, state := newTestProvider(t)
 
 	vm := vmForArgs(t, false)
-	vm.Spec.NetworkInterfaces = []models.NetworkInterface{routedIface("eth0")}
-	vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/flintlock-vm")}
+	vm.Spec.NetworkInterfaces = []models.NetworkInterface{linkedIface("eth0")}
+	vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{"eth0": linkedStatus("/run/netns/flintlock-vm")}
 
 	args, err := p.buildArgs(vm, state, nil)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(strings.Join(args, " ")).To(g.ContainSubstring("--net tap=tap0,mac=02:00:00:00:00:09"))
 }
 
-// TestStartCloudHypervisorInRoutedNamespace starts a stand-in for Cloud Hypervisor for a
-// microvm on a routed interface, attached and detached, and checks that it runs in the
+// TestStartCloudHypervisorInLinkNamespace starts a stand-in for Cloud Hypervisor for a
+// microvm of an interface on a network, attached and detached, and checks that it runs in the
 // network namespace of the interface.
-func TestStartCloudHypervisorInRoutedNamespace(t *testing.T) {
+func TestStartCloudHypervisorInLinkNamespace(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	if os.Geteuid() != 0 {
@@ -86,8 +86,8 @@ func TestStartCloudHypervisorInRoutedNamespace(t *testing.T) {
 			g.Expect(p.ensureState(state)).To(g.Succeed())
 
 			vm := vmForArgs(t, false)
-			vm.Spec.NetworkInterfaces = []models.NetworkInterface{routedIface("eth0")}
-			vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{"eth0": routedStatus(namespace)}
+			vm.Spec.NetworkInterfaces = []models.NetworkInterface{linkedIface("eth0")}
+			vm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{"eth0": linkedStatus(namespace)}
 
 			proc, err := p.startCloudHypervisor(context.Background(), vm, state, detached, logrus.NewEntry(logrus.New()))
 			g.Expect(err).NotTo(g.HaveOccurred())

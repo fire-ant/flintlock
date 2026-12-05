@@ -75,7 +75,7 @@ func TestGenerateNetworkConfig_NoExclude(t *testing.T) {
 	g.Expect(netConf.Ethernet).To(g.HaveKey("eth1"))
 }
 
-func vmWithRoutedInterface(address string, routeMTU int) *models.MicroVM {
+func vmWithLinkedInterface(address string, routeMTU int) *models.MicroVM {
 	return &models.MicroVM{
 		Spec: models.MicroVMSpec{
 			NetworkInterfaces: []models.NetworkInterface{
@@ -126,7 +126,7 @@ func decodeRawNetworkConfig(t *testing.T, encoded string) map[string]any {
 func TestGenerateNetworkConfig_RoutedIPv4WithGateway(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm := vmWithLinkedInterface("10.100.1.2/24", 1450)
 	vm.Status.NetworkInterfaces["eth0"].Gateway = "10.100.1.1/24"
 
 	encoded, err := shared.GenerateNetworkConfig(vm)
@@ -159,7 +159,7 @@ ethernets:
 func TestGenerateNetworkConfig_RoutedIPv4LinkLocal(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("10.100.1.2/24", 1450))
+	encoded, err := shared.GenerateNetworkConfig(vmWithLinkedInterface("10.100.1.2/24", 1450))
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	raw, err := base64.StdEncoding.DecodeString(encoded)
@@ -189,7 +189,7 @@ ethernets:
 func TestGenerateNetworkConfig_RoutedIPv6(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	encoded, err := shared.GenerateNetworkConfig(vmWithRoutedInterface("2001:db8::2/64", 1450))
+	encoded, err := shared.GenerateNetworkConfig(vmWithLinkedInterface("2001:db8::2/64", 1450))
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	eth0 := decodeRawNetworkConfig(t, encoded)["ethernets"].(map[any]any)["eth0"].(map[any]any)
@@ -202,7 +202,7 @@ func TestGenerateNetworkConfig_RoutedIPv6(t *testing.T) {
 func TestGenerateNetworkConfig_RoutedNeedsAddress(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.100.1.2/24", 0)
+	vm := vmWithLinkedInterface("10.100.1.2/24", 0)
 	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
 
 	_, err := shared.GenerateNetworkConfig(vm)
@@ -212,7 +212,7 @@ func TestGenerateNetworkConfig_RoutedNeedsAddress(t *testing.T) {
 func TestGenerateNetworkConfig_BridgeUnchanged(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm := vmWithLinkedInterface("10.100.1.2/24", 1450)
 	vm.Spec.NetworkInterfaces[0].BridgeName, vm.Spec.NetworkInterfaces[0].Network = "br0", ""
 
 	encoded, err := shared.GenerateNetworkConfig(vm)
@@ -230,7 +230,7 @@ func TestGenerateNetworkConfig_BridgeUnchanged(t *testing.T) {
 func TestGenerateNetworkConfig_RoutedAllocated(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm := vmWithLinkedInterface("10.100.1.2/24", 1450)
 	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
 	status := vm.Status.NetworkInterfaces["eth0"]
 	status.Gateway, status.Address, status.Nameservers = "100.64.0.1/16", "100.64.0.9/16", []string{"100.64.0.53"}
@@ -250,7 +250,7 @@ func TestGenerateNetworkConfig_RoutedAllocated(t *testing.T) {
 func TestGenerateNetworkConfig_RoutedDualStack(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.100.1.2/24", 1450)
+	vm := vmWithLinkedInterface("10.100.1.2/24", 1450)
 	vm.Status.NetworkInterfaces["eth0"].Gateway = "10.100.1.1/24"
 	vm.Status.NetworkInterfaces["eth0"].Address6 = "2a01:4f8:ffff:1:ff::1"
 
@@ -297,7 +297,7 @@ func TestGenerateNetworkConfig_Bridged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g.RegisterTestingT(t)
 
-			vm := vmWithRoutedInterface(tc.address, 1500)
+			vm := vmWithLinkedInterface(tc.address, 1500)
 			status := vm.Status.NetworkInterfaces["eth0"]
 			status.Bridged = true
 			status.Gateway = tc.networkGateway
@@ -324,7 +324,7 @@ func TestGenerateNetworkConfig_Bridged(t *testing.T) {
 func TestGenerateNetworkConfig_Learning(t *testing.T) {
 	g.RegisterTestingT(t)
 
-	vm := vmWithRoutedInterface("10.2.0.5/24", 1500)
+	vm := vmWithLinkedInterface("10.2.0.5/24", 1500)
 	vm.Spec.NetworkInterfaces[0].StaticAddress = nil
 	vm.Spec.NetworkInterfaces[0].LearnPrefixes = []string{"10.2.0.0/24", "2001:db8:2::/64"}
 	vm.Status.NetworkInterfaces["eth0"].Bridged = true

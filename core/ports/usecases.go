@@ -37,13 +37,13 @@ type MicroVMQueryUseCases interface {
 type InterfaceNetworkState struct {
 	DeviceID string
 	Network  string
-	State    RoutedState
+	State    LinkState
 }
 
 // InterfaceNetworkEvent is a drop of the link of an interface on a network.
 type InterfaceNetworkEvent struct {
 	DeviceID string
-	Event    RoutedEvent
+	Event    LinkEvent
 }
 
 // ReconcileMicroVMsUseCase is the interface for use cases that are related to reconciling microvms.

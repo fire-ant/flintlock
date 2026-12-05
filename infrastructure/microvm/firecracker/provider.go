@@ -65,7 +65,7 @@ type fcProvider struct {
 func (p *fcProvider) Capabilities() models.Capabilities {
 	caps := models.Capabilities{
 		models.MetadataServiceCapability,
-		models.RoutedNetworkCapability,
+		models.NetworkLinkCapability,
 		models.VSockCapability,
 		models.KVMCapabilitiesDisableCapability,
 	}

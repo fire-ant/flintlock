@@ -7,16 +7,16 @@ import (
 )
 
 type Collection struct {
-	Repo                 MicroVMRepository
-	MicrovmProviders     map[string]MicroVMService
-	EventService         EventService
-	IdentifierService    IDService
-	NetworkService       NetworkService
-	RoutedNetworkService RoutedNetworkService
-	ImageService         ImageService
-	DiskService          DiskService
-	FileSystem           afero.Fs
-	Clock                func() time.Time
-	VirtioFSService      VirtioFSService
-	VolumeService        VolumeService
+	Repo              MicroVMRepository
+	MicrovmProviders  map[string]MicroVMService
+	EventService      EventService
+	IdentifierService IDService
+	NetworkService    NetworkService
+	LinkService       LinkService
+	ImageService      ImageService
+	DiskService       DiskService
+	FileSystem        afero.Fs
+	Clock             func() time.Time
+	VirtioFSService   VirtioFSService
+	VolumeService     VolumeService
 }

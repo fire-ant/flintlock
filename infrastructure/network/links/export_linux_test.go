@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"net/netip"
@@ -7,7 +7,7 @@ import (
 )
 
 // ResolveAs resolves a query with the DNS proxy of a network, as the guest at from would.
-func ResolveAs(svc ports.RoutedNetworkService, network string, from netip.Addr, query []byte) ([]byte, error) {
+func ResolveAs(svc ports.LinkService, network string, from netip.Addr, query []byte) ([]byte, error) {
 	s := svc.(*service)
 
 	proxy, err := s.proxyOf(s.networks[network])
@@ -19,7 +19,7 @@ func ResolveAs(svc ports.RoutedNetworkService, network string, from netip.Addr, 
 }
 
 // StopLearners stops the learners of a service, as a stopped flintlockd would.
-func StopLearners(svc ports.RoutedNetworkService) {
+func StopLearners(svc ports.LinkService) {
 	s := svc.(*service)
 
 	s.learnMu.Lock()

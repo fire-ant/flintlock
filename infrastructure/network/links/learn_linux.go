@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"errors"
@@ -296,7 +296,7 @@ func (s *service) startLearning(network Network, uid string, addrs []netip.Addr,
 		held: func(addr netip.Addr) bool { return s.heldElsewhere(network.Name, hostName, addr) },
 		now:  time.Now,
 		log: logrus.WithFields(logrus.Fields{
-			"service": "routed_network", "network": network.Name, "link": hostName,
+			"service": "network_link", "network": network.Name, "link": hostName,
 		}),
 		outstanding: map[netip.Addr]time.Time{}, tried: map[netip.Addr]time.Time{}, reader: reader,
 	}

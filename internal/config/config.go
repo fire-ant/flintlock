@@ -51,12 +51,12 @@ type Config struct {
 	ParentIface string
 	// BridgeName is the name of the Linux bridge to attach tap devices to be default.
 	BridgeName string
-	// RoutedNetworks are the routed networks of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]].
+	// RoutedNetworks are the networks of the host, as NAME=VRF[,mtu=MTU][,mark=VALUE[/MASK]].
 	RoutedNetworks []string
 	// BridgedNetworks are the bridged networks of the host, as NAME=BRIDGE[,OPTION=VALUE...].
 	BridgedNetworks []string
-	// RoutedPinRoot is the directory in a bpffs that the links of routed interfaces are pinned in.
-	RoutedPinRoot string
+	// LinkPinRoot is the directory in a bpffs that the links of interfaces on a network are pinned in.
+	LinkPinRoot string
 	// CtrSnapshotterKernel is the name of the containerd snapshotter to use for kernel images.
 	CtrSnapshotterKernel string
 	// CtrSocketPath is the path to the containerd socket.

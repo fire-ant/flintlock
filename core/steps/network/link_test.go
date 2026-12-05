@@ -14,7 +14,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 )
 
-func routedInterface() *models.NetworkInterface {
+func linkedInterface() *models.NetworkInterface {
 	return &models.NetworkInterface{
 		GuestDeviceName: defaultEthDevice,
 		Type:            models.IfaceTypeTap,
@@ -24,24 +24,24 @@ func routedInterface() *models.NetworkInterface {
 	}
 }
 
-func TestRoutedAttach(t *testing.T) {
+func TestLinkAttach(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	status := &models.NetworkInterfaceStatus{}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	step := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc)
+	step := network.NewLinkAttach(vmid, linkedInterface(), status, false, svc)
 
 	shouldDo, err := step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeTrue(), "an interface without a link")
 
 	// The link is built for the MAC of the spec, so Cloud Hypervisor and cloud-init use it too.
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress,
-	}).Return(&ports.RoutedAttachment{
+	}).Return(&ports.LinkAttachment{
 		HostDeviceName: "flnk00000001", Index: 7, Namespace: "/run/netns/flintlock-testuid",
 		TapName: "tap0", MAC: defaultMACAddress, RouteMTU: 1450, Gateway: "10.100.1.1/24", Masquerade: true,
 	}, nil)
@@ -68,32 +68,32 @@ func TestRoutedAttach(t *testing.T) {
 	g.Expect(shouldDo).To(g.BeTrue(), "an interface whose link the service does not hold")
 }
 
-// TestRoutedAttachKeepsGeneratedMAC builds the link of an interface without a MAC in its
+// TestLinkAttachKeepsGeneratedMAC builds the link of an interface without a MAC in its
 // spec again, as after a reboot of the host, and checks that it keeps the MAC, gateway and MTU
 // of the first, and passes on that the guest configures itself.
-func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
+func TestLinkAttachKeepsGeneratedMAC(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.GuestMAC = ""
 	status := &models.NetworkInterfaceStatus{
 		HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress, Gateway: "10.100.0.1/16", RouteMTU: 9000,
 		Masquerade: true,
 	}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
 	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: reverseMACAddress,
 		Recorded: true, Gateway: "10.100.0.1/16", MTU: 9000, Masquerade: true, CallerNetworkConfig: true,
-	}).Return(&ports.RoutedAttachment{
+	}).Return(&ports.LinkAttachment{
 		HostDeviceName: "flnk00000001", MAC: reverseMACAddress, Gateway: "10.100.0.1/16", RouteMTU: 9000,
 		Masquerade: true,
 	}, nil)
 
-	step := network.NewRoutedAttach(vmid, iface, status, true, svc)
+	step := network.NewLinkAttach(vmid, iface, status, true, svc)
 
 	shouldDo, err := step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -104,39 +104,39 @@ func TestRoutedAttachKeepsGeneratedMAC(t *testing.T) {
 	g.Expect(status.MACAddress).To(g.Equal(reverseMACAddress))
 }
 
-func TestRoutedAttachFails(t *testing.T) {
+func TestLinkAttachFails(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	status := &models.NetworkInterfaceStatus{}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
 	svc.EXPECT().Attach(ctx, gomock.Any()).Return(nil, errors.New("no VRF"))
 
-	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, linkedInterface(), status, false, svc).Do(ctx)
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("no VRF")))
 	g.Expect(*status).To(g.BeZero())
 
-	bridged := routedInterface()
+	bridged := linkedInterface()
 	bridged.BridgeName, bridged.Network = "br0", ""
 
-	_, err = network.NewRoutedAttach(vmid, bridged, status, false, svc).Do(ctx)
-	g.Expect(err).To(g.MatchError(g.ContainSubstring("not on a routed network")))
+	_, err = network.NewLinkAttach(vmid, bridged, status, false, svc).Do(ctx)
+	g.Expect(err).To(g.MatchError(g.ContainSubstring("not on a network")))
 }
 
-func TestRoutedDetach(t *testing.T) {
+func TestLinkDetach(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-testuid"}
-	input := ports.RoutedDetachInput{
+	input := ports.LinkDetachInput{
 		VMID: *vmid, HostDeviceName: "flnk00000001", Namespace: "/run/netns/flintlock-testuid",
 	}
 
-	step := network.NewRoutedDetach(vmid, status, svc)
+	step := network.NewLinkDetach(vmid, status, svc)
 
 	svc.EXPECT().Exists(ctx, input).Return(true, nil)
 
@@ -155,76 +155,76 @@ func TestRoutedDetach(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeFalse())
 
-	shouldDo, err = network.NewRoutedDetach(vmid, &models.NetworkInterfaceStatus{}, svc).ShouldDo(ctx)
+	shouldDo, err = network.NewLinkDetach(vmid, &models.NetworkInterfaceStatus{}, svc).ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeFalse(), "an interface that was never attached")
 }
 
-// TestRoutedAttachKeepsTheAllocatedAddress attaches an interface without an address again:
+// TestLinkAttachKeepsTheAllocatedAddress attaches an interface without an address again:
 // it asks for the address that its network allocated first.
-func TestRoutedAttachKeepsTheAllocatedAddress(t *testing.T) {
+func TestLinkAttachKeepsTheAllocatedAddress(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.StaticAddress = nil
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", MACAddress: reverseMACAddress, Address: "100.64.0.9/16"}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "100.64.0.9/16", MAC: defaultMACAddress, Recorded: true,
-	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address: "100.64.0.9/16"}, nil)
+	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address: "100.64.0.9/16"}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, iface, status, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, iface, status, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(status.Address).To(g.Equal("100.64.0.9/16"))
 }
 
-// TestRoutedAttachPassesSources passes the shared addresses and routed prefixes of the spec
+// TestLinkAttachPassesSources passes the shared addresses and routed prefixes of the spec
 // to the service.
-func TestRoutedAttachPassesSources(t *testing.T) {
+func TestLinkAttachPassesSources(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.Group, iface.SharedAddresses, iface.RoutedPrefixes = "cp", []string{"10.100.1.100"}, []string{"10.244.1.0/24"}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress,
 		Shared: []string{"10.100.1.100"}, Routed: []string{"10.244.1.0/24"},
-	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
 
-// TestRoutedPolicy puts the policy of the spec in place when the link has another, records
+// TestLinkPolicy puts the policy of the spec in place when the link has another, records
 // it, and does nothing when the link has it or is not attached yet.
-func TestRoutedPolicy(t *testing.T) {
+func TestLinkPolicy(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.Egress = &models.EgressPolicy{Mode: models.EgressNone}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	unattached := network.NewRoutedPolicy(vmid, iface, &models.NetworkInterfaceStatus{}, svc)
+	unattached := network.NewLinkPolicy(vmid, iface, &models.NetworkInterfaceStatus{}, svc)
 	shouldDo, err := unattached.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeFalse(), "the attach puts the policy in place")
 
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001", Egress: "internet"}
-	step := network.NewRoutedPolicy(vmid, iface, status, svc)
+	step := network.NewLinkPolicy(vmid, iface, status, svc)
 
 	shouldDo, err = step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeTrue())
 
-	svc.EXPECT().UpdateEgress(ctx, ports.RoutedPolicyInput{
+	svc.EXPECT().UpdateEgress(ctx, ports.LinkPolicyInput{
 		VMID: *vmid, Network: "infra", HostDeviceName: "flnk00000001", Policy: iface.Egress,
 	}).Return("none", nil)
 
@@ -240,7 +240,7 @@ func TestRoutedPolicy(t *testing.T) {
 
 	// Back to the policy of the network.
 	iface.Egress = nil
-	svc.EXPECT().UpdateEgress(ctx, ports.RoutedPolicyInput{
+	svc.EXPECT().UpdateEgress(ctx, ports.LinkPolicyInput{
 		VMID: *vmid, Network: "infra", HostDeviceName: "flnk00000001",
 	}).Return("internet", nil)
 
@@ -250,36 +250,36 @@ func TestRoutedPolicy(t *testing.T) {
 	g.Expect(status.Egress).To(g.Equal("internet"))
 }
 
-// TestRoutedAttachRecordsDualStack records the IPv6 address and replies-only of a guest, and
+// TestLinkAttachRecordsDualStack records the IPv6 address and replies-only of a guest, and
 // passes them back for a link built again.
-func TestRoutedAttachRecordsDualStack(t *testing.T) {
+func TestLinkAttachRecordsDualStack(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	status := &models.NetworkInterfaceStatus{}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.RoutedAttachment{
+	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.LinkAttachment{
 		HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address6: "2a01:4f8:ffff:1:ff::1", RepliesOnly: true,
 	}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, linkedInterface(), status, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(status.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::1"))
 	g.Expect(status.RepliesOnly).To(g.BeTrue())
 
 	svc.EXPECT().Holds(ctx, "flnk00000001").Return(false)
 	svc.EXPECT().Attach(ctx, gomock.Any()).DoAndReturn(
-		func(_ context.Context, input ports.RoutedAttachInput) (*ports.RoutedAttachment, error) {
+		func(_ context.Context, input ports.LinkAttachInput) (*ports.LinkAttachment, error) {
 			g.Expect(input.Recorded).To(g.BeTrue())
 			g.Expect(input.Address6).To(g.Equal("2a01:4f8:ffff:1:ff::1"))
 			g.Expect(input.RepliesOnly).To(g.BeTrue())
 
-			return &ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil
+			return &ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil
 		})
 
-	again := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc)
+	again := network.NewLinkAttach(vmid, linkedInterface(), status, false, svc)
 	shouldDo, err := again.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeTrue())
@@ -288,24 +288,24 @@ func TestRoutedAttachRecordsDualStack(t *testing.T) {
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
 
-// TestRoutedPolicyRateLimit puts the rate limit of the spec in place when the link has
+// TestLinkPolicyRateLimit puts the rate limit of the spec in place when the link has
 // another, and leaves the egress policy that the link has.
-func TestRoutedPolicyRateLimit(t *testing.T) {
+func TestLinkPolicyRateLimit(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.RateLimit = &models.RateLimit{IngressBitsPerSecond: 16 << 20}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 	status := &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000001"}
-	step := network.NewRoutedPolicy(vmid, iface, status, svc)
+	step := network.NewLinkPolicy(vmid, iface, status, svc)
 
 	shouldDo, err := step.ShouldDo(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(shouldDo).To(g.BeTrue())
 
-	svc.EXPECT().UpdateLimits(ctx, ports.RoutedLimitsInput{
+	svc.EXPECT().UpdateLimits(ctx, ports.LinkLimitsInput{
 		VMID: *vmid, HostDeviceName: "flnk00000001", RateLimit: iface.RateLimit,
 	}).Return(nil)
 
@@ -318,58 +318,58 @@ func TestRoutedPolicyRateLimit(t *testing.T) {
 	g.Expect(shouldDo).To(g.BeFalse())
 }
 
-// TestRoutedAttachForwardsPorts asks for the port forwards of the spec.
-func TestRoutedAttachForwardsPorts(t *testing.T) {
+// TestLinkAttachForwardsPorts asks for the port forwards of the spec.
+func TestLinkAttachForwardsPorts(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.PortForwards = []models.PortForward{{Protocol: models.ProtocolTCP, Port: 30080, GuestPort: 8000}}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress, PortForwards: iface.PortForwards,
-	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }
 
-// TestRoutedAttachRecordsABridgedLink records that the link is a port of a bridge, which the
+// TestLinkAttachRecordsABridgedLink records that the link is a port of a bridge, which the
 // network configuration of the guest follows.
-func TestRoutedAttachRecordsABridgedLink(t *testing.T) {
+func TestLinkAttachRecordsABridgedLink(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
 	status := &models.NetworkInterfaceStatus{}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.RoutedAttachment{
+	svc.EXPECT().Attach(ctx, gomock.Any()).Return(&ports.LinkAttachment{
 		HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Gateway: "10.2.0.1/24", Bridged: true,
 	}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, routedInterface(), status, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, linkedInterface(), status, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(status.Bridged).To(g.BeTrue())
 	g.Expect(status.Gateway).To(g.Equal("10.2.0.1/24"))
 }
 
-// TestRoutedAttachLearnPrefixes asks for the prefixes to learn of the spec.
-func TestRoutedAttachLearnPrefixes(t *testing.T) {
+// TestLinkAttachLearnPrefixes asks for the prefixes to learn of the spec.
+func TestLinkAttachLearnPrefixes(t *testing.T) {
 	g.RegisterTestingT(t)
 
 	ctx := context.Background()
 	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
-	iface := routedInterface()
+	iface := linkedInterface()
 	iface.LearnPrefixes = []string{"10.2.0.0/24"}
-	svc := mock.NewMockRoutedNetworkService(gomock.NewController(t))
+	svc := mock.NewMockLinkService(gomock.NewController(t))
 
-	svc.EXPECT().Attach(ctx, ports.RoutedAttachInput{
+	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "10.100.1.2/24", MAC: defaultMACAddress, LearnPrefixes: iface.LearnPrefixes,
-	}).Return(&ports.RoutedAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
+	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
 
-	_, err := network.NewRoutedAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
+	_, err := network.NewLinkAttach(vmid, iface, &models.NetworkInterfaceStatus{}, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm/shared"
 )
 
-func routedIface(name string) models.NetworkInterface {
+func linkedIface(name string) models.NetworkInterface {
 	return models.NetworkInterface{
 		GuestDeviceName: name,
 		Type:            models.IfaceTypeTap,
@@ -17,7 +17,7 @@ func routedIface(name string) models.NetworkInterface {
 	}
 }
 
-func routedStatus(namespace string) *models.NetworkInterfaceStatus {
+func linkedStatus(namespace string) *models.NetworkInterfaceStatus {
 	return &models.NetworkInterfaceStatus{HostDeviceName: "flnk00000000001", Namespace: namespace, TapName: "tap0"}
 }
 
@@ -32,32 +32,32 @@ func TestRoutedNamespace(t *testing.T) {
 		err       string
 	}{
 		{
-			name:     "no routed interface",
+			name:     "no interface on a network",
 			ifaces:   []models.NetworkInterface{bridged},
 			statuses: models.NetworkInterfaceStatuses{"eth1": {HostDeviceName: "fltap0"}},
 		},
 		{
-			name:      "one routed interface",
-			ifaces:    []models.NetworkInterface{routedIface("eth0")},
-			statuses:  models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a")},
+			name:      "one interface on a network",
+			ifaces:    []models.NetworkInterface{linkedIface("eth0")},
+			statuses:  models.NetworkInterfaceStatuses{"eth0": linkedStatus("/run/netns/a")},
 			namespace: "/run/netns/a",
 		},
 		{
-			name:     "two routed interfaces",
-			ifaces:   []models.NetworkInterface{routedIface("eth0"), routedIface("eth1")},
-			statuses: models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a"), "eth1": routedStatus("/run/netns/a")},
-			err:      "it has 2 routed interfaces",
+			name:     "two interfaces on a network",
+			ifaces:   []models.NetworkInterface{linkedIface("eth0"), linkedIface("eth1")},
+			statuses: models.NetworkInterfaceStatuses{"eth0": linkedStatus("/run/netns/a"), "eth1": linkedStatus("/run/netns/a")},
+			err:      "it has 2 interfaces on a network",
 		},
 		{
 			name:     "routed and bridged interfaces",
-			ifaces:   []models.NetworkInterface{routedIface("eth0"), bridged},
-			statuses: models.NetworkInterfaceStatuses{"eth0": routedStatus("/run/netns/a"), "eth1": {HostDeviceName: "fltap0"}},
-			err:      "interfaces that are not routed",
+			ifaces:   []models.NetworkInterface{linkedIface("eth0"), bridged},
+			statuses: models.NetworkInterfaceStatuses{"eth0": linkedStatus("/run/netns/a"), "eth1": {HostDeviceName: "fltap0"}},
+			err:      "interfaces that are not on a network",
 		},
 		{
-			name:     "routed interface without a namespace",
-			ifaces:   []models.NetworkInterface{routedIface("eth0")},
-			statuses: models.NetworkInterfaceStatuses{"eth0": routedStatus("")},
+			name:     "interface on a network without a namespace",
+			ifaces:   []models.NetworkInterface{linkedIface("eth0")},
+			statuses: models.NetworkInterfaceStatuses{"eth0": linkedStatus("")},
 			err:      "has no network namespace",
 		},
 	}
@@ -71,9 +71,9 @@ func TestRoutedNamespace(t *testing.T) {
 				Status: models.MicroVMStatus{NetworkInterfaces: tc.statuses},
 			}
 
-			namespace, err := shared.RoutedNamespace(vm)
+			namespace, err := shared.LinkNamespace(vm)
 			if tc.err != "" {
-				g.Expect(err).To(g.MatchError(shared.ErrRoutedNamespace))
+				g.Expect(err).To(g.MatchError(shared.ErrLinkNamespace))
 				g.Expect(err).To(g.MatchError(g.ContainSubstring(tc.err)))
 
 				return

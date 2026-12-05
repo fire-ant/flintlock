@@ -1,4 +1,4 @@
-package routed
+package links
 
 import (
 	"errors"
@@ -14,14 +14,14 @@ import (
 
 var errInvalidEgress = errors.New("invalid egress policy")
 
-// The egress modes of a routed network.
+// The egress modes of a network.
 var egressModes = map[string]chaindrive.EgressMode{
 	"none":     chaindrive.EgressNone,
 	"internet": chaindrive.EgressInternet,
 	"allow":    chaindrive.EgressAllowList,
 }
 
-// egressPolicy is the egress policy of a routed network, as its options give it and as the
+// egressPolicy is the egress policy of a network, as its options give it and as the
 // status of an interface records it.
 type egressPolicy struct {
 	mode  string

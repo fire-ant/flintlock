@@ -240,7 +240,7 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 	svcs *ports.Collection,
 	provider ports.MicroVMService,
 ) error {
-	if err := checkRouted(vm, svcs, provider); err != nil {
+	if err := checkLinked(vm, svcs, provider); err != nil {
 		return err
 	}
 
@@ -253,16 +253,16 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 			vm.Status.NetworkInterfaces[iface.GuestDeviceName] = status
 		}
 
-		if _, routed := iface.RoutedNetwork(); routed {
-			step := network.NewRoutedAttach(&vm.ID, &iface, status, !vm.Spec.Kernel.AddNetworkConfig,
-				svcs.RoutedNetworkService)
+		if _, linked := iface.LinkNetwork(); linked {
+			step := network.NewLinkAttach(&vm.ID, &iface, status, !vm.Spec.Kernel.AddNetworkConfig,
+				svcs.LinkService)
 			if err := p.addStep(ctx, step); err != nil {
-				return fmt.Errorf("adding routed attach step: %w", err)
+				return fmt.Errorf("adding link attach step: %w", err)
 			}
 
-			policy := network.NewRoutedPolicy(&vm.ID, &iface, status, svcs.RoutedNetworkService)
+			policy := network.NewLinkPolicy(&vm.ID, &iface, status, svcs.LinkService)
 			if err := p.addStep(ctx, policy); err != nil {
-				return fmt.Errorf("adding routed policy step: %w", err)
+				return fmt.Errorf("adding link policy step: %w", err)
 			}
 
 			continue
@@ -290,35 +290,35 @@ func (p *microvmCreateOrUpdatePlan) ensureStatus() {
 	p.vm.Status.State = models.PendingState
 }
 
-// checkRouted fails a microvm with a routed interface before anything is attached, unless
-// the provider can boot on it. A microvm on a routed interface has no other interface: the
+// checkLinked fails a microvm with an interface on a network before anything is attached, unless
+// the provider can boot on it. A microvm with an interface on a network has no other interface: the
 // namespace of the microvm holds the link of one, and the taps of other interfaces are in the
 // namespace of the host. A guest without the network-config of flintlockd must use DHCP,
-// which the routed service checks.
-func checkRouted(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
-	routedCount := 0
+// which the link service checks.
+func checkLinked(vm *models.MicroVM, svcs *ports.Collection, provider ports.MicroVMService) error {
+	linkedCount := 0
 
 	for i := range vm.Spec.NetworkInterfaces {
-		if _, routed := vm.Spec.NetworkInterfaces[i].RoutedNetwork(); routed {
-			routedCount++
+		if _, linked := vm.Spec.NetworkInterfaces[i].LinkNetwork(); linked {
+			linkedCount++
 		}
 	}
 
 	switch {
-	case routedCount == 0:
+	case linkedCount == 0:
 		return nil
 	case len(vm.Spec.NetworkInterfaces) > 1:
-		return errRoutedNotAlone
+		return errLinkNotAlone
 	}
 
 	iface := &vm.Spec.NetworkInterfaces[0]
-	network, _ := iface.RoutedNetwork()
+	network, _ := iface.LinkNetwork()
 
 	switch {
-	case svcs.RoutedNetworkService == nil:
-		return fmt.Errorf("interface %s on routed network %s: %w", iface.GuestDeviceName, network, errRoutedServiceMissing)
-	case !provider.Capabilities().Has(models.RoutedNetworkCapability):
-		return fmt.Errorf("interface %s on routed network %s: %w", iface.GuestDeviceName, network, errRoutedUnsupported)
+	case svcs.LinkService == nil:
+		return fmt.Errorf("interface %s on network %s: %w", iface.GuestDeviceName, network, errLinkServiceMissing)
+	case !provider.Capabilities().Has(models.NetworkLinkCapability):
+		return fmt.Errorf("interface %s on network %s: %w", iface.GuestDeviceName, network, errLinkUnsupported)
 	}
 
 	return nil

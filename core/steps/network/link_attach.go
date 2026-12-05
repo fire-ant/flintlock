@@ -13,34 +13,34 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
 
-// NewRoutedAttach returns the step that attaches an interface to its routed network.
+// NewLinkAttach returns the step that attaches an interface to its network.
 // callerNetworkConfig is true when flintlockd does not write the network-config of the guest.
-func NewRoutedAttach(vmid *models.VMID,
+func NewLinkAttach(vmid *models.VMID,
 	iface *models.NetworkInterface,
 	status *models.NetworkInterfaceStatus,
 	callerNetworkConfig bool,
-	svc ports.RoutedNetworkService,
+	svc ports.LinkService,
 ) planner.Procedure {
-	return &routedAttach{vmid: vmid, iface: iface, status: status, callerNetworkConfig: callerNetworkConfig, svc: svc}
+	return &linkAttach{vmid: vmid, iface: iface, status: status, callerNetworkConfig: callerNetworkConfig, svc: svc}
 }
 
-type routedAttach struct {
+type linkAttach struct {
 	vmid                *models.VMID
 	iface               *models.NetworkInterface
 	status              *models.NetworkInterfaceStatus
 	callerNetworkConfig bool
 
-	svc ports.RoutedNetworkService
+	svc ports.LinkService
 }
 
 // Name is the name of the procedure/operation.
-func (s *routedAttach) Name() string {
-	return "network_routed_attach"
+func (s *linkAttach) Name() string {
+	return "network_link_attach"
 }
 
 // ShouldDo is true while the service does not hold the link of the interface: before it is
 // built, and after a restart of flintlockd, when Attach adopts the pinned link (ADR 1439).
-func (s *routedAttach) ShouldDo(ctx context.Context) (bool, error) {
+func (s *linkAttach) ShouldDo(ctx context.Context) (bool, error) {
 	if s.status == nil || s.status.HostDeviceName == "" {
 		return true, nil
 	}
@@ -49,15 +49,15 @@ func (s *routedAttach) ShouldDo(ctx context.Context) (bool, error) {
 }
 
 // Do attaches the interface and records the link in its status.
-func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
-	network, routed := s.iface.RoutedNetwork()
+func (s *linkAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
+	network, linked := s.iface.LinkNetwork()
 
 	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
 		"step":    s.Name(),
 		"iface":   s.iface.GuestDeviceName,
 		"network": network,
 	})
-	logger.Debug("running step to attach a routed network")
+	logger.Debug("running step to attach a network")
 
 	if s.iface.GuestDeviceName == "" {
 		return nil, errors.ErrGuestDeviceNameRequired
@@ -67,13 +67,13 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		return nil, errors.ErrMissingStatusInfo
 	}
 
-	if !routed {
-		return nil, fmt.Errorf("%w: %s", errNotRouted, s.iface.GuestDeviceName)
+	if !linked {
+		return nil, fmt.Errorf("%w: %s", errNotLinked, s.iface.GuestDeviceName)
 	}
 
 	// A link that is built again keeps the MAC of the first, which the network-config of
 	// the guest matches: cloud-init applies it on the first boot of the instance only.
-	input := ports.RoutedAttachInput{
+	input := ports.LinkAttachInput{
 		VMID: *s.vmid, Network: network, MAC: s.iface.GuestMAC,
 		Shared: s.iface.SharedAddresses, Routed: s.iface.RoutedPrefixes, Policy: s.iface.Egress,
 		RateLimit:           s.iface.RateLimit,
@@ -112,7 +112,7 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 
 	attachment, err := s.svc.Attach(ctx, input)
 	if err != nil {
-		return nil, fmt.Errorf("attaching interface %s to routed network %s: %w", s.iface.GuestDeviceName, network, err)
+		return nil, fmt.Errorf("attaching interface %s to network %s: %w", s.iface.GuestDeviceName, network, err)
 	}
 
 	s.status.HostDeviceName = attachment.HostDeviceName
@@ -135,6 +135,6 @@ func (s *routedAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	return nil, nil
 }
 
-func (s *routedAttach) Verify(_ context.Context) error {
+func (s *linkAttach) Verify(_ context.Context) error {
 	return nil
 }

@@ -1,4 +1,4 @@
-package routed_test
+package links_test
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/links"
 )
 
 // guestTap is the tap of a link, opened as its VMM opens it: the test is the guest.
@@ -25,7 +25,7 @@ type guestTap struct {
 	mac  net.HardwareAddr
 }
 
-func openGuestTap(t *testing.T, attachment *ports.RoutedAttachment) *guestTap {
+func openGuestTap(t *testing.T, attachment *ports.LinkAttachment) *guestTap {
 	t.Helper()
 
 	runtime.LockOSThread()
@@ -114,9 +114,9 @@ func (tap *guestTap) learns(addr string) {
 	tap.arp(2, addr, chaindrive.ProbeMAC)
 }
 
-func learned(svc ports.RoutedNetworkService, vm int, t *testing.T, got *ports.RoutedAttachment) func() []string {
+func learned(svc ports.LinkService, vm int, t *testing.T, got *ports.LinkAttachment) func() []string {
 	return func() []string {
-		state, err := svc.State(context.Background(), ports.RoutedLinkInput{
+		state, err := svc.State(context.Background(), ports.LinkInput{
 			VMID: vmidN(t, vm), Network: "ci", HostDeviceName: got.HostDeviceName, Index: got.Index,
 		})
 		if err != nil {
@@ -145,7 +145,7 @@ func TestServiceLearns(t *testing.T) {
 	svc := bridgedService(t, h)
 	learn := []string{"10.2.0.0/24"}
 
-	first, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "ci", LearnPrefixes: learn})
+	first, err := svc.Attach(ctx, ports.LinkAttachInput{VMID: vmidN(t, 1), Network: "ci", LearnPrefixes: learn})
 	g.Expect(err).NotTo(g.HaveOccurred())
 	detachOnCleanup(t, svc, vmidN(t, 1), first)
 	tap := openGuestTap(t, first)
@@ -159,7 +159,7 @@ func TestServiceLearns(t *testing.T) {
 	}
 
 	// A second guest, with an address of its own.
-	second, err := svc.Attach(ctx, ports.RoutedAttachInput{
+	second, err := svc.Attach(ctx, ports.LinkAttachInput{
 		VMID: vmidN(t, 2), Network: "ci", Address: "10.2.0.20/24", LearnPrefixes: learn,
 	})
 	g.Expect(err).NotTo(g.HaveOccurred())
@@ -171,7 +171,7 @@ func TestServiceLearns(t *testing.T) {
 	tap.announce("10.2.0.20")
 	g.Expect(tap.probed("10.2.0.20", 1500*time.Millisecond)).To(g.BeFalse(), "the address of the second")
 
-	_, err = svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 3), Network: "ci", Address: "10.2.0.7/24"})
+	_, err = svc.Attach(ctx, ports.LinkAttachInput{VMID: vmidN(t, 3), Network: "ci", Address: "10.2.0.7/24"})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("another microvm of the network has the address")))
 
 	// The detached guest leaves its address to the others; the first waits out the retry.
@@ -181,10 +181,10 @@ func TestServiceLearns(t *testing.T) {
 	g.Eventually(learned(svc, 1, t, first), 5*time.Second).Should(g.ContainElement("10.2.0.20"))
 
 	// A restarted service adopts the link and learns for its guest.
-	routed.StopLearners(svc)
+	links.StopLearners(svc)
 
 	restarted := bridgedService(t, h)
-	_, err = restarted.Attach(ctx, ports.RoutedAttachInput{
+	_, err = restarted.Attach(ctx, ports.LinkAttachInput{
 		VMID: vmidN(t, 1), Network: "ci", MAC: first.MAC, LearnPrefixes: learn,
 		Recorded: true, Gateway: first.Gateway, MTU: first.RouteMTU, Egress: first.Egress,
 	})
@@ -209,11 +209,11 @@ func TestAttachBridgedRefusesInfrastructure(t *testing.T) {
 	svc := bridgedService(t, h)
 
 	for _, address := range []string{"10.2.0.1/24", "10.2.0.53/24", "10.2.0.0/24", "10.2.0.255/24"} {
-		_, err := svc.Attach(ctx, ports.RoutedAttachInput{VMID: vmidN(t, 1), Network: "ci", Address: models.IPAddressCIDR(address)})
+		_, err := svc.Attach(ctx, ports.LinkAttachInput{VMID: vmidN(t, 1), Network: "ci", Address: models.IPAddressCIDR(address)})
 		g.Expect(err).To(g.MatchError(g.ContainSubstring("never the address of a guest")), address)
 	}
 
-	_, err := svc.Attach(ctx, ports.RoutedAttachInput{
+	_, err := svc.Attach(ctx, ports.LinkAttachInput{
 		VMID: vmidN(t, 1), Network: "ci", Address: "10.2.0.5/24", Shared: []string{"10.2.0.1"},
 	})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("never the address of a guest")), "a shared address")

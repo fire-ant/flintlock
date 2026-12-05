@@ -21,7 +21,7 @@ func TestAddMetadataInterface(t *testing.T) {
 	g.Expect(vm.Spec.NetworkInterfaces[0].AllowMetadataRequests).To(g.BeTrue())
 }
 
-// TestAddMetadataInterface_Routed checks that a microvm on a routed interface gets no
+// TestAddMetadataInterface_Routed checks that a microvm with an interface on a network gets no
 // metadata interface, which it cannot have next to the routed one, and that the routed
 // interface takes the requests to the metadata service instead.
 func TestAddMetadataInterface_Routed(t *testing.T) {

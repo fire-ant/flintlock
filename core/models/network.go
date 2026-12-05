@@ -28,7 +28,7 @@ type NetworkInterface struct {
 	// BridgeName is the name of the Linux bridge to attach the TAP device to.
 	BridgeName string `json:"branch_name,omitempty"`
 	// Network is the name of a network of the host that a TAP interface joins instead of a
-	// bridge, such as a routed network of flintlockd (ADR 1440).
+	// bridge, such as a network of flintlockd (ADR 1440).
 	Network string `json:"network,omitempty"`
 	// Group is the group of microVMs that may share addresses, such as the nodes of one
 	// cluster (ADR 1436).
@@ -93,48 +93,48 @@ func (i IPAddressCIDR) IP() (string, error) {
 
 type NetworkInterfaceStatus struct {
 	// HostDeviceName is the name of the network interface used from the host. This will be
-	// a tuntap or macvtap interface, or the netkit primary of a routed interface.
+	// a tuntap or macvtap interface, or the netkit primary of an interface on a network.
 	HostDeviceName string `json:"host_device_name"`
 	// Index is the index of the network interface on the host.
 	Index int `json:"index"`
-	// MACAddress is the MAC address of the host interface. For a routed interface it is
+	// MACAddress is the MAC address of the host interface. For an interface on a network it is
 	// the MAC address of the guest, which the link was built for.
 	MACAddress string `json:"mac_address"`
 	// Namespace is the path of the network namespace of the microVM, which holds the tap
-	// of a routed interface. Empty for other interfaces.
+	// of an interface on a network. Empty for other interfaces.
 	Namespace string `json:"namespace,omitempty"`
-	// TapName is the name of the tap of a routed interface, in Namespace.
+	// TapName is the name of the tap of an interface on a network, in Namespace.
 	TapName string `json:"tap_name,omitempty"`
-	// RouteMTU is the MTU of the guest on a routed interface: of its interface, with a
+	// RouteMTU is the MTU of the guest of an interface on a network: of its interface, with a
 	// Gateway, or of its default route through the link-local gateway without one. 0 means
 	// the MTU of the link.
 	RouteMTU int `json:"route_mtu,omitempty"`
-	// Gateway is the IPv4 gateway of the guest on a routed interface, with the prefix of the
+	// Gateway is the IPv4 gateway of the guest of an interface on a network, with the prefix of the
 	// link, such as 10.100.1.1/24, or empty for the link-local gateway. With a gateway, the
 	// link answers DHCP of the guest.
 	Gateway string `json:"gateway,omitempty"`
-	// Egress is the egress policy of the guest on a routed interface, as its network gave it,
+	// Egress is the egress policy of the guest of an interface on a network, as its network gave it,
 	// or empty for the default policy.
 	Egress string `json:"egress,omitempty"`
-	// Nameservers are the DNS servers of the guest on a routed interface: those of its
+	// Nameservers are the DNS servers of the guest of an interface on a network: those of its
 	// address, or of its network.
 	Nameservers []string `json:"nameservers,omitempty"`
-	// Masquerade is true when the guest on a routed interface reaches the outside through the
+	// Masquerade is true when the guest of an interface on a network reaches the outside through the
 	// masquerade of its network.
 	Masquerade bool `json:"masquerade,omitempty"`
-	// Address6 is the IPv6 address of the guest on a routed interface, which its network
+	// Address6 is the IPv6 address of the guest of an interface on a network, which its network
 	// allocated from its IPv6 prefix, without a prefix.
 	Address6 string `json:"address6,omitempty"`
-	// RepliesOnly is true when the guest on a routed interface gets only replies to the
+	// RepliesOnly is true when the guest of an interface on a network gets only replies to the
 	// connections that it opened.
 	RepliesOnly bool `json:"replies_only,omitempty"`
-	// Policy is the egress policy of the spec that the link of a routed interface has, nil
+	// Policy is the egress policy of the spec that the link of an interface on a network has, nil
 	// for the policy of the network. The policy of the spec is applied when it differs.
 	Policy *EgressPolicy `json:"policy,omitempty"`
-	// RateLimit is the rate limit of the spec that the link of a routed interface has, nil
+	// RateLimit is the rate limit of the spec that the link of an interface on a network has, nil
 	// for none. The rate limit of the spec is applied when it differs.
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
-	// Address is the address of the guest on a routed interface without one in its spec,
+	// Address is the address of the guest of an interface on a network without one in its spec,
 	// which its network allocated, with the prefix of the network.
 	Address string `json:"address,omitempty"`
 	// Bridged is true when the link of the interface is a port of the bridge of a bridged
@@ -148,8 +148,9 @@ type NetworkInterfaceStatus struct {
 // NetworkInterfaceStatuses is a collection of network interfaces.
 type NetworkInterfaceStatuses map[string]*NetworkInterfaceStatus
 
-// RoutedNetwork returns the name of the routed network of the interface, if it has one.
-func (n *NetworkInterface) RoutedNetwork() (string, bool) {
+// LinkNetwork returns the name of the network of the interface, if it has one: the network
+// of the link of a tap that LinkService builds.
+func (n *NetworkInterface) LinkNetwork() (string, bool) {
 	if n.Type != IfaceTypeTap || n.Network == "" {
 		return "", false
 	}

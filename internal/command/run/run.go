@@ -30,7 +30,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/links"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/overlay"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/probe"
 	cmdflags "github.com/liquidmetal-dev/flintlock/internal/command/flags"
@@ -62,7 +62,7 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 				return errors.New("you must supply at least one of parent interface, bridge name")
 			}
 
-			if _, err := routed.ParseAllNetworks(cfg.RoutedNetworks, cfg.BridgedNetworks); err != nil {
+			if _, err := links.ParseNetworks(cfg.RoutedNetworks, cfg.BridgedNetworks); err != nil {
 				return fmt.Errorf("validating routed and bridged networks: %w", err)
 			}
 
@@ -139,7 +139,7 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 	}
 
 	// Before the API can create a microvm, which would not be in the list yet.
-	sweepRoutedLinks(ctx, cfg, volumeCaps)
+	sweepLinks(ctx, cfg, volumeCaps)
 
 	if cfg.DebugEndpoint != "" {
 		wg.Add(1)
@@ -421,28 +421,28 @@ func serveHTTP(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-// sweepRoutedLinks removes the routed links of microvms that no longer exist, such as one
+// sweepLinks removes the links of microvms that no longer exist, such as one
 // whose delete stopped before it ended. A failure is logged and does not stop flintlockd.
-func sweepRoutedLinks(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities) {
+func sweepLinks(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities) {
 	logger := log.GetLogger(ctx)
 
 	collection, err := inject.InitializePorts(cfg, volumeCaps)
 	if err != nil {
-		logger.Errorf("not sweeping routed links: initialising ports: %v", err)
+		logger.Errorf("not sweeping links: initialising ports: %v", err)
 
 		return
 	}
 
 	if err := sweep(ctx, collection); err != nil {
-		logger.Errorf("sweeping routed links: %v", err)
+		logger.Errorf("sweeping links: %v", err)
 	}
 }
 
-// sweep removes the routed links of the microvms that are not in the repository. Only a
+// sweep removes the links of the microvms that are not in the repository. Only a
 // list that the repository returned without an error is used: a wrong empty list would cut
 // off every running microvm.
 func sweep(ctx context.Context, collection *ports.Collection) error {
-	if collection.RoutedNetworkService == nil {
+	if collection.LinkService == nil {
 		return nil
 	}
 
@@ -457,5 +457,5 @@ func sweep(ctx context.Context, collection *ports.Collection) error {
 		live = append(live, vm.ID.UID())
 	}
 
-	return collection.RoutedNetworkService.Sweep(ctx, live)
+	return collection.LinkService.Sweep(ctx, live)
 }

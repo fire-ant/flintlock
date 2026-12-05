@@ -464,7 +464,7 @@ func (r *Runner) StartMetrics(endpoint string) func() {
 	command := exec.Command(bin, "serve",
 		"--containerd-socket", containerdSocket,
 		"--http-endpoint", endpoint,
-		"--routed-pin-root", "/sys/fs/bpf/flintlock",
+		"--link-pin-root", "/sys/fs/bpf/flintlock",
 	)
 
 	log.Printf("TEST INFO: starting flintlock-metrics on %s", endpoint)

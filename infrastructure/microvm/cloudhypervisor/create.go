@@ -96,7 +96,7 @@ func (p *provider) startCloudHypervisor(_ context.Context,
 	if err != nil {
 		return nil, err
 	}
-	namespace, err := shared.RoutedNamespace(vm)
+	namespace, err := shared.LinkNamespace(vm)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +209,8 @@ func (p *provider) buildArgs(vm *models.MicroVM, state State, _ *logrus.Entry) (
 				return nil, fmt.Errorf("creating macvtap interface: %w", err)
 			}
 			args = append(args, arg)
-		case shared.IsRouted(&iface):
-			// The tap of a routed link is in the network namespace of the microVM, and the
+		case shared.IsLinked(&iface):
+			// The tap of a link is in the network namespace of the microVM, and the
 			// link was built for the MAC in the status.
 			args = append(args, fmt.Sprintf("tap=%s,mac=%s", status.TapName, status.MACAddress))
 		case iface.Type == models.IfaceTypeTap:

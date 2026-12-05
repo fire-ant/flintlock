@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm/firecracker"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/network/routed"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/network/links"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
 )
@@ -18,7 +18,7 @@ const (
 	bridgeNameFlag            = "bridge-name"
 	routedNetworkFlag         = "routed-network"
 	bridgedNetworkFlag        = "bridged-network"
-	routedPinRootFlag         = "routed-pin-root"
+	linkPinRootFlag           = "link-pin-root"
 	disableReconcileFlag      = "disable-reconcile"
 	disableAPIFlag            = "disable-api"
 	firecrackerBinFlag        = "firecracker-bin"
@@ -155,10 +155,10 @@ func AddNetworkFlagsToCommand(cmd *cobra.Command, cfg *config.Config) error {
 			"MAC, ARP and neighbour discovery and applies its policy (experimental, needs Linux 6.8)")
 
 	cmd.Flags().StringVar(
-		&cfg.RoutedPinRoot,
-		routedPinRootFlag,
-		routed.DefaultPinRoot,
-		"The directory in a bpffs that the eBPF programs and maps of routed interfaces are pinned in, "+
+		&cfg.LinkPinRoot,
+		linkPinRootFlag,
+		links.DefaultPinRoot,
+		"The directory in a bpffs that the eBPF programs and maps of the links of interfaces on a network are pinned in, "+
 			"so that they stay enforced while flintlockd is stopped")
 
 	return nil

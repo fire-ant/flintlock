@@ -109,7 +109,7 @@ func TestNetworkInterface_RoutedNetwork(t *testing.T) {
 		Network string
 		Routed  bool
 	}{
-		{"tap on a routed network", models.NetworkInterface{Type: models.IfaceTypeTap, Network: "infra"}, "infra", true},
+		{"tap on a network", models.NetworkInterface{Type: models.IfaceTypeTap, Network: "infra"}, "infra", true},
 		{"tap on a bridge", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "br0"}, "", false},
 		{"a bridge named like the old stand-in", models.NetworkInterface{Type: models.IfaceTypeTap, BridgeName: "network:infra"}, "", false},
 		{"tap without a bridge", models.NetworkInterface{Type: models.IfaceTypeTap}, "", false},
@@ -120,7 +120,7 @@ func TestNetworkInterface_RoutedNetwork(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			g.RegisterTestingT(t)
 
-			network, routed := tc.Iface.RoutedNetwork()
+			network, routed := tc.Iface.LinkNetwork()
 			g.Expect(network).To(g.Equal(tc.Network))
 			g.Expect(routed).To(g.Equal(tc.Routed))
 		})

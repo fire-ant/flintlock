@@ -132,52 +132,52 @@ type NetworkService interface {
 	IfaceDetails(ctx context.Context, name string) (*IfaceDetails, error)
 }
 
-// RoutedNetworkService attaches network interfaces of microVMs to the routed networks of
-// the host (ADR 1440). It makes a network namespace for the microVM and builds the routed
-// link of the interface in it: the tap that the VMM opens, and the netkit pair, eBPF
-// programs and host route that connect it to the VRF of the network.
-type RoutedNetworkService interface {
-	// Attach builds the routed link of an interface, or adopts the one that an earlier
+// LinkService attaches network interfaces of microVMs to the networks of the host, routed
+// or bridged (ADR 1440). It makes a network namespace for the microVM and builds the link of
+// the interface in it: the tap that the VMM opens, and the netkit pair and eBPF programs that
+// connect it to its network, a VRF that routes the guest or a bridge that it is a port of.
+type LinkService interface {
+	// Attach builds the link of an interface, or adopts the one that an earlier
 	// flintlockd built and pinned.
-	Attach(ctx context.Context, input RoutedAttachInput) (*RoutedAttachment, error)
-	// Detach removes the routed link of an interface and the network namespace of the
+	Attach(ctx context.Context, input LinkAttachInput) (*LinkAttachment, error)
+	// Detach removes the link of an interface and the network namespace of the
 	// microVM. It does nothing for what is already gone.
-	Detach(ctx context.Context, input RoutedDetachInput) error
-	// Exists reports whether the routed link of an interface, or the network namespace of
+	Detach(ctx context.Context, input LinkDetachInput) error
+	// Exists reports whether the link of an interface, or the network namespace of
 	// its microVM, is still on the host.
-	Exists(ctx context.Context, input RoutedDetachInput) (bool, error)
-	// Holds reports whether the service holds the routed link with the given primary, so
+	Exists(ctx context.Context, input LinkDetachInput) (bool, error)
+	// Holds reports whether the service holds the link with the given primary, so
 	// that it can check and change it. After a restart of flintlockd it holds no link until
 	// Attach adopts it.
 	Holds(ctx context.Context, hostDeviceName string) bool
-	// Sweep removes the routed links, their pins and the network namespaces of microVMs whose
+	// Sweep removes the links, their pins and the network namespaces of microVMs whose
 	// UIDs are not in live. flintlockd sweeps when it starts, before it accepts or reconciles
 	// microVMs, with the UIDs of all the microVMs in its repository.
 	Sweep(ctx context.Context, live []string) error
-	// UpdateEgress puts an egress policy in place on the routed link that the service holds,
+	// UpdateEgress puts an egress policy in place on the link that the service holds,
 	// and returns it as the status records it.
-	UpdateEgress(ctx context.Context, input RoutedPolicyInput) (string, error)
-	// UpdateLimits puts a rate limit in place on the routed link that the service holds; nil
+	UpdateEgress(ctx context.Context, input LinkPolicyInput) (string, error)
+	// UpdateLimits puts a rate limit in place on the link that the service holds; nil
 	// lifts it.
-	UpdateLimits(ctx context.Context, input RoutedLimitsInput) error
+	UpdateLimits(ctx context.Context, input LinkLimitsInput) error
 	// State reads what the link of an interface keeps of its traffic, from its pins, so it
 	// needs no adoption.
-	State(ctx context.Context, input RoutedLinkInput) (*RoutedState, error)
+	State(ctx context.Context, input LinkInput) (*LinkState, error)
 	// WatchEvents sends the drops of the link of an interface to send until ctx is done or
 	// send fails. The watchers of a link share one reader of its events, and a watcher that
 	// does not keep up misses events.
-	WatchEvents(ctx context.Context, input RoutedLinkInput, send func(RoutedEvent) error) error
+	WatchEvents(ctx context.Context, input LinkInput, send func(LinkEvent) error) error
 }
 
-// RoutedLimitsInput is the rate limit of an interface on a routed network.
-type RoutedLimitsInput struct {
+// LinkLimitsInput is the rate limit of an interface on a network.
+type LinkLimitsInput struct {
 	VMID           models.VMID
 	HostDeviceName string
 	RateLimit      *models.RateLimit
 }
 
-// RoutedLinkInput is the link of an interface on a routed network.
-type RoutedLinkInput struct {
+// LinkInput is the link of an interface on a network.
+type LinkInput struct {
 	VMID           models.VMID
 	Network        string
 	HostDeviceName string
@@ -185,11 +185,11 @@ type RoutedLinkInput struct {
 	Index int
 }
 
-// RoutedState is what a routed link keeps of its traffic.
-type RoutedState struct {
+// LinkState is what a link keeps of its traffic.
+type LinkState struct {
 	// Counters are the counters of the link by name, such as out_drop_denied and out_bytes.
 	Counters    map[string]uint64
-	Connections []RoutedConnection
+	Connections []LinkConnection
 	// FlowCapacity is how many inbound connections the link tracks before the oldest go.
 	FlowCapacity int
 	// NATEntries and NATCapacity are the connections of the masquerade of the network, of
@@ -200,8 +200,8 @@ type RoutedState struct {
 	LearnedSources []string
 }
 
-// RoutedConnection is a connection that a routed link or its masquerade tracks.
-type RoutedConnection struct {
+// LinkConnection is a connection that a link or its masquerade tracks.
+type LinkConnection struct {
 	// Masquerade is true for a connection of the guest through the masquerade, and false
 	// for one that a peer opened to the guest.
 	Masquerade bool
@@ -212,8 +212,8 @@ type RoutedConnection struct {
 	Idle       time.Duration
 }
 
-// RoutedEvent is a packet that a routed link dropped.
-type RoutedEvent struct {
+// LinkEvent is a packet that a link dropped.
+type LinkEvent struct {
 	Time        time.Time
 	Reason      string
 	Direction   string
@@ -222,11 +222,11 @@ type RoutedEvent struct {
 	Destination string
 }
 
-// RoutedPolicyInput is the egress policy of an interface on a routed network.
-type RoutedPolicyInput struct {
+// LinkPolicyInput is the egress policy of an interface on a network.
+type LinkPolicyInput struct {
 	// VMID is the microVM of the interface.
 	VMID models.VMID
-	// Network is the name of the routed network.
+	// Network is the name of the network.
 	Network string
 	// HostDeviceName is the primary of the link.
 	HostDeviceName string
@@ -234,10 +234,10 @@ type RoutedPolicyInput struct {
 	Policy *models.EgressPolicy
 }
 
-type RoutedAttachInput struct {
+type LinkAttachInput struct {
 	// VMID is the microVM of the interface.
 	VMID models.VMID
-	// Network is the name of the routed network.
+	// Network is the name of the network.
 	Network string
 	// Address is the address of the guest, with the prefix length of the API, which the
 	// link ignores. Empty asks a network that allocates for one.
@@ -282,7 +282,7 @@ type RoutedAttachInput struct {
 	CallerNetworkConfig bool
 }
 
-type RoutedAttachment struct {
+type LinkAttachment struct {
 	// HostDeviceName is the name of the netkit primary on the host.
 	HostDeviceName string
 	// Index is the index of the netkit primary on the host.
@@ -317,7 +317,7 @@ type RoutedAttachment struct {
 	Bridged bool
 }
 
-type RoutedDetachInput struct {
+type LinkDetachInput struct {
 	// VMID is the microVM of the interface.
 	VMID models.VMID
 	// HostDeviceName is the name of the netkit primary on the host.

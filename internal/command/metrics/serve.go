@@ -31,7 +31,7 @@ func serveCommand() *cli.Command {
 		Flags: flags.CLIFlags(
 			flags.WithContainerDFlags(),
 			flags.WithHTTPEndpointFlags(),
-			flags.WithRoutedPinRootFlag(),
+			flags.WithLinkPinRootFlag(),
 			flags.WithGlobalConfigFlags(),
 		),
 		Action: func(_ *cli.Context) error {
@@ -50,7 +50,7 @@ func serve(cfg *config.Config) error {
 		return fmt.Errorf("opening the microvm repository: %w", err)
 	}
 
-	router.Handle("/network", networkHandler(repo, cfg.RoutedPinRoot))
+	router.Handle("/network", networkHandler(repo, cfg.LinkPinRoot))
 
 	// The metrics server reads microvm state only, so it needs no volume
 	// capabilities.

@@ -141,7 +141,7 @@ func TestE2ERoutedSandbox(t *testing.T) {
 
 	log.Println("TEST STEP: verifying that one masquerade served every guest")
 	Expect(uplinkPrograms(t)).To(HaveLen(1), "the program of the masquerade on the uplink")
-	Expect(filepath.Join(routedPinRoot, "_masquerade-"+sandboxNetwork, "layout")).To(BeAnExistingFile())
+	Expect(filepath.Join(linkPinRoot, "_masquerade-"+sandboxNetwork, "layout")).To(BeAnExistingFile())
 }
 
 func runSandbox(
@@ -308,7 +308,7 @@ func runSandbox(
 		g.Expect(stateDir).NotTo(BeAnExistingFile())
 		g.Expect(exec.Command("ip", "link", "show", primary).Run()).To(HaveOccurred(), "the primary is gone")
 
-		masquerade, err := chaindrive.ReadPinnedMasquerade(filepath.Join(routedPinRoot, "_masquerade-"+sandboxNetwork), 0)
+		masquerade, err := chaindrive.ReadPinnedMasquerade(filepath.Join(linkPinRoot, "_masquerade-"+sandboxNetwork), 0)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(masquerade.Forwards).To(BeEmpty(), "the port forward is gone")
 

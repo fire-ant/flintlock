@@ -21,7 +21,7 @@ What the spike covers and what it does not:
 | Chained mode: the tap behind the device of another CNI, which owns policy | none yet | yes; run once with Cilium over IPv4 |
 | Pinning in bpffs and adoption after a restart | 1439 | yes, for routed links (`Spec.PinDir`, `Adopt`), with a layout version, upgrades of the programs and make-before-break replacement; not for chained adapters |
 | API fields, CAPMVM and `fl` | 1436 | no |
-| A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | yes, through flintlockd: the routed provider ([`../routed`](../routed/README.md)) and its e2e boot both on Linux 7.2. The tests of this package use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
+| A real Firecracker or Cloud Hypervisor guest | 1434, 1437 | yes, through flintlockd: the link service and its routed and bridged providers ([`../links`](../links/README.md)) and its e2e boot both on Linux 7.2. The tests of this package use a guest network stack in a namespace and copy its frames to the tap as a VMM does |
 
 ## Kernels and the link device
 
@@ -490,7 +490,7 @@ sandboxes or the metadata services. `EgressInternet` lets it reach public
 addresses only. With a [masquerade](#the-masquerade), its address needs no
 route outside the host: the routed provider of flintlockd turns this into a
 sandbox network that allocates the address too (see
-[`routed`](../routed/README.md#sandboxes)).
+[`routed`](../links/README.md#sandboxes)).
 
 ```mermaid
 flowchart LR
@@ -1082,7 +1082,7 @@ microVM, not the primary. `Delete` removes the pins before the devices.
 removes those of microVMs that no longer exist.
 
 The caller chooses the pin directory and decides when to adopt; flintlockd
-does that in its [routed provider](../routed/README.md#restarts-and-pinning).
+does that in its [routed provider](../links/README.md#restarts-and-pinning).
 
 Not yet in the spike (ADR 1439): pinning adapters. An adapter keeps the
 addresses and routes it moved from the device in memory, to give them back,

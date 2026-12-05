@@ -77,7 +77,7 @@ sequenceDiagram
   destination but the metadata services.
 - **flintlockd.** `microvm.sh` and `standin` do what flintlockd does. The
   routed provider of flintlockd
-  ([`infrastructure/network/routed`](../../../infrastructure/network/routed/README.md))
+  ([`infrastructure/network/links`](../../../infrastructure/network/links/README.md))
   builds the same link for a microVM with a routed interface, and its e2e,
   `TestE2ERoutedNetwork`, boots Cloud Hypervisor and Firecracker microVMs on
   it. The demo keeps the stand-in for the parts that flintlockd does not do

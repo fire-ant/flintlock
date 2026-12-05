@@ -306,8 +306,8 @@ func setNetworkConfig(vm *models.MicroVM, kernelCmdLine config.KernelCmdLine, op
 func metadataKernelIP(vm *models.MicroVM) (device string, param string, ok bool) {
 	for i := range vm.Spec.NetworkInterfaces {
 		iface := vm.Spec.NetworkInterfaces[i]
-		// The guest of a routed interface gets its address and route from network-config.
-		if !iface.AllowMetadataRequests || iface.StaticAddress == nil || shared.IsRouted(&iface) {
+		// The guest of an interface on a network gets its address and route from network-config.
+		if !iface.AllowMetadataRequests || iface.StaticAddress == nil || shared.IsLinked(&iface) {
 			continue
 		}
 
@@ -365,9 +365,9 @@ func createNetworkIface(iface *models.NetworkInterface, status *models.NetworkIn
 	macAddr := iface.GuestMAC
 	hostDevName := status.HostDeviceName
 
-	// The tap of a routed link is in the network namespace of the microvm, and the link was
+	// The tap of a link is in the network namespace of the microvm, and the link was
 	// built for the MAC in the status.
-	if shared.IsRouted(iface) {
+	if shared.IsLinked(iface) {
 		hostDevName = status.TapName
 		macAddr = status.MACAddress
 	}

@@ -34,14 +34,14 @@ func TestSweep(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	repo := mock.NewMockMicroVMRepository(ctrl)
-	routed := mock.NewMockRoutedNetworkService(ctrl)
+	routed := mock.NewMockLinkService(ctrl)
 	ctx := context.Background()
 
 	repo.EXPECT().GetAll(ctx, models.ListMicroVMQuery{}).
 		Return([]*models.MicroVM{microVM(t, "uid-running", false), microVM(t, "uid-deleted", true)}, nil)
 	routed.EXPECT().Sweep(ctx, gomock.InAnyOrder([]string{"uid-running", "uid-deleted"})).Return(nil)
 
-	g.Expect(sweep(ctx, &ports.Collection{Repo: repo, RoutedNetworkService: routed})).To(g.Succeed())
+	g.Expect(sweep(ctx, &ports.Collection{Repo: repo, LinkService: routed})).To(g.Succeed())
 }
 
 // TestSweepNotWithoutTheList checks that a failure to list the microvms sweeps nothing: an
@@ -51,11 +51,11 @@ func TestSweepNotWithoutTheList(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	repo := mock.NewMockMicroVMRepository(ctrl)
-	routed := mock.NewMockRoutedNetworkService(ctrl) // fails the test if Sweep is called
+	routed := mock.NewMockLinkService(ctrl) // fails the test if Sweep is called
 	ctx := context.Background()
 
 	repo.EXPECT().GetAll(ctx, models.ListMicroVMQuery{}).Return(nil, errors.New("containerd is down"))
 
-	err := sweep(ctx, &ports.Collection{Repo: repo, RoutedNetworkService: routed})
+	err := sweep(ctx, &ports.Collection{Repo: repo, LinkService: routed})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("not sweeping")))
 }
