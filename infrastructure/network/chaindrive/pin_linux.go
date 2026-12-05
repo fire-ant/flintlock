@@ -21,7 +21,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 1
+var layoutVersion uint64 = 2
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.

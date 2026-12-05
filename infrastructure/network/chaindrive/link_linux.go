@@ -44,6 +44,8 @@ type Counters struct {
 	TapDropMAC  uint64
 	TapDropVLAN uint64
 	TapDropL2   uint64
+	DHCPReply   uint64
+	DHCPDrop    uint64
 	// What the guest sends.
 	OutPass          uint64
 	OutPassReply     uint64
@@ -426,6 +428,25 @@ func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 	copy(cfg.GuestMac[:], l.spec.GuestMAC)
 	copy(cfg.GatewayMac[:], GatewayMAC)
 
+	if l.spec.Gateway.IsValid() {
+		cfg.GatewayIpv4 = ipv4NetworkOrder(l.spec.Gateway.Addr())
+		cfg.OnlinkPrefix = ipv4NetworkOrder(l.spec.Gateway.Masked().Addr())
+		mask := netipMask(l.spec.Gateway.Bits())
+		cfg.OnlinkMask = binary.NativeEndian.Uint32(mask[:])
+	}
+
+	if l.spec.DHCP {
+		options, err := dhcpOptions(l.spec.Gateway, l.spec.MTU, l.spec.Nameservers)
+		if err != nil {
+			return nil, err
+		}
+
+		guest, _ := l.spec.guestIPv4()
+		cfg.Dhcp = 1
+		cfg.GuestIpv4 = ipv4NetworkOrder(guest)
+		cfg.DhcpOptions = options
+	}
+
 	if err := spec.Variables["cfg"].Set(cfg); err != nil {
 		return nil, fmt.Errorf("setting the configuration: %w", err)
 	}
@@ -716,10 +737,11 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 	return Counters{
 		TapForward: total[0], ARPReply: total[1], NDReply: total[2],
 		TapDropMAC: total[3], TapDropVLAN: total[4], TapDropL2: total[5],
-		OutPass: total[6], OutPassReply: total[7], OutDropSource: total[8],
-		OutDropDenied: total[9], OutDropBlocked: total[10], OutDropPort: total[11],
-		OutDropFragment: total[12], OutDropProtocol: total[13], OutDropMalformed: total[14],
-		InForward: total[15], InFlow: total[16], InDropProtocol: total[17], InDropMalformed: total[18],
+		DHCPReply: total[6], DHCPDrop: total[7],
+		OutPass: total[8], OutPassReply: total[9], OutDropSource: total[10],
+		OutDropDenied: total[11], OutDropBlocked: total[12], OutDropPort: total[13],
+		OutDropFragment: total[14], OutDropProtocol: total[15], OutDropMalformed: total[16],
+		InForward: total[17], InFlow: total[18], InDropProtocol: total[19], InDropMalformed: total[20],
 	}, nil
 }
 

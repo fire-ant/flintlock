@@ -57,6 +57,22 @@ type Spec struct {
 	// Egress is the egress policy. Nil allows every destination except the
 	// metadata services of cloud providers.
 	Egress *EgressPolicy
+	// Gateway is the IPv4 gateway of the guest, in the prefix of the link, such
+	// as 10.100.1.1/24. The adapter answers ARP for every address of the
+	// prefix but the sources of the guest, so a guest configured with an
+	// ordinary address, prefix and default route, as every distribution can
+	// be, sends all its traffic to the host. The IPv4 addresses of the guest
+	// must be in the prefix. Zero means the link-local gateway GatewayIPv4,
+	// which the guest reaches with an on-link route.
+	Gateway netip.Prefix
+	// DHCP makes the adapter answer DHCP of the guest with its IPv4 address,
+	// the prefix and gateway of Gateway, Nameservers and MTU. It needs a
+	// Gateway and one IPv4 address.
+	DHCP bool
+	// MTU is the MTU that DHCP gives the guest; 0 gives none.
+	MTU int
+	// Nameservers are the IPv4 DNS servers that DHCP gives the guest.
+	Nameservers []netip.Addr
 	// PinDir is a directory in a bpffs that the link pins its programs and
 	// maps in, one for each microVM, so that they stay attached and keep
 	// their state when the process exits, and Adopt can take them over
@@ -110,6 +126,10 @@ func (s *Spec) validate() error {
 		return err
 	}
 
+	if err := s.validateGateway(); err != nil {
+		return err
+	}
+
 	if err := s.Mark.validate(); err != nil {
 		return err
 	}
@@ -117,6 +137,59 @@ func (s *Spec) validate() error {
 	_, err := compileEgress(s.Egress)
 
 	return err
+}
+
+// guestIPv4 returns the IPv4 address of the guest that DHCP gives it.
+func (s *Spec) guestIPv4() (netip.Addr, bool) {
+	for _, addr := range s.Addresses {
+		if addr.Is4() {
+			return addr, true
+		}
+	}
+
+	return netip.Addr{}, false
+}
+
+func (s *Spec) validateGateway() error {
+	if !s.Gateway.IsValid() {
+		if s.DHCP {
+			return fmt.Errorf("%w: DHCP needs a Gateway", errInvalidSpec)
+		}
+
+		return nil
+	}
+
+	gateway := s.Gateway.Addr()
+	if !gateway.Is4() || s.Gateway.Bits() < 1 || s.Gateway.Bits() > 30 || gateway == s.Gateway.Masked().Addr() {
+		return fmt.Errorf("%w: Gateway %s must be an IPv4 host address in a prefix of 1 to 30 bits",
+			errInvalidSpec, s.Gateway)
+	}
+
+	ipv4 := 0
+
+	for _, addr := range s.Addresses {
+		if !addr.Is4() {
+			continue
+		}
+
+		ipv4++
+
+		if !s.Gateway.Contains(addr) || addr == gateway {
+			return fmt.Errorf("%w: address %s must be in %s and not its gateway", errInvalidSpec, addr, s.Gateway.Masked())
+		}
+	}
+
+	if s.DHCP && ipv4 != 1 {
+		return fmt.Errorf("%w: DHCP needs one IPv4 address, not %d", errInvalidSpec, ipv4)
+	}
+
+	if s.DHCP {
+		if _, err := dhcpOptions(s.Gateway, s.MTU, s.Nameservers); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *Spec) validateSources() error {

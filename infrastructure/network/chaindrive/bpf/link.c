@@ -8,7 +8,8 @@
 // link:
 //
 //   - tap_in, on the tcx ingress hook of the tap, is the adapter: it answers
-//     ARP and neighbour solicitation for the link-local gateway, sends IP
+//     ARP and neighbour solicitation for the gateway, ARP for the rest of
+//     the on-link prefix of the guest, and DHCP of the guest, sends IP
 //     frames of the guest to the netkit peer, and drops everything else;
 //   - guest_out, a netkit peer program, is the policy for what the guest
 //     sends: allowed sources, the egress rules, replies to connections that a
@@ -68,6 +69,25 @@
 // The header of an ICMP error, in front of the packet that it quotes.
 #define ICMP_ERROR_HEADER 8
 
+#define DHCP_SERVER_PORT 67
+#define DHCP_CLIENT_PORT 68
+#define DHCP_MAGIC 0x63825363
+#define DHCP_FIXED_LEN 236  // the BOOTP header, up to the magic cookie
+#define DHCP_OPTIONS_LEN 64 // the options of a reply, padded
+#define DHCP_MAX_OPTIONS 48 // options of a request that are looked at
+#define DHCP_OPT_PAD 0
+#define DHCP_OPT_REQUESTED_IP 50
+#define DHCP_OPT_MESSAGE_TYPE 53
+#define DHCP_OPT_SERVER_ID 54
+#define DHCP_OPT_END 255
+#define DHCP_DISCOVER 1
+#define DHCP_OFFER 2
+#define DHCP_REQUEST 3
+#define DHCP_ACK 5
+#define DHCP_NAK 6
+// The reply: Ethernet, IPv4, UDP, BOOTP, magic cookie and options.
+#define DHCP_REPLY_IP_LEN (20 + 8 + DHCP_FIXED_LEN + 4 + DHCP_OPTIONS_LEN)
+
 #define IP_OFFSET_MASK 0x1fff
 #define IPV6_FRAG_OFFSET_MASK 0xfff8
 
@@ -101,6 +121,8 @@ enum counter {
 	COUNTER_TAP_DROP_MAC,
 	COUNTER_TAP_DROP_VLAN,
 	COUNTER_TAP_DROP_L2,
+	COUNTER_DHCP_REPLY,
+	COUNTER_DHCP_DROP,
 	// guest_out
 	COUNTER_OUT_PASS,
 	COUNTER_OUT_PASS_REPLY,
@@ -131,6 +153,20 @@ struct link_config {
 	__u8 guest_mac[ETH_ALEN_];
 	__u8 gateway_mac[ETH_ALEN_];
 	__u8 outer_l2; // a chained link whose device carries Ethernet
+	// The IPv4 prefix of the link, which holds the gateway, when onlink_mask
+	// is not zero: the adapter answers ARP for every address of the prefix
+	// but the sources of the guest, so that a guest with an ordinary address,
+	// prefix and gateway sends all its traffic to the host. When it is zero,
+	// the gateway is link-local and the adapter answers ARP for it alone.
+	__be32 onlink_prefix;
+	__be32 onlink_mask;
+	// When dhcp is not zero, the adapter answers DHCP of the guest with
+	// guest_ipv4 and the options that userspace built in dhcp_options: the
+	// message type at index 2, then the server, lease, mask, router, DNS and
+	// MTU, an end option and padding.
+	__u8 dhcp;
+	__be32 guest_ipv4;
+	__u8 dhcp_options[DHCP_OPTIONS_LEN];
 };
 
 volatile const struct link_config cfg = {};
@@ -235,6 +271,19 @@ static __always_inline int equal_config(const __u8 *a, const volatile __u8 *b, i
 	return 1;
 }
 
+static __always_inline void lpm_key(struct lpm_key *key, __u8 family, const __u8 *addr)
+{
+	__builtin_memset(key, 0, sizeof(*key));
+	key->family = family;
+	if (family == FAMILY_IPV4) {
+		key->prefixlen = KEY_FIXED_BITS + 32;
+		__builtin_memcpy(key->addr, addr, 4);
+	} else {
+		key->prefixlen = KEY_FIXED_BITS + 128;
+		__builtin_memcpy(key->addr, addr, 16);
+	}
+}
+
 // ---------------------------------------------------------------------------
 // tap_in: the adapter on the tap.
 
@@ -264,12 +313,32 @@ static __always_inline int tap_drop(enum counter counter)
 	return TC_ACT_SHOT;
 }
 
-// Answer an ARP request of the guest for the gateway.
+// answers_arp reports whether the adapter answers ARP for tpa: the gateway,
+// and the rest of the on-link prefix but the sources of the guest. An answer
+// for an address of the guest, such as to its probe for a conflict, would
+// make the guest believe that another host has it.
+static __always_inline int answers_arp(__be32 tpa)
+{
+	struct lpm_key key;
+
+	if (tpa == cfg.gateway_ipv4)
+		return 1;
+
+	if (!cfg.onlink_mask || (tpa & cfg.onlink_mask) != cfg.onlink_prefix)
+		return 0;
+
+	lpm_key(&key, FAMILY_IPV4, (__u8 *)&tpa);
+
+	return bpf_map_lookup_elem(&sources, &key) == NULL;
+}
+
+// Answer an ARP request of the guest for the gateway, or for another address
+// of the on-link prefix, with the MAC of the gateway.
 static __always_inline int answer_arp(struct __sk_buff *skb)
 {
 	struct ethhdr eth;
 	struct arp_ipv4 arp;
-	__be32 spa;
+	__be32 spa, tpa;
 
 	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)) < 0 ||
 	    bpf_skb_load_bytes(skb, sizeof(eth), &arp, sizeof(arp)) < 0)
@@ -277,17 +346,18 @@ static __always_inline int answer_arp(struct __sk_buff *skb)
 
 	if (arp.htype != bpf_htons(ARPHRD_ETHER_) || arp.ptype != bpf_htons(ETH_P_IP) ||
 	    arp.hlen != ETH_ALEN_ || arp.plen != 4 || arp.oper != bpf_htons(ARPOP_REQUEST_) ||
-	    arp.tpa != cfg.gateway_ipv4 || !equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
+	    !answers_arp(arp.tpa) || !equal_config(arp.sha, cfg.guest_mac, ETH_ALEN_))
 		return tap_drop(COUNTER_TAP_DROP_L2);
 
 	spa = arp.spa;
+	tpa = arp.tpa;
 	__builtin_memcpy(eth.h_dest, arp.sha, ETH_ALEN_);
 	copy_config(eth.h_source, cfg.gateway_mac, ETH_ALEN_);
 	arp.oper = bpf_htons(ARPOP_REPLY_);
 	__builtin_memcpy(arp.tha, arp.sha, ETH_ALEN_);
 	arp.tpa = spa;
 	copy_config(arp.sha, cfg.gateway_mac, ETH_ALEN_);
-	arp.spa = cfg.gateway_ipv4;
+	arp.spa = tpa;
 
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0 ||
 	    bpf_skb_store_bytes(skb, sizeof(eth), &arp, sizeof(arp), 0) < 0)
@@ -413,6 +483,188 @@ static __always_inline int answer_nd(struct __sk_buff *skb, struct ethhdr *eth)
 	return bounce(COUNTER_ND_REPLY);
 }
 
+// The BOOTP header of a DHCP message, up to the end of chaddr.
+struct bootp {
+	__u8 op;
+	__u8 htype;
+	__u8 hlen;
+	__u8 hops;
+	__be32 xid;
+	__be16 secs;
+	__be16 flags;
+	__be32 ciaddr;
+	__be32 yiaddr;
+	__be32 siaddr;
+	__be32 giaddr;
+	__u8 chaddr[16];
+} __attribute__((packed));
+
+#define BOOTP_HEADER_LEN 44
+
+// dhcp_offset returns the offset of the BOOTP header of a DHCP request that
+// the guest sends to a server, or 0 for any other frame.
+static __always_inline __u32 dhcp_offset(struct __sk_buff *skb)
+{
+	struct iphdr ip;
+	struct {
+		__be16 source;
+		__be16 dest;
+	} udp;
+	__u32 offset;
+
+	if (bpf_skb_load_bytes(skb, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
+	    ip.protocol != IPPROTO_UDP || ip.ihl < 5 || (ip.frag_off & bpf_htons(IP_OFFSET_MASK)))
+		return 0;
+
+	offset = sizeof(struct ethhdr) + ip.ihl * 4;
+	if (bpf_skb_load_bytes(skb, offset, &udp, sizeof(udp)) < 0 ||
+	    udp.source != bpf_htons(DHCP_CLIENT_PORT) || udp.dest != bpf_htons(DHCP_SERVER_PORT))
+		return 0;
+
+	return offset + 8;
+}
+
+// dhcp_request reads the message type and the requested address of a DHCP
+// request from its options, wherever they are.
+static __always_inline int dhcp_request(struct __sk_buff *skb, __u32 offset, __u8 *type, __be32 *requested)
+{
+	__u32 magic;
+	__u8 opt[2];
+
+	if (bpf_skb_load_bytes(skb, offset + DHCP_FIXED_LEN, &magic, 4) < 0 || magic != bpf_htonl(DHCP_MAGIC))
+		return -1;
+
+	offset += DHCP_FIXED_LEN + 4;
+
+	for (int i = 0; i < DHCP_MAX_OPTIONS; i++) {
+		if (bpf_skb_load_bytes(skb, offset, &opt[0], 1) < 0 || opt[0] == DHCP_OPT_END)
+			return 0;
+
+		if (opt[0] == DHCP_OPT_PAD) {
+			offset++;
+			continue;
+		}
+
+		if (bpf_skb_load_bytes(skb, offset + 1, &opt[1], 1) < 0)
+			return -1;
+
+		if (opt[0] == DHCP_OPT_MESSAGE_TYPE && opt[1] == 1 &&
+		    bpf_skb_load_bytes(skb, offset + 2, type, 1) < 0)
+			return -1;
+
+		if (opt[0] == DHCP_OPT_REQUESTED_IP && opt[1] == 4 &&
+		    bpf_skb_load_bytes(skb, offset + 2, requested, 4) < 0)
+			return -1;
+
+		offset += 2 + opt[1];
+	}
+
+	return 0;
+}
+
+static __always_inline __sum16 ipv4_checksum(struct iphdr *ip)
+{
+	__u16 *words = (__u16 *)ip;
+	__s64 sum = 0;
+
+#pragma unroll
+	for (int i = 0; i < 10; i++)
+		sum += words[i];
+
+	return fold(sum);
+}
+
+// Answer a DHCP request of the guest: an offer for a discover, and an ack for
+// a request of its address, or a nak for a request of another. The reply is
+// a broadcast from the gateway, of a fixed size, with the options that
+// userspace built. Other messages, such as a release, are dropped.
+static __always_inline int answer_dhcp(struct __sk_buff *skb, __u32 offset)
+{
+	__u8 options[DHCP_OPTIONS_LEN] = {};
+	__u8 zero[64] = {};
+	struct bootp bootp;
+	__be32 requested = 0;
+	__u8 type = 0, reply;
+	struct ethhdr eth;
+	struct iphdr ip = {};
+	struct {
+		__be16 source;
+		__be16 dest;
+		__be16 len;
+		__sum16 check;
+	} udp;
+	__be32 magic = bpf_htonl(DHCP_MAGIC);
+
+	if (bpf_skb_load_bytes(skb, offset, &bootp, sizeof(bootp)) < 0 || bootp.op != 1 ||
+	    dhcp_request(skb, offset, &type, &requested) < 0)
+		return tap_drop(COUNTER_DHCP_DROP);
+
+	if (type == DHCP_DISCOVER) {
+		reply = DHCP_OFFER;
+	} else if (type == DHCP_REQUEST) {
+		reply = DHCP_ACK;
+		if ((requested && requested != cfg.guest_ipv4) || (bootp.ciaddr && bootp.ciaddr != cfg.guest_ipv4))
+			reply = DHCP_NAK;
+	} else {
+		return tap_drop(COUNTER_DHCP_DROP);
+	}
+
+	// The options: the ones of userspace, or for a nak only the type and
+	// the server.
+#pragma unroll
+	for (int i = 0; i < DHCP_OPTIONS_LEN; i++)
+		options[i] = cfg.dhcp_options[i];
+
+	options[2] = reply;
+	if (reply == DHCP_NAK) {
+		__builtin_memset(&options[9], 0, DHCP_OPTIONS_LEN - 9);
+		options[9] = DHCP_OPT_END;
+	}
+
+	bootp.op = 2;
+	bootp.hops = 0;
+	bootp.secs = 0;
+	bootp.ciaddr = 0;
+	bootp.yiaddr = reply == DHCP_NAK ? 0 : cfg.guest_ipv4;
+	bootp.siaddr = 0;
+	bootp.giaddr = 0;
+
+	__builtin_memset(eth.h_dest, 0xff, ETH_ALEN_);
+	copy_config(eth.h_source, cfg.gateway_mac, ETH_ALEN_);
+	eth.h_proto = bpf_htons(ETH_P_IP);
+
+	ip.version = 4;
+	ip.ihl = 5;
+	ip.tot_len = bpf_htons(DHCP_REPLY_IP_LEN);
+	ip.ttl = 64;
+	ip.protocol = IPPROTO_UDP;
+	ip.saddr = cfg.gateway_ipv4;
+	ip.daddr = 0xffffffff;
+	ip.check = ipv4_checksum(&ip);
+
+	udp.source = bpf_htons(DHCP_SERVER_PORT);
+	udp.dest = bpf_htons(DHCP_CLIENT_PORT);
+	udp.len = bpf_htons(DHCP_REPLY_IP_LEN - 20);
+	udp.check = 0; // optional for IPv4
+
+	if (bpf_skb_change_tail(skb, sizeof(eth) + DHCP_REPLY_IP_LEN, 0) < 0)
+		return tap_drop(COUNTER_DHCP_DROP);
+
+	offset = sizeof(eth) + sizeof(ip) + sizeof(udp);
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, sizeof(eth), &ip, sizeof(ip), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, sizeof(eth) + sizeof(ip), &udp, sizeof(udp), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset, &bootp, sizeof(bootp), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset + BOOTP_HEADER_LEN, zero, 64, 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset + BOOTP_HEADER_LEN + 64, zero, 64, 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset + BOOTP_HEADER_LEN + 128, zero, 64, 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset + DHCP_FIXED_LEN, &magic, 4, 0) < 0 ||
+	    bpf_skb_store_bytes(skb, offset + DHCP_FIXED_LEN + 4, options, DHCP_OPTIONS_LEN, 0) < 0)
+		return tap_drop(COUNTER_DHCP_DROP);
+
+	return bounce(COUNTER_DHCP_REPLY);
+}
+
 static __always_inline int is_neighbour_solicitation(struct __sk_buff *skb)
 {
 	struct ipv6hdr ip6;
@@ -460,6 +712,14 @@ int tap_in(struct __sk_buff *skb)
 			return tap_drop(COUNTER_TAP_DROP_L2);
 		break;
 	case ETH_P_IP:
+		// DHCP first: a renewal is a unicast to the gateway.
+		if (cfg.dhcp) {
+			__u32 offset = dhcp_offset(skb);
+
+			if (offset)
+				return answer_dhcp(skb, offset);
+		}
+
 		if (eth.h_dest[0] & 1)
 			return tap_drop(COUNTER_TAP_DROP_L2);
 		break;
@@ -624,19 +884,6 @@ static __always_inline int parse(struct __sk_buff *skb, struct packet *pkt)
 	}
 
 	return -1;
-}
-
-static __always_inline void lpm_key(struct lpm_key *key, __u8 family, const __u8 *addr)
-{
-	__builtin_memset(key, 0, sizeof(*key));
-	key->family = family;
-	if (family == FAMILY_IPV4) {
-		key->prefixlen = KEY_FIXED_BITS + 32;
-		__builtin_memcpy(key->addr, addr, 4);
-	} else {
-		key->prefixlen = KEY_FIXED_BITS + 128;
-		__builtin_memcpy(key->addr, addr, 16);
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ package chaindrive_test
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 
 	g "github.com/onsi/gomega"
@@ -131,6 +132,32 @@ func TestChainSpec_validate(t *testing.T) {
 			spec := valid
 			mutate(&spec)
 			g.NewWithT(t).Expect(spec.Validate()).To(g.MatchError(chaindrive.ErrInvalidSpec))
+		})
+	}
+}
+
+func TestSpec_validateGateway(t *testing.T) {
+	ok := validSpec()
+	ok.Gateway = prefix("10.1.0.1/24")
+	ok.DHCP = true
+	g.NewWithT(t).Expect(ok.Validate()).To(g.Succeed())
+
+	for name, change := range map[string]func(*chaindrive.Spec){
+		"an IPv6 gateway":               func(s *chaindrive.Spec) { s.Gateway = prefix("2001:db8:1::1/64") },
+		"a gateway that is the prefix":  func(s *chaindrive.Spec) { s.Gateway = prefix("10.1.0.0/24") },
+		"a prefix of 31 bits":           func(s *chaindrive.Spec) { s.Gateway = prefix("10.1.0.4/31") },
+		"an address outside the prefix": func(s *chaindrive.Spec) { s.Gateway = prefix("10.2.0.1/24") },
+		"the gateway is the guest":      func(s *chaindrive.Spec) { s.Gateway = prefix("10.1.0.5/24") },
+		"DHCP without a gateway":        func(s *chaindrive.Spec) { s.Gateway = netip.Prefix{} },
+		"DHCP with two IPv4 addresses":  func(s *chaindrive.Spec) { s.Addresses = append(s.Addresses, netip.MustParseAddr("10.1.0.6")) },
+		"DHCP with an IPv6 DNS server":  func(s *chaindrive.Spec) { s.Nameservers = []netip.Addr{netip.MustParseAddr("2001:db8::53")} },
+		"DHCP with an MTU out of range": func(s *chaindrive.Spec) { s.MTU = 20 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := ok
+			spec.Addresses = slices.Clone(ok.Addresses)
+			change(&spec)
+			g.NewWithT(t).Expect(spec.Validate()).NotTo(g.Succeed())
 		})
 	}
 }

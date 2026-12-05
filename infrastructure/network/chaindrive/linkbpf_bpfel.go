@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [19]uint64
+	Values [21]uint64
 }
 
 type linkbpfFlowKey struct {
@@ -30,17 +30,23 @@ type linkbpfFlowKey struct {
 }
 
 type linkbpfLinkConfig struct {
-	_           structs.HostLayout
-	TapIfindex  uint32
-	PeerIfindex uint32
-	Mark        uint32
-	MarkMask    uint32
-	GatewayIpv4 uint32
-	GatewayIpv6 [16]uint8
-	GuestMac    [6]uint8
-	GatewayMac  [6]uint8
-	OuterL2     uint8
-	_           [3]byte
+	_            structs.HostLayout
+	TapIfindex   uint32
+	PeerIfindex  uint32
+	Mark         uint32
+	MarkMask     uint32
+	GatewayIpv4  uint32
+	GatewayIpv6  [16]uint8
+	GuestMac     [6]uint8
+	GatewayMac   [6]uint8
+	OuterL2      uint8
+	_            [3]byte
+	OnlinkPrefix uint32
+	OnlinkMask   uint32
+	Dhcp         uint8
+	_            [3]byte
+	GuestIpv4    uint32
+	DhcpOptions  [64]uint8
 }
 
 type linkbpfLpmKey struct {

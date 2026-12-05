@@ -255,6 +255,8 @@ type vm struct {
 	netns *os.File
 	guest *os.File
 	vmm   *os.File
+	// dhcp leaves the addresses and routes of the guest to a DHCP client.
+	dhcp bool
 }
 
 func guestSpec(name, vrf string, addresses ...string) chaindrive.Spec {
@@ -269,9 +271,22 @@ func guestSpec(name, vrf string, addresses ...string) chaindrive.Spec {
 func newVM(t *testing.T, spec chaindrive.Spec) *vm {
 	t.Helper()
 
+	return newVMWith(t, spec, false)
+}
+
+// newDHCPVM makes a guest that has no addresses or routes until a DHCP client configures it.
+func newDHCPVM(t *testing.T, spec chaindrive.Spec) *vm {
+	t.Helper()
+
+	return newVMWith(t, spec, true)
+}
+
+func newVMWith(t *testing.T, spec chaindrive.Spec, dhcp bool) *vm {
+	t.Helper()
+
 	gt := g.NewWithT(t)
 
-	v := &vm{t: t, netns: newNetns(t), guest: newNetns(t)}
+	v := &vm{t: t, netns: newNetns(t), guest: newNetns(t), dhcp: dhcp}
 	spec.Namespace = netnsPath(v.netns)
 	v.spec = spec
 
@@ -337,6 +352,14 @@ func (v *vm) configureGuest() error {
 		}
 	}
 
+	if v.dhcp {
+		return nil
+	}
+
+	if v.spec.Gateway.IsValid() {
+		return v.configureOrdinaryGuest(eth0)
+	}
+
 	for _, addr := range v.spec.Addresses {
 		if err := addAddress(eth0, addr.String()); err != nil {
 			return err
@@ -355,6 +378,31 @@ func (v *vm) configureGuest() error {
 	}
 
 	return nil
+}
+
+// configureOrdinaryGuest sets up the guest stack as any distribution can: its IPv4 address
+// with the prefix of the link, and a default route through the gateway in that prefix,
+// without an on-link route.
+func (v *vm) configureOrdinaryGuest(eth0 netlink.Link) error {
+	for _, addr := range v.spec.Addresses {
+		if !addr.Is4() {
+			if err := addAddress(eth0, addr.String()); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		err := netlink.AddrAdd(eth0, &netlink.Addr{
+			IPNet: &net.IPNet{IP: addr.AsSlice(), Mask: net.CIDRMask(v.spec.Gateway.Bits(), 32)},
+			Flags: unix.IFA_F_NODAD,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return netlink.RouteAdd(&netlink.Route{LinkIndex: eth0.Attrs().Index, Gw: v.spec.Gateway.Addr().AsSlice()})
 }
 
 func relay(from, to *os.File) {
