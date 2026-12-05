@@ -193,7 +193,10 @@ private registry tests use the first of the providers.
   router from it: the link must drop it, and the host must not learn the
   address. The guest must answer while flintlockd is stopped and after the
   next one adopts its link, and the deletion must remove the link and its
-  pins. A Firecracker guest must read its cloud-init data from MMDS.
+  pins. A Firecracker guest must read its cloud-init data from MMDS. A second
+  guest of each provider, without the network-config of flintlockd, must
+  configure itself from a DHCP server of the segment that the test runs, at
+  10.3.0.6/24 with the router as its default route.
 
 ### What shows that a MicroVM is running
 

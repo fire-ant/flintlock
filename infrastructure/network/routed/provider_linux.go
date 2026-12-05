@@ -21,6 +21,15 @@ type provider interface {
 	segment(spec *chaindrive.Spec, network Network, guest guest)
 }
 
+// kindName names the kind of a network, for logs.
+func kindName(network Network) string {
+	if network.bridged() {
+		return "bridged"
+	}
+
+	return "routed"
+}
+
 func providerOf(network Network) provider {
 	if network.bridged() {
 		return bridgedProvider{}

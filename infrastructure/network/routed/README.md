@@ -687,8 +687,11 @@ Pinning is split between the two packages:
   network-config of flintlockd, without DHCP or router advertisements.
 - **The gateway answers ARP, not pings**, and DHCP gives one IPv4 address.
 - **A bridged guest has static addresses only**: the learning of the
-  addresses of a single-tenant segment (ADR 1438) is not done. It may claim
-  any link-local address in neighbour discovery, with its own MAC. Give the
+  addresses of a single-tenant segment (ADR 1438) is not done. A DHCP server
+  of the segment must give it the address of its spec, and an IPv6 guest
+  must not take addresses with SLAAC, or privacy addresses: they reach
+  nobody. It may claim any link-local address in neighbour discovery, with
+  its own MAC. Give the
   bridge a fixed MAC, or it takes the lowest MAC of its ports, which changes
   as links come and go.
 - **Port forwards are IPv4, TCP and UDP**, fixed at creation, and do not
