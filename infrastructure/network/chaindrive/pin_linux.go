@@ -21,7 +21,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 2
+var layoutVersion uint64 = 3
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
@@ -537,14 +537,31 @@ func (l *Link) upgrade() error {
 
 	var progs linkbpfPrograms
 
-	err = spec.LoadAndAssign(&progs, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
+	replacements := map[string]*ebpf.Map{
 		"sources": l.objs.Sources, "rules": l.objs.Rules, "flows": l.objs.Flows, "counters": l.objs.Counters,
-	}})
+	}
+	for name, m := range l.masqueradeMaps() {
+		replacements[name] = m
+	}
+
+	err = spec.LoadAndAssign(&progs, &ebpf.CollectionOptions{MapReplacements: replacements})
 	if err != nil {
 		return fmt.Errorf("%w: loading the programs of this version with the pinned maps: %w", errLayout, err)
 	}
 
 	_ = progs.DevIn.Close()
+	_ = progs.UplinkIn.Close()
+
+	// The tag of a program leaves out its maps, so a guest_out of the same code that uses the
+	// maps of a masquerade that was built again since is replaced too.
+	current, err := l.usesMasqueradeMaps()
+	if err != nil {
+		_ = progs.TapIn.Close()
+		_ = progs.GuestOut.Close()
+		_ = progs.GuestIn.Close()
+
+		return err
+	}
 
 	for i, prog := range []struct {
 		running **ebpf.Program
@@ -553,6 +570,8 @@ func (l *Link) upgrade() error {
 		{&l.objs.TapIn, progs.TapIn}, {&l.objs.GuestOut, progs.GuestOut}, {&l.objs.GuestIn, progs.GuestIn},
 	} {
 		same, err := sameProgram(*prog.running, prog.next)
+		same = same && (prog.running != &l.objs.GuestOut || current)
+
 		if err != nil || same {
 			_ = prog.next.Close()
 
@@ -574,6 +593,36 @@ func (l *Link) upgrade() error {
 	}
 
 	return nil
+}
+
+// usesMasqueradeMaps reports whether the running guest_out uses the NAT maps of the
+// masquerade of the spec, or the link has no masquerade.
+func (l *Link) usesMasqueradeMaps() (bool, error) {
+	shared := l.masqueradeMaps()
+	if shared == nil {
+		return true, nil
+	}
+
+	info, err := l.objs.GuestOut.Info()
+	if err != nil {
+		return false, fmt.Errorf("reading the program: %w", err)
+	}
+
+	ids, _ := info.MapIDs()
+
+	for _, m := range shared {
+		mapInfo, err := m.Info()
+		if err != nil {
+			return false, fmt.Errorf("reading a map of the masquerade: %w", err)
+		}
+
+		id, _ := mapInfo.ID()
+		if !slices.Contains(ids, id) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // frozenConfig reads the variable cfg from the read-only data of a loaded program.

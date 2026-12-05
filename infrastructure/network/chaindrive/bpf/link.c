@@ -17,6 +17,12 @@
 //   - guest_in, a netkit primary program, sends what the host routes to the
 //     guest to the tap, and records the connections that peers open.
 //
+//   - uplink_in, on the tcx ingress hook of an uplink of the host, is the
+//     reverse half of the masquerade of a network: it sends the replies to
+//     the connections that guests opened through the masquerade back to
+//     their links, and leaves everything else to the next program or the
+//     stack.
+//
 // In a chained link, another CNI plugin owns the device in the namespace of
 // the microVM and the policy of its traffic. Only tap_in and dev_in run:
 // dev_in, on the tcx ingress of that device, sends what reaches it to the
@@ -102,6 +108,11 @@
 #define FLOW_TIMEOUT_UDP (120 * NS_PER_SEC)
 #define FLOW_TIMEOUT_ICMP (30 * NS_PER_SEC)
 
+#define MAX_NAT 65536
+#define NAT_PORT_TRIES 16
+#define RT_TABLE_MAIN_ 254
+#define AF_INET_ 2
+
 enum family {
 	FAMILY_IPV4 = 4,
 	FAMILY_IPV6 = 6,
@@ -138,6 +149,11 @@ enum counter {
 	COUNTER_IN_FLOW,
 	COUNTER_IN_DROP_PROTOCOL,
 	COUNTER_IN_DROP_MALFORMED,
+	// the masquerade, in guest_out and uplink_in
+	COUNTER_NAT_OUT,
+	COUNTER_NAT_DROP,
+	COUNTER_NAT_IN,
+	COUNTER_NAT_IN_MISS,
 	COUNTER_MAX,
 };
 
@@ -167,6 +183,14 @@ struct link_config {
 	__u8 dhcp;
 	__be32 guest_ipv4;
 	__u8 dhcp_options[DHCP_OPTIONS_LEN];
+	// When masquerade is not zero, what the guest sends beyond its on-link
+	// prefix, that the table of its VRF, vrf_table, has no route for and the
+	// main table routes out of the uplink of masq_config, leaves through the
+	// masquerade. primary_ifindex is the primary of the link, where the
+	// replies go.
+	__u8 masquerade;
+	__u32 primary_ifindex;
+	__u32 vrf_table;
 };
 
 volatile const struct link_config cfg = {};
@@ -241,6 +265,66 @@ struct {
 	__type(key, __u32);
 	__type(value, struct counter_values);
 } counters SEC(".maps");
+
+// The masquerade of a network: host-level state, which the links of the
+// network and uplink_in share. The configuration is not frozen, so that the
+// masquerade can change without the links.
+struct masq_settings {
+	__be32 address; // zero: no masquerade
+	__u32 uplink_ifindex;
+	__u16 port_min; // host byte order
+	__u16 port_max;
+	__u8 own; // the address is the host's: what no mapping matches goes to the stack
+	__u8 pad[3];
+};
+
+// A connection that a guest opened through the masquerade, from its side. For
+// ICMP echo, the ports are the identifier and 0.
+struct nat_out_key {
+	__u8 protocol;
+	__u8 pad[3];
+	__be32 guest;
+	__be32 remote;
+	__u16 guest_port; // host byte order
+	__u16 remote_port;
+};
+
+// The same connection from the side of the uplink.
+struct nat_in_key {
+	__u8 protocol;
+	__u8 pad[3];
+	__be32 remote;
+	__u16 nat_port; // host byte order
+	__u16 remote_port;
+};
+
+struct nat_target {
+	__be32 guest;
+	__u16 guest_port; // host byte order
+	__u16 pad;
+	__u32 primary_ifindex;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct masq_settings);
+} masq_config SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, MAX_NAT);
+	__type(key, struct nat_out_key);
+	__type(value, __u16);
+} nat_out SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, MAX_NAT);
+	__type(key, struct nat_in_key);
+	__type(value, struct nat_target);
+} nat_in SEC(".maps");
 
 static __always_inline void count(enum counter counter)
 {
@@ -906,6 +990,195 @@ static __always_inline int out_pass(struct __sk_buff *skb, enum counter counter)
 	return NETKIT_PASS_;
 }
 
+// ---------------------------------------------------------------------------
+// The masquerade.
+
+// nat_offsets returns the offsets of the checksum and of the port of the
+// guest in an upper-layer header: the source port, or the echo identifier.
+static __always_inline int nat_offsets(const struct packet *pkt, __u32 *check, __u32 *port, __u64 *flags)
+{
+	switch (pkt->protocol) {
+	case IPPROTO_TCP:
+		*check = pkt->l4_offset + 16;
+		*port = pkt->l4_offset;
+		*flags = 0;
+		return 0;
+	case IPPROTO_UDP:
+		*check = pkt->l4_offset + 6;
+		*port = pkt->l4_offset;
+		*flags = BPF_F_MARK_MANGLED_0;
+		return 0;
+	case IPPROTO_ICMP:
+		*check = pkt->l4_offset + 2;
+		*port = pkt->l4_offset + 4;
+		*flags = 0;
+		return 0;
+	}
+
+	return -1;
+}
+
+// rewrite replaces an IPv4 address of a packet, at addr_offset, and a port of
+// its upper-layer header, at port_offset, with their checksums. The checksum
+// helpers keep a checksum that the device is to complete right.
+static __always_inline int rewrite(struct __sk_buff *skb, const struct packet *pkt, __u32 addr_offset,
+				   __be32 from, __be32 to, __u32 port_offset, __u16 from_port, __u16 to_port)
+{
+	__u32 check;
+	__u32 ignored;
+	__u64 flags;
+	__be16 old_port = bpf_htons(from_port), new_port = bpf_htons(to_port);
+
+	if (nat_offsets(pkt, &check, &ignored, &flags) < 0)
+		return -1;
+
+	// ICMP has no pseudo header.
+	if (pkt->protocol != IPPROTO_ICMP &&
+	    bpf_l4_csum_replace(skb, check, from, to, BPF_F_PSEUDO_HDR | flags | sizeof(to)) < 0)
+		return -1;
+
+	if (bpf_l4_csum_replace(skb, check, old_port, new_port, flags | sizeof(new_port)) < 0 ||
+	    bpf_l3_csum_replace(skb, sizeof(struct ethhdr) + 10, from, to, sizeof(to)) < 0 ||
+	    bpf_skb_store_bytes(skb, addr_offset, &to, sizeof(to), 0) < 0 ||
+	    bpf_skb_store_bytes(skb, port_offset, &new_port, sizeof(new_port), 0) < 0)
+		return -1;
+
+	return 0;
+}
+
+// nat_port returns the port of the masquerade of a connection of the guest,
+// or allocates one: a random port of the range that no connection to the
+// same remote endpoint has. 0 means none is free.
+static __always_inline __u16 nat_port(const struct packet *pkt, __be32 guest, __be32 remote,
+				      const struct masq_settings *mc)
+{
+	struct nat_out_key out = {};
+	struct nat_target target = {};
+	struct nat_in_key in = {};
+	__u32 range, start;
+	__u16 *found;
+
+	out.protocol = pkt->protocol;
+	out.guest = guest;
+	out.remote = remote;
+	out.guest_port = pkt->sport;
+	out.remote_port = pkt->is_icmp ? 0 : pkt->dport;
+
+	found = bpf_map_lookup_elem(&nat_out, &out);
+	if (found)
+		return *found;
+
+	if (mc->port_max < mc->port_min || mc->port_min == 0)
+		return 0;
+
+	range = (__u32)mc->port_max - mc->port_min + 1;
+	start = bpf_get_prandom_u32() % range;
+
+	in.protocol = pkt->protocol;
+	in.remote = remote;
+	in.remote_port = out.remote_port;
+	target.guest = guest;
+	target.guest_port = pkt->sport;
+	target.primary_ifindex = cfg.primary_ifindex;
+
+	for (int i = 0; i < NAT_PORT_TRIES; i++) {
+		__u16 port = mc->port_min + (start + i) % range;
+
+		in.nat_port = port;
+		if (bpf_map_update_elem(&nat_in, &in, &target, BPF_NOEXIST) == 0) {
+			bpf_map_update_elem(&nat_out, &out, &port, BPF_ANY);
+			return port;
+		}
+	}
+
+	return 0;
+}
+
+// masquerade sends a packet that the policy passed through the masquerade of
+// the network, if it has one and the packet leaves through it: beyond the
+// on-link prefix, routed by the main table out of the uplink. It returns -1
+// for a packet that does not, which goes to the host as it is.
+static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
+{
+	struct bpf_fib_lookup fib = {};
+	struct masq_settings *mc;
+	__be32 guest, remote;
+	__u32 zero = 0;
+	__u16 port;
+
+	if (!cfg.masquerade || pkt->family != FAMILY_IPV4)
+		return -1;
+
+	mc = bpf_map_lookup_elem(&masq_config, &zero);
+	if (!mc || !mc->address)
+		return -1;
+
+	__builtin_memcpy(&guest, pkt->saddr, 4);
+	__builtin_memcpy(&remote, pkt->daddr, 4);
+
+	if (cfg.onlink_mask && (remote & cfg.onlink_mask) == cfg.onlink_prefix)
+		return -1;
+
+	// What the VRF routes, such as the guests of other hosts, stays in it.
+	if (cfg.vrf_table) {
+		fib.family = AF_INET_;
+		fib.ipv4_src = guest;
+		fib.ipv4_dst = remote;
+		fib.ifindex = cfg.primary_ifindex;
+		fib.tbid = cfg.vrf_table;
+
+		if (bpf_fib_lookup(skb, &fib, sizeof(fib),
+				   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) ==
+		    BPF_FIB_LKUP_RET_SUCCESS)
+			return -1;
+
+		__builtin_memset(&fib, 0, sizeof(fib));
+	}
+
+	fib.family = AF_INET_;
+	fib.ipv4_src = mc->address;
+	fib.ipv4_dst = remote;
+	fib.ifindex = mc->uplink_ifindex;
+	fib.tbid = RT_TABLE_MAIN_;
+
+	if (bpf_fib_lookup(skb, &fib, sizeof(fib),
+			   BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_TBID | BPF_FIB_LOOKUP_SKIP_NEIGH) !=
+		    BPF_FIB_LKUP_RET_SUCCESS ||
+	    fib.ifindex != mc->uplink_ifindex)
+		return -1;
+
+	// Only what can be mapped back: TCP, UDP and echo requests, whole.
+	if (pkt->fragment || !pkt->has_ports || (pkt->is_icmp && pkt->icmp_type != ICMP_ECHO_REQUEST_)) {
+		count(COUNTER_NAT_DROP);
+		return NETKIT_DROP_;
+	}
+
+	port = nat_port(pkt, guest, remote, mc);
+	if (!port ||
+	    rewrite(skb, pkt, sizeof(struct ethhdr) + 12, guest, mc->address,
+		    pkt->protocol == IPPROTO_ICMP ? pkt->l4_offset + 4 : pkt->l4_offset, pkt->sport, port) < 0) {
+		count(COUNTER_NAT_DROP);
+		return NETKIT_DROP_;
+	}
+
+	skb->mark = (skb->mark & ~cfg.mark_mask) | (cfg.mark & cfg.mark_mask);
+	count(COUNTER_NAT_OUT);
+
+	return bpf_redirect_neigh(mc->uplink_ifindex, NULL, 0, 0);
+}
+
+// out_forward passes what the policy allows, through the masquerade if it
+// leaves through it.
+static __always_inline int out_forward(struct __sk_buff *skb, struct packet *pkt, enum counter counter)
+{
+	int verdict = masquerade(skb, pkt);
+
+	if (verdict >= 0)
+		return verdict;
+
+	return out_pass(skb, counter);
+}
+
 static __always_inline int port_allowed(const struct rule *rule, __u8 protocol, __u16 port)
 {
 #pragma unroll
@@ -1095,14 +1368,16 @@ int guest_out(struct __sk_buff *skb)
 
 	if (rule->action == ACTION_ALLOW) {
 		if (rule->nports == 0)
-			return out_pass(skb, COUNTER_OUT_PASS);
+			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
 		if (pkt.fragment)
 			return out_drop(COUNTER_OUT_DROP_FRAGMENT);
 		if (pkt.has_ports && !pkt.is_icmp && port_allowed(rule, pkt.protocol, pkt.dport))
-			return out_pass(skb, COUNTER_OUT_PASS);
+			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
 		reason = COUNTER_OUT_DROP_PORT;
 	}
 
+	// A reply to a connection that a peer opened reaches the guest through
+	// the host, not the masquerade, so it goes back the same way.
 	if (is_reply(&pkt))
 		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
 
@@ -1222,3 +1497,60 @@ int dev_in(struct __sk_buff *skb)
 }
 
 char _license[] SEC("license") = "Dual MPL/GPL";
+
+// ---------------------------------------------------------------------------
+// uplink_in: the replies of the masquerade.
+
+SEC("tcx/ingress")
+int uplink_in(struct __sk_buff *skb)
+{
+	struct nat_target *target;
+	struct packet pkt = {};
+	struct masq_settings *mc;
+	struct nat_in_key in = {};
+	__be32 daddr, remote;
+	__u32 zero = 0;
+
+	mc = bpf_map_lookup_elem(&masq_config, &zero);
+	if (!mc || !mc->address || skb->protocol != bpf_htons(ETH_P_IP))
+		return TCX_NEXT;
+
+	if (parse(skb, &pkt) < 0)
+		return TCX_NEXT;
+
+	__builtin_memcpy(&daddr, pkt.daddr, 4);
+	if (daddr != mc->address)
+		return TCX_NEXT;
+
+	__builtin_memcpy(&remote, pkt.saddr, 4);
+
+	if (!pkt.fragment && pkt.has_ports && (!pkt.is_icmp || pkt.icmp_type == ICMP_ECHO_REPLY_)) {
+		in.protocol = pkt.protocol;
+		in.remote = remote;
+		in.nat_port = pkt.dport;
+		in.remote_port = pkt.is_icmp ? 0 : pkt.sport;
+
+		target = bpf_map_lookup_elem(&nat_in, &in);
+		if (target) {
+			__be32 guest = target->guest;
+			__u16 guest_port = target->guest_port;
+			__u32 primary = target->primary_ifindex;
+
+			if (rewrite(skb, &pkt, sizeof(struct ethhdr) + 16, daddr, guest,
+				    pkt.protocol == IPPROTO_ICMP ? pkt.l4_offset + 4 : pkt.l4_offset + 2, pkt.dport,
+				    guest_port) < 0)
+				return TCX_DROP;
+
+			count(COUNTER_NAT_IN);
+
+			// The primary sends it on to the guest: guest_in runs there.
+			return bpf_redirect(primary, 0);
+		}
+	}
+
+	count(COUNTER_NAT_IN_MISS);
+
+	// What no mapping matches is the host's own traffic, if the address is
+	// the host's, and nobody's otherwise.
+	return mc->own ? TCX_NEXT : TCX_DROP;
+}

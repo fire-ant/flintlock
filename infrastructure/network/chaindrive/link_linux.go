@@ -61,6 +61,13 @@ type Counters struct {
 	InFlow          uint64
 	InDropProtocol  uint64
 	InDropMalformed uint64
+	// The masquerade: what the guest sent through it, and dropped because it
+	// cannot be mapped back; and on the uplink, replies sent back to a guest,
+	// and packets for the address that no mapping matched.
+	NATOut    uint64
+	NATDrop   uint64
+	NATIn     uint64
+	NATInMiss uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -435,6 +442,12 @@ func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 		cfg.OnlinkMask = binary.NativeEndian.Uint32(mask[:])
 	}
 
+	cfg.PrimaryIfindex = uint32(l.primaryIndex)
+	if l.spec.Masquerade != nil {
+		cfg.Masquerade = 1
+		cfg.VrfTable = l.table
+	}
+
 	if l.spec.DHCP {
 		options, err := dhcpOptions(l.spec.Gateway, l.spec.MTU, l.spec.Nameservers)
 		if err != nil {
@@ -458,13 +471,23 @@ func (l *Link) collectionSpec() (*ebpf.CollectionSpec, error) {
 	return spec, nil
 }
 
+// masqueradeMaps are the maps of the masquerade of the link, which it shares with the other
+// links of its network, or none: a link without a masquerade gets maps of its own.
+func (l *Link) masqueradeMaps() map[string]*ebpf.Map {
+	if l.spec.Masquerade == nil {
+		return nil
+	}
+
+	return l.spec.Masquerade.sharedMaps()
+}
+
 func (l *Link) load() error {
 	spec, err := l.collectionSpec()
 	if err != nil {
 		return err
 	}
 
-	if err := spec.LoadAndAssign(&l.objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&l.objs, &ebpf.CollectionOptions{MapReplacements: l.masqueradeMaps()}); err != nil {
 		return fmt.Errorf("loading programs: %w", err)
 	}
 
@@ -742,6 +765,7 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		OutDropDenied: total[11], OutDropBlocked: total[12], OutDropPort: total[13],
 		OutDropFragment: total[14], OutDropProtocol: total[15], OutDropMalformed: total[16],
 		InForward: total[17], InFlow: total[18], InDropProtocol: total[19], InDropMalformed: total[20],
+		NATOut: total[21], NATDrop: total[22], NATIn: total[23], NATInMiss: total[24],
 	}, nil
 }
 

@@ -73,6 +73,11 @@ type Spec struct {
 	MTU int
 	// Nameservers are the IPv4 DNS servers that DHCP gives the guest.
 	Nameservers []netip.Addr
+	// Masquerade is the masquerade of the network of the link: what the guest
+	// sends beyond the prefix of Gateway, out of the uplink of the masquerade,
+	// leaves with the address of the masquerade. Nil means none. The link
+	// shares the state of the masquerade with the other links of its network.
+	Masquerade *Masquerade
 	// PinDir is a directory in a bpffs that the link pins its programs and
 	// maps in, one for each microVM, so that they stay attached and keep
 	// their state when the process exits, and Adopt can take them over

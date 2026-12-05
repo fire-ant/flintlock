@@ -15,7 +15,7 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [21]uint64
+	Values [25]uint64
 }
 
 type linkbpfFlowKey struct {
@@ -30,23 +30,27 @@ type linkbpfFlowKey struct {
 }
 
 type linkbpfLinkConfig struct {
-	_            structs.HostLayout
-	TapIfindex   uint32
-	PeerIfindex  uint32
-	Mark         uint32
-	MarkMask     uint32
-	GatewayIpv4  uint32
-	GatewayIpv6  [16]uint8
-	GuestMac     [6]uint8
-	GatewayMac   [6]uint8
-	OuterL2      uint8
-	_            [3]byte
-	OnlinkPrefix uint32
-	OnlinkMask   uint32
-	Dhcp         uint8
-	_            [3]byte
-	GuestIpv4    uint32
-	DhcpOptions  [64]uint8
+	_              structs.HostLayout
+	TapIfindex     uint32
+	PeerIfindex    uint32
+	Mark           uint32
+	MarkMask       uint32
+	GatewayIpv4    uint32
+	GatewayIpv6    [16]uint8
+	GuestMac       [6]uint8
+	GatewayMac     [6]uint8
+	OuterL2        uint8
+	_              [3]byte
+	OnlinkPrefix   uint32
+	OnlinkMask     uint32
+	Dhcp           uint8
+	_              [3]byte
+	GuestIpv4      uint32
+	DhcpOptions    [64]uint8
+	Masquerade     uint8
+	_              [3]byte
+	PrimaryIfindex uint32
+	VrfTable       uint32
 }
 
 type linkbpfLpmKey struct {
@@ -54,6 +58,43 @@ type linkbpfLpmKey struct {
 	Prefixlen uint32
 	Family    uint32
 	Addr      [16]uint8
+}
+
+type linkbpfMasqSettings struct {
+	_             structs.HostLayout
+	Address       uint32
+	UplinkIfindex uint32
+	PortMin       uint16
+	PortMax       uint16
+	Own           uint8
+	Pad           [3]uint8
+}
+
+type linkbpfNatInKey struct {
+	_          structs.HostLayout
+	Protocol   uint8
+	Pad        [3]uint8
+	Remote     uint32
+	NatPort    uint16
+	RemotePort uint16
+}
+
+type linkbpfNatOutKey struct {
+	_          structs.HostLayout
+	Protocol   uint8
+	Pad        [3]uint8
+	Guest      uint32
+	Remote     uint32
+	GuestPort  uint16
+	RemotePort uint16
+}
+
+type linkbpfNatTarget struct {
+	_              structs.HostLayout
+	Guest          uint32
+	GuestPort      uint16
+	Pad            uint16
+	PrimaryIfindex uint32
 }
 
 type linkbpfRule struct {
@@ -74,15 +115,19 @@ type linkbpfRule struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	linkbpfMapCounters  = "counters"
-	linkbpfMapFlows     = "flows"
-	linkbpfMapRules     = "rules"
-	linkbpfMapSources   = "sources"
-	linkbpfProgDevIn    = "dev_in"
-	linkbpfProgGuestIn  = "guest_in"
-	linkbpfProgGuestOut = "guest_out"
-	linkbpfProgTapIn    = "tap_in"
-	linkbpfVarCfg       = "cfg"
+	linkbpfMapCounters   = "counters"
+	linkbpfMapFlows      = "flows"
+	linkbpfMapMasqConfig = "masq_config"
+	linkbpfMapNatIn      = "nat_in"
+	linkbpfMapNatOut     = "nat_out"
+	linkbpfMapRules      = "rules"
+	linkbpfMapSources    = "sources"
+	linkbpfProgDevIn     = "dev_in"
+	linkbpfProgGuestIn   = "guest_in"
+	linkbpfProgGuestOut  = "guest_out"
+	linkbpfProgTapIn     = "tap_in"
+	linkbpfProgUplinkIn  = "uplink_in"
+	linkbpfVarCfg        = "cfg"
 )
 
 // loadLinkbpf returns the embedded CollectionSpec for linkbpf.
@@ -131,16 +176,20 @@ type linkbpfProgramSpecs struct {
 	GuestIn  *ebpf.ProgramSpec `ebpf:"guest_in"`
 	GuestOut *ebpf.ProgramSpec `ebpf:"guest_out"`
 	TapIn    *ebpf.ProgramSpec `ebpf:"tap_in"`
+	UplinkIn *ebpf.ProgramSpec `ebpf:"uplink_in"`
 }
 
 // linkbpfMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfMapSpecs struct {
-	Counters *ebpf.MapSpec `ebpf:"counters"`
-	Flows    *ebpf.MapSpec `ebpf:"flows"`
-	Rules    *ebpf.MapSpec `ebpf:"rules"`
-	Sources  *ebpf.MapSpec `ebpf:"sources"`
+	Counters   *ebpf.MapSpec `ebpf:"counters"`
+	Flows      *ebpf.MapSpec `ebpf:"flows"`
+	MasqConfig *ebpf.MapSpec `ebpf:"masq_config"`
+	NatIn      *ebpf.MapSpec `ebpf:"nat_in"`
+	NatOut     *ebpf.MapSpec `ebpf:"nat_out"`
+	Rules      *ebpf.MapSpec `ebpf:"rules"`
+	Sources    *ebpf.MapSpec `ebpf:"sources"`
 }
 
 // linkbpfVariableSpecs contains global variables before they are loaded into the kernel.
@@ -170,16 +219,22 @@ func (o *linkbpfObjects) Close() error {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfMaps struct {
-	Counters *ebpf.Map `ebpf:"counters"`
-	Flows    *ebpf.Map `ebpf:"flows"`
-	Rules    *ebpf.Map `ebpf:"rules"`
-	Sources  *ebpf.Map `ebpf:"sources"`
+	Counters   *ebpf.Map `ebpf:"counters"`
+	Flows      *ebpf.Map `ebpf:"flows"`
+	MasqConfig *ebpf.Map `ebpf:"masq_config"`
+	NatIn      *ebpf.Map `ebpf:"nat_in"`
+	NatOut     *ebpf.Map `ebpf:"nat_out"`
+	Rules      *ebpf.Map `ebpf:"rules"`
+	Sources    *ebpf.Map `ebpf:"sources"`
 }
 
 func (m *linkbpfMaps) Close() error {
 	return _LinkbpfClose(
 		m.Counters,
 		m.Flows,
+		m.MasqConfig,
+		m.NatIn,
+		m.NatOut,
 		m.Rules,
 		m.Sources,
 	)
@@ -200,6 +255,7 @@ type linkbpfPrograms struct {
 	GuestIn  *ebpf.Program `ebpf:"guest_in"`
 	GuestOut *ebpf.Program `ebpf:"guest_out"`
 	TapIn    *ebpf.Program `ebpf:"tap_in"`
+	UplinkIn *ebpf.Program `ebpf:"uplink_in"`
 }
 
 func (p *linkbpfPrograms) Close() error {
@@ -208,6 +264,7 @@ func (p *linkbpfPrograms) Close() error {
 		p.GuestIn,
 		p.GuestOut,
 		p.TapIn,
+		p.UplinkIn,
 	)
 }
 

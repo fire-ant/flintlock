@@ -89,8 +89,9 @@ programs of the pair.
 | Program | Hook | Job |
 | ------- | ---- | --- |
 | `tap_in` | tcx ingress of the tap | The adapter. It answers ARP and neighbour solicitation for the gateway (169.254.1.1 or the gateway of `Spec.Gateway`, fe80::1, MAC 02:00:00:00:00:01), ARP for the rest of the prefix of `Spec.Gateway` but the sources of the guest, and DHCP with `Spec.DHCP`. It drops frames from other MACs, VLAN tags, broadcast, multicast and non-IP frames, and sends IP frames to the netkit peer with the all-zero MAC of the L3 primary. |
-| `guest_out` | netkit `peer` | The policy for what the guest sends: allowed sources, egress rules, stateful replies, and the tenant mark. It ends every packet with pass or drop. |
+| `guest_out` | netkit `peer` | The policy for what the guest sends: allowed sources, egress rules, stateful replies, and the tenant mark. It ends every packet with pass or drop, or, with `Spec.Masquerade`, sends what it passes for the outside from the address of the masquerade. |
 | `guest_in` | netkit `primary` | Records the connections that peers open to the guest, writes the MACs of the guest and the gateway, and redirects to the tap. |
+| `uplink_in` | tcx ingress of the uplink, once for each `Masquerade` | Takes replies to the masquerade back to the guest; see [The masquerade](#the-masquerade). |
 
 The default policy of a netkit pair applies only while no program is
 attached. A chain whose last program returns "next" lets a packet pass, so
@@ -234,6 +235,60 @@ flowchart LR
     rollback -. "the rollback fails too" .-> dirty(["Check fails until an update succeeds"])
 ```
 
+## The masquerade
+
+A guest whose address the network outside does not route back, such as an
+agent sandbox in 100.64.0.0/10, reaches the internet through a `Masquerade`:
+source NAT in eBPF, without iptables, conntrack or nftables on the host. One
+masquerade serves every link of a host that sends out of one uplink, and a
+link uses it with `Spec.Masquerade`.
+
+```mermaid
+sequenceDiagram
+    participant G as guest 100.64.0.2
+    participant O as guest_out (peer)
+    participant N as NAT maps (shared, pinned)
+    participant U as uplink
+    participant I as uplink_in (tcx ingress)
+    participant P as guest_in (primary)
+    G->>O: 100.64.0.2:41000 to 9.9.9.9:443
+    O->>O: the egress policy passes it
+    O->>O: the main table routes 9.9.9.9 out of the uplink
+    O->>N: a free port of the masquerade, 61001
+    O->>U: 192.0.2.1:61001 to 9.9.9.9:443, bpf_redirect_neigh
+    U->>I: 9.9.9.9:443 to 192.0.2.1:61001
+    I->>N: the guest and port of 61001, for this remote
+    I->>P: 9.9.9.9:443 to 100.64.0.2:41000, bpf_redirect
+    P->>G: the flows of the link see the reply as before
+```
+
+- **What goes through it.** A packet that the policy of the link passes, for
+  a destination beyond the prefix of `Spec.Gateway`, that the main table of
+  the host routes out of the uplink. Everything else, such as the guests and
+  hosts of the VRF, is routed as before, from the address of the guest.
+- **Ports.** Each connection gets a port of the masquerade, chosen at random
+  among free ones. When the address of the masquerade is one of the host's,
+  the ports are outside `ip_local_port_range`, so the host's own connections
+  keep theirs, and `uplink_in` lets everything that is not a reply go on to
+  the host. With an address of its own, the masquerade takes 1024 to 65535,
+  and drops what is not a reply.
+- **State.** `nat_out` and `nat_in` are LRU hash maps of 65,536
+  connections, shared by the links and the masquerade, and pinned with the
+  masquerade, so connections live through a restart of flintlockd. `Forget`,
+  or `ForgetPinned` with the pins alone, drops the connections of a link
+  before the link goes, so a late reply cannot reach a guest that gets the
+  address later. The tag of a program leaves out its maps, so the adoption
+  of a link replaces a `guest_out` that uses the maps of an earlier
+  masquerade, as after the masquerade was built again.
+- **Checksums and offloads.** The rewrite uses the checksum helpers of the
+  kernel, with pseudo-header updates, so segments that the guest hands over
+  with TSO and a partial checksum go out whole. The e2e moves 8 MiB both ways
+  through it with Cloud Hypervisor and Firecracker guests.
+
+What it does not do: IPv6, fragments, ICMP errors and ICMP other than echo.
+These are dropped, so path MTU discovery through the masquerade does not
+work; the MTU of the network must fit the path.
+
 ## Tenancy on one host
 
 A tenant is an address space: a VRF on each host, carried between hosts by
@@ -282,7 +337,11 @@ What separates the tenants on one host:
 A sandbox has one address and no peers that open connections to it, or only
 the host. `EgressNone` cuts it off. `EgressAllowList` lets it reach a model
 API or a package mirror and nothing else, not the host network, other
-sandboxes or the metadata services.
+sandboxes or the metadata services. `EgressInternet` lets it reach public
+addresses only. With a [masquerade](#the-masquerade), its address needs no
+route outside the host: the routed provider of flintlockd turns this into a
+sandbox network that allocates the address too (see
+[`routed`](../routed/README.md#sandboxes)).
 
 ```mermaid
 flowchart LR
