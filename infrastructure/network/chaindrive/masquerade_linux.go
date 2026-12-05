@@ -66,7 +66,7 @@ func (o *masqueradeObjects) close() error {
 // connections. Bump it with any change of them.
 //
 //nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
-var masqueradeLayoutVersion uint64 = 3
+var masqueradeLayoutVersion uint64 = 4
 
 // Masquerade is the masquerade of a network, with its program attached to the uplink.
 type Masquerade struct {

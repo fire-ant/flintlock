@@ -294,6 +294,42 @@ What it does not do: IPv6, fragments, ICMP errors and ICMP other than echo.
 These are dropped, so path MTU discovery through the masquerade does not
 work; the MTU of the network must fit the path.
 
+## Observing a link
+
+A link and a masquerade keep what shows how their traffic goes, in maps that
+are pinned with them, so they survive a restart of the process that holds
+them, and another process can read them by their pins:
+
+| What | Where | Read with |
+| ---- | ----- | --------- |
+| Counters: forwards, ARP and DHCP answers, drops by reason, the masquerade either way, bytes either way, events missed | `map_counters`, per CPU | `ReadPinnedLink`, `ReadPinnedMasquerade`; `Counters.ByName` names them, such as `out_drop_denied` |
+| Connections that peers opened to the guest, with the time of their last packet | `map_flows`, LRU of 4,096 | `ReadPinnedLink` |
+| Connections of guests through the masquerade, with the port and the time of their last packet | `map_nat_in` of the masquerade, LRU of 65,536 | `ReadPinnedMasquerade`, for one link or all |
+| Drops, one event each: the reason, the direction, and the protocol and addresses of the packet | `map_events`, a ring buffer of 64 KiB | `WatchPinnedEvents` |
+
+```mermaid
+flowchart LR
+    subgraph kernel["kernel"]
+        progs["tap_in, guest_out, guest_in"] -- "count" --> counters[("map_counters")]
+        progs -- "a drop, within the budget of the second" --> events[("map_events<br/>ring buffer")]
+        progs -- "track" --> flows[("map_flows")]
+        nat["guest_out, uplink_in"] -- "track" --> natin[("map_nat_in")]
+    end
+    counters --> metrics["flintlock-metrics<br/>Prometheus"]
+    flows --> metrics
+    natin --> metrics
+    counters --> state["flintlockd<br/>GetNetworkState"]
+    flows --> state
+    natin --> state
+    events --> watch["flintlockd<br/>WatchNetworkEvents"]
+```
+
+A link sends at most 256 events a second, so a flood of drops costs a counter
+(`event_skipped`), not a ring buffer; a full buffer counts what it loses
+(`event_lost`). Nobody reading costs nothing but the space. A ring buffer
+hands each event to one reader, so a process with several watchers of a link
+shares one reader among them.
+
 ## Tenancy on one host
 
 A tenant is an address space: a VRF on each host, carried between hosts by

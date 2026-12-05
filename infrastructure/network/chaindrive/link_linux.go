@@ -68,6 +68,12 @@ type Counters struct {
 	NATDrop   uint64
 	NATIn     uint64
 	NATInMiss uint64
+	// Traffic: the bytes that the guest sent and got, and the drop events that the budget
+	// of a second left out or a full ring buffer lost.
+	OutBytes     uint64
+	InBytes      uint64
+	EventSkipped uint64
+	EventLost    uint64
 }
 
 // Link is the link of one microVM, with its programs attached.
@@ -764,6 +770,7 @@ func readCounters(counters *ebpf.Map) (Counters, error) {
 		OutDropFragment: total[14], OutDropProtocol: total[15], OutDropMalformed: total[16],
 		InForward: total[17], InFlow: total[18], InDropProtocol: total[19], InDropMalformed: total[20],
 		NATOut: total[21], NATDrop: total[22], NATIn: total[23], NATInMiss: total[24],
+		OutBytes: total[25], InBytes: total[26], EventSkipped: total[27], EventLost: total[28],
 	}, nil
 }
 

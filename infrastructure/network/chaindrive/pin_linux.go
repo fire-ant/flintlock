@@ -22,7 +22,7 @@ import (
 // change of them, so that a link pinned by another version is not taken over as it is.
 //
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
-var layoutVersion uint64 = 4
+var layoutVersion uint64 = 5
 
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
@@ -37,6 +37,10 @@ const (
 	pinRules    = "map_rules"
 	pinFlows    = "map_flows"
 	pinCounters = "map_counters"
+	// pinEvents is the ring buffer of the drop events of the link, which a watcher reads by
+	// its pin, and pinEventBudget the budget of events of the current second.
+	pinEvents      = "map_events"
+	pinEventBudget = "map_event_budget"
 )
 
 var (
@@ -61,7 +65,9 @@ var afterStage func() error
 
 // pinNames are the names of all the pins of a link.
 func pinNames() []string {
-	return []string{pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinLayout}
+	return []string{
+		pinTapIn, pinGuestOut, pinGuestIn, pinSources, pinRules, pinFlows, pinCounters, pinEvents, pinEventBudget, pinLayout,
+	}
 }
 
 // ListPinned returns the names of the pin directories in root, one for each pinned link, as
@@ -90,10 +96,12 @@ func ListPinned(root string) ([]string, error) {
 // pinnedMaps are the maps of a link with the names of their pins.
 func (l *Link) pinnedMaps() map[string]**ebpf.Map {
 	return map[string]**ebpf.Map{
-		pinSources:  &l.objs.Sources,
-		pinRules:    &l.objs.Rules,
-		pinFlows:    &l.objs.Flows,
-		pinCounters: &l.objs.Counters,
+		pinSources:     &l.objs.Sources,
+		pinRules:       &l.objs.Rules,
+		pinFlows:       &l.objs.Flows,
+		pinCounters:    &l.objs.Counters,
+		pinEvents:      &l.objs.Events,
+		pinEventBudget: &l.objs.EventBudget,
 	}
 }
 
@@ -600,6 +608,7 @@ func (l *Link) upgrade() error {
 
 	replacements := map[string]*ebpf.Map{
 		"sources": l.objs.Sources, "rules": l.objs.Rules, "flows": l.objs.Flows, "counters": l.objs.Counters,
+		"events": l.objs.Events, "event_budget": l.objs.EventBudget,
 	}
 	for name, m := range l.masqueradeMaps() {
 		replacements[name] = m

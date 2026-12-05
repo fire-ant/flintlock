@@ -154,7 +154,45 @@ enum counter {
 	COUNTER_NAT_DROP,
 	COUNTER_NAT_IN,
 	COUNTER_NAT_IN_MISS,
+	// traffic: the bytes that the guest sent and got, and the drop events that
+	// the budget of a second left out or a full ring buffer lost
+	COUNTER_OUT_BYTES,
+	COUNTER_IN_BYTES,
+	COUNTER_EVENT_SKIPPED,
+	COUNTER_EVENT_LOST,
 	COUNTER_MAX,
+};
+
+// The directions of a drop event.
+#define DIRECTION_OUT 0 // what the guest sends
+#define DIRECTION_IN 1  // what the host sends to the guest
+#define DIRECTION_TAP 2 // a frame that the adapter drops before it is IP
+
+// A drop, with the packet when it was IP, for those who watch the link.
+struct drop_event {
+	__u64 time; // bpf_ktime_get_ns
+	__u32 reason; // the counter of the drop
+	__u8 direction;
+	__u8 family; // 0 for a frame that is not IP
+	__u8 protocol;
+	__u8 pad;
+	__u16 sport; // host byte order
+	__u16 dport;
+	__u8 saddr[16];
+	__u8 daddr[16];
+};
+
+// The type of the events in BTF, for the bindings of userspace.
+const struct drop_event *unused_drop_event __attribute__((unused));
+
+// The events of a second that a link sends at most, so that a flood costs a
+// counter and not a ring buffer.
+#define EVENTS_PER_SECOND 256
+
+struct event_budget {
+	__u64 second;
+	__u32 used;
+	__u32 pad;
 };
 
 // The configuration of the link, read-only data of the instance that is
@@ -266,6 +304,20 @@ struct {
 	__type(value, struct counter_values);
 } counters SEC(".maps");
 
+// Drop events, for those who watch the link. Nobody reading costs nothing
+// but the space: a full buffer loses events, and counts them.
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 64 * 1024);
+} events SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct event_budget);
+} event_budget SEC(".maps");
+
 // The masquerade of a network: host-level state, which the links of the
 // network and uplink_in share. The configuration is not frozen, so that the
 // masquerade can change without the links.
@@ -303,6 +355,8 @@ struct nat_target {
 	__u16 guest_port; // host byte order
 	__u16 pad;
 	__u32 primary_ifindex;
+	__u32 pad2;
+	__u64 last_seen; // bpf_ktime_get_ns of the last packet either way
 };
 
 struct {
@@ -326,13 +380,72 @@ struct {
 	__type(value, struct nat_target);
 } nat_in SEC(".maps");
 
-static __always_inline void count(enum counter counter)
+static __always_inline void count_by(enum counter counter, __u64 by)
 {
 	__u32 key = 0;
 	struct counter_values *values = bpf_map_lookup_elem(&counters, &key);
 
 	if (values && counter < COUNTER_MAX)
-		values->values[counter]++;
+		values->values[counter] += by;
+}
+
+static __always_inline void count(enum counter counter)
+{
+	count_by(counter, 1);
+}
+
+// report sends a drop event, if the budget of the second has room. The
+// budget is shared by the CPUs without a lock: a race lets a few more
+// through, which is harmless.
+static __always_inline void report(enum counter reason, __u8 direction, __u8 family, __u8 protocol,
+				   __u16 sport, __u16 dport, const __u8 *saddr, const __u8 *daddr)
+{
+	struct event_budget *budget;
+	struct drop_event *event;
+	__u32 zero = 0;
+	__u64 now = bpf_ktime_get_ns();
+	__u64 second = now / 1000000000ULL;
+
+	budget = bpf_map_lookup_elem(&event_budget, &zero);
+	if (!budget)
+		return;
+
+	if (budget->second != second) {
+		budget->second = second;
+		budget->used = 0;
+	}
+
+	if (budget->used >= EVENTS_PER_SECOND) {
+		count(COUNTER_EVENT_SKIPPED);
+		return;
+	}
+
+	budget->used++;
+
+	event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
+	if (!event) {
+		count(COUNTER_EVENT_LOST);
+		return;
+	}
+
+	event->time = now;
+	event->reason = reason;
+	event->direction = direction;
+	event->family = family;
+	event->protocol = protocol;
+	event->pad = 0;
+	event->sport = sport;
+	event->dport = dport;
+
+	if (saddr && daddr) {
+		__builtin_memcpy(event->saddr, saddr, 16);
+		__builtin_memcpy(event->daddr, daddr, 16);
+	} else {
+		__builtin_memset(event->saddr, 0, 16);
+		__builtin_memset(event->daddr, 0, 16);
+	}
+
+	bpf_ringbuf_submit(event, 0);
 }
 
 // Configuration bytes are read one by one through the volatile object, so
@@ -393,6 +506,7 @@ static __always_inline int bounce(enum counter counter)
 static __always_inline int tap_drop(enum counter counter)
 {
 	count(counter);
+	report(counter, DIRECTION_TAP, 0, 0, 0, 0, NULL, NULL);
 
 	return TC_ACT_SHOT;
 }
@@ -985,9 +1099,16 @@ static __always_inline int parse(struct __sk_buff *skb, struct packet *pkt)
 // ---------------------------------------------------------------------------
 // guest_out: the policy for what the guest sends.
 
-static __always_inline int out_drop(enum counter counter)
+// drop counts and reports a packet that a program drops.
+static __always_inline void drop(enum counter counter, __u8 direction, const struct packet *pkt)
 {
 	count(counter);
+	report(counter, direction, pkt->family, pkt->protocol, pkt->sport, pkt->dport, pkt->saddr, pkt->daddr);
+}
+
+static __always_inline int out_drop(const struct packet *pkt, enum counter counter)
+{
+	drop(counter, DIRECTION_OUT, pkt);
 
 	return NETKIT_DROP_;
 }
@@ -998,6 +1119,7 @@ static __always_inline int out_pass(struct __sk_buff *skb, enum counter counter)
 
 	skb->mark = (skb->mark & ~mask) | (cfg.mark & mask);
 	count(counter);
+	count_by(COUNTER_OUT_BYTES, skb->len);
 
 	return NETKIT_PASS_;
 }
@@ -1076,9 +1198,21 @@ static __always_inline __u16 nat_port(const struct packet *pkt, __be32 guest, __
 	out.guest_port = pkt->sport;
 	out.remote_port = pkt->is_icmp ? 0 : pkt->dport;
 
+	in.protocol = pkt->protocol;
+	in.remote = remote;
+	in.remote_port = out.remote_port;
+
 	found = bpf_map_lookup_elem(&nat_out, &out);
-	if (found)
+	if (found) {
+		struct nat_target *known;
+
+		in.nat_port = *found;
+		known = bpf_map_lookup_elem(&nat_in, &in);
+		if (known)
+			known->last_seen = bpf_ktime_get_ns();
+
 		return *found;
+	}
 
 	if (mc->port_max < mc->port_min || mc->port_min == 0)
 		return 0;
@@ -1086,10 +1220,8 @@ static __always_inline __u16 nat_port(const struct packet *pkt, __be32 guest, __
 	range = (__u32)mc->port_max - mc->port_min + 1;
 	start = bpf_get_prandom_u32() % range;
 
-	in.protocol = pkt->protocol;
-	in.remote = remote;
-	in.remote_port = out.remote_port;
 	target.guest = guest;
+	target.last_seen = bpf_ktime_get_ns();
 	target.guest_port = pkt->sport;
 	target.primary_ifindex = cfg.primary_ifindex;
 
@@ -1161,7 +1293,7 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 
 	// Only what can be mapped back: TCP, UDP and echo requests, whole.
 	if (pkt->fragment || !pkt->has_ports || (pkt->is_icmp && pkt->icmp_type != ICMP_ECHO_REQUEST_)) {
-		count(COUNTER_NAT_DROP);
+		drop(COUNTER_NAT_DROP, DIRECTION_OUT, pkt);
 		return NETKIT_DROP_;
 	}
 
@@ -1169,12 +1301,13 @@ static __always_inline int masquerade(struct __sk_buff *skb, struct packet *pkt)
 	if (!port ||
 	    rewrite(skb, pkt, sizeof(struct ethhdr) + 12, guest, mc->address,
 		    pkt->protocol == IPPROTO_ICMP ? pkt->l4_offset + 4 : pkt->l4_offset, pkt->sport, port) < 0) {
-		count(COUNTER_NAT_DROP);
+		drop(COUNTER_NAT_DROP, DIRECTION_OUT, pkt);
 		return NETKIT_DROP_;
 	}
 
 	skb->mark = (skb->mark & ~cfg.mark_mask) | (cfg.mark & cfg.mark_mask);
 	count(COUNTER_NAT_OUT);
+	count_by(COUNTER_OUT_BYTES, skb->len);
 
 	return bpf_redirect_neigh(mc->uplink_ifindex, NULL, 0, 0);
 }
@@ -1349,16 +1482,16 @@ int guest_out(struct __sk_buff *skb)
 
 	ret = parse(skb, &pkt);
 	if (ret == -1)
-		return out_drop(COUNTER_OUT_DROP_PROTOCOL);
+		return out_drop(&pkt, COUNTER_OUT_DROP_PROTOCOL);
 	if (ret < 0)
-		return out_drop(COUNTER_OUT_DROP_MALFORMED);
+		return out_drop(&pkt, COUNTER_OUT_DROP_MALFORMED);
 
 	lpm_key(&key, pkt.family, pkt.saddr);
 	if (!bpf_map_lookup_elem(&sources, &key))
-		return out_drop(COUNTER_OUT_DROP_SOURCE);
+		return out_drop(&pkt, COUNTER_OUT_DROP_SOURCE);
 
 	if (pkt.source_route)
-		return out_drop(COUNTER_OUT_DROP_PROTOCOL);
+		return out_drop(&pkt, COUNTER_OUT_DROP_PROTOCOL);
 
 	// An ICMP error, such as packet too big from a guest that routes a
 	// prefix, is checked as the packet that it answers, which must also be
@@ -1367,22 +1500,22 @@ int guest_out(struct __sk_buff *skb)
 	if (is_icmp_error(&pkt) && quoted_packet(skb, &pkt) == 0) {
 		lpm_key(&key, pkt.family, pkt.saddr);
 		if (!bpf_map_lookup_elem(&sources, &key))
-			return out_drop(COUNTER_OUT_DROP_SOURCE);
+			return out_drop(&pkt, COUNTER_OUT_DROP_SOURCE);
 	}
 
 	lpm_key(&key, pkt.family, pkt.daddr);
 	rule = bpf_map_lookup_elem(&rules, &key);
 	if (!rule)
-		return out_drop(COUNTER_OUT_DROP_DENIED);
+		return out_drop(&pkt, COUNTER_OUT_DROP_DENIED);
 
 	if (rule->action == ACTION_BLOCK)
-		return out_drop(COUNTER_OUT_DROP_BLOCKED);
+		return out_drop(&pkt, COUNTER_OUT_DROP_BLOCKED);
 
 	if (rule->action == ACTION_ALLOW) {
 		if (rule->nports == 0)
 			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
 		if (pkt.fragment)
-			return out_drop(COUNTER_OUT_DROP_FRAGMENT);
+			return out_drop(&pkt, COUNTER_OUT_DROP_FRAGMENT);
 		if (pkt.has_ports && !pkt.is_icmp && port_allowed(rule, pkt.protocol, pkt.dport))
 			return out_forward(skb, &pkt, COUNTER_OUT_PASS);
 		reason = COUNTER_OUT_DROP_PORT;
@@ -1393,7 +1526,7 @@ int guest_out(struct __sk_buff *skb)
 	if (is_reply(&pkt))
 		return out_pass(skb, COUNTER_OUT_PASS_REPLY);
 
-	return out_drop(reason);
+	return out_drop(&pkt, reason);
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,11 +1573,11 @@ int guest_in(struct __sk_buff *skb)
 
 	ret = parse(skb, &pkt);
 	if (ret == -1) {
-		count(COUNTER_IN_DROP_PROTOCOL);
+		drop(COUNTER_IN_DROP_PROTOCOL, DIRECTION_IN, &pkt);
 		return NETKIT_DROP_;
 	}
 	if (ret < 0) {
-		count(COUNTER_IN_DROP_MALFORMED);
+		drop(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, &pkt);
 		return NETKIT_DROP_;
 	}
 
@@ -1455,11 +1588,12 @@ int guest_in(struct __sk_buff *skb)
 	eth.h_proto = skb->protocol;
 
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0) {
-		count(COUNTER_IN_DROP_MALFORMED);
+		drop(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, &pkt);
 		return NETKIT_DROP_;
 	}
 
 	count(COUNTER_IN_FORWARD);
+	count_by(COUNTER_IN_BYTES, skb->len);
 
 	// netkit has set the device of the packet to the peer, so the tap
 	// resolves in the namespace of the microVM.
@@ -1479,11 +1613,13 @@ int dev_in(struct __sk_buff *skb)
 	if (skb->vlan_present || skb->protocol == bpf_htons(ETH_P_8021Q) ||
 	    skb->protocol == bpf_htons(ETH_P_8021AD)) {
 		count(COUNTER_IN_DROP_PROTOCOL);
+		report(COUNTER_IN_DROP_PROTOCOL, DIRECTION_IN, 0, 0, 0, 0, NULL, NULL);
 		return TC_ACT_SHOT;
 	}
 
 	if (cfg.outer_l2) {
 		count(COUNTER_IN_FORWARD);
+		count_by(COUNTER_IN_BYTES, skb->len);
 		return bpf_redirect(cfg.tap_ifindex, 0);
 	}
 
@@ -1491,6 +1627,7 @@ int dev_in(struct __sk_buff *skb)
 	// that tap_in gives in its answers.
 	if (skb->protocol != bpf_htons(ETH_P_IP) && skb->protocol != bpf_htons(ETH_P_IPV6)) {
 		count(COUNTER_IN_DROP_PROTOCOL);
+		report(COUNTER_IN_DROP_PROTOCOL, DIRECTION_IN, 0, 0, 0, 0, NULL, NULL);
 		return TC_ACT_SHOT;
 	}
 
@@ -1500,10 +1637,12 @@ int dev_in(struct __sk_buff *skb)
 
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) < 0) {
 		count(COUNTER_IN_DROP_MALFORMED);
+		report(COUNTER_IN_DROP_MALFORMED, DIRECTION_IN, 0, 0, 0, 0, NULL, NULL);
 		return TC_ACT_SHOT;
 	}
 
 	count(COUNTER_IN_FORWARD);
+	count_by(COUNTER_IN_BYTES, skb->len);
 
 	return bpf_redirect(cfg.tap_ifindex, 0);
 }
@@ -1545,6 +1684,8 @@ int uplink_in(struct __sk_buff *skb)
 		target = bpf_map_lookup_elem(&nat_in, &in);
 		if (target) {
 			__be32 guest = target->guest;
+
+			target->last_seen = bpf_ktime_get_ns();
 			__u16 guest_port = target->guest_port;
 			__u32 primary = target->primary_ifindex;
 

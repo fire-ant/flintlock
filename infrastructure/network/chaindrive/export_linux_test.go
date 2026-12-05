@@ -69,8 +69,8 @@ func (p *Programs) Run(program string, frame []byte) (uint32, []byte, error) {
 	return verdict, out, nil
 }
 
-// Flow is a connection that a peer opened to the guest.
-type Flow struct {
+// TestFlow is a connection that a peer opened to the guest, as tests give it.
+type TestFlow struct {
 	Protocol  uint8
 	Guest     netip.Addr
 	GuestPort uint16
@@ -78,7 +78,7 @@ type Flow struct {
 	PeerPort  uint16
 }
 
-func (f Flow) key() linkbpfFlowKey {
+func (f TestFlow) key() linkbpfFlowKey {
 	key := linkbpfFlowKey{
 		Protocol: f.Protocol, GuestPort: f.GuestPort, PeerPort: f.PeerPort,
 		Guest: f.Guest.As16(), Peer: f.Peer.As16(),
@@ -97,12 +97,12 @@ func (f Flow) key() linkbpfFlowKey {
 }
 
 // SetFlow records a flow as last seen at a monotonic time in nanoseconds.
-func (p *Programs) SetFlow(flow Flow, seenNs uint64) error {
+func (p *Programs) SetFlow(flow TestFlow, seenNs uint64) error {
 	return p.link.objs.Flows.Update(flow.key(), seenNs, ebpf.UpdateAny)
 }
 
 // HasFlow reports if a flow is recorded.
-func (p *Programs) HasFlow(flow Flow) bool {
+func (p *Programs) HasFlow(flow TestFlow) bool {
 	var seen uint64
 
 	return p.link.objs.Flows.Lookup(flow.key(), &seen) == nil

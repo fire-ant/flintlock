@@ -15,7 +15,29 @@ import (
 
 type linkbpfCounterValues struct {
 	_      structs.HostLayout
-	Values [25]uint64
+	Values [29]uint64
+}
+
+type linkbpfDropEvent struct {
+	_         structs.HostLayout
+	Time      uint64
+	Reason    uint32
+	Direction uint8
+	Family    uint8
+	Protocol  uint8
+	Pad       uint8
+	Sport     uint16
+	Dport     uint16
+	Saddr     [16]uint8
+	Daddr     [16]uint8
+	_         [4]byte
+}
+
+type linkbpfEventBudget struct {
+	_      structs.HostLayout
+	Second uint64
+	Used   uint32
+	Pad    uint32
 }
 
 type linkbpfFlowKey struct {
@@ -95,6 +117,8 @@ type linkbpfNatTarget struct {
 	GuestPort      uint16
 	Pad            uint16
 	PrimaryIfindex uint32
+	Pad2           uint32
+	LastSeen       uint64
 }
 
 type linkbpfRule struct {
@@ -115,19 +139,22 @@ type linkbpfRule struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	linkbpfMapCounters   = "counters"
-	linkbpfMapFlows      = "flows"
-	linkbpfMapMasqConfig = "masq_config"
-	linkbpfMapNatIn      = "nat_in"
-	linkbpfMapNatOut     = "nat_out"
-	linkbpfMapRules      = "rules"
-	linkbpfMapSources    = "sources"
-	linkbpfProgDevIn     = "dev_in"
-	linkbpfProgGuestIn   = "guest_in"
-	linkbpfProgGuestOut  = "guest_out"
-	linkbpfProgTapIn     = "tap_in"
-	linkbpfProgUplinkIn  = "uplink_in"
-	linkbpfVarCfg        = "cfg"
+	linkbpfMapCounters        = "counters"
+	linkbpfMapEventBudget     = "event_budget"
+	linkbpfMapEvents          = "events"
+	linkbpfMapFlows           = "flows"
+	linkbpfMapMasqConfig      = "masq_config"
+	linkbpfMapNatIn           = "nat_in"
+	linkbpfMapNatOut          = "nat_out"
+	linkbpfMapRules           = "rules"
+	linkbpfMapSources         = "sources"
+	linkbpfProgDevIn          = "dev_in"
+	linkbpfProgGuestIn        = "guest_in"
+	linkbpfProgGuestOut       = "guest_out"
+	linkbpfProgTapIn          = "tap_in"
+	linkbpfProgUplinkIn       = "uplink_in"
+	linkbpfVarCfg             = "cfg"
+	linkbpfVarUnusedDropEvent = "unused_drop_event"
 )
 
 // loadLinkbpf returns the embedded CollectionSpec for linkbpf.
@@ -183,20 +210,23 @@ type linkbpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfMapSpecs struct {
-	Counters   *ebpf.MapSpec `ebpf:"counters"`
-	Flows      *ebpf.MapSpec `ebpf:"flows"`
-	MasqConfig *ebpf.MapSpec `ebpf:"masq_config"`
-	NatIn      *ebpf.MapSpec `ebpf:"nat_in"`
-	NatOut     *ebpf.MapSpec `ebpf:"nat_out"`
-	Rules      *ebpf.MapSpec `ebpf:"rules"`
-	Sources    *ebpf.MapSpec `ebpf:"sources"`
+	Counters    *ebpf.MapSpec `ebpf:"counters"`
+	EventBudget *ebpf.MapSpec `ebpf:"event_budget"`
+	Events      *ebpf.MapSpec `ebpf:"events"`
+	Flows       *ebpf.MapSpec `ebpf:"flows"`
+	MasqConfig  *ebpf.MapSpec `ebpf:"masq_config"`
+	NatIn       *ebpf.MapSpec `ebpf:"nat_in"`
+	NatOut      *ebpf.MapSpec `ebpf:"nat_out"`
+	Rules       *ebpf.MapSpec `ebpf:"rules"`
+	Sources     *ebpf.MapSpec `ebpf:"sources"`
 }
 
 // linkbpfVariableSpecs contains global variables before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type linkbpfVariableSpecs struct {
-	Cfg *ebpf.VariableSpec `ebpf:"cfg"`
+	Cfg             *ebpf.VariableSpec `ebpf:"cfg"`
+	UnusedDropEvent *ebpf.VariableSpec `ebpf:"unused_drop_event"`
 }
 
 // linkbpfObjects contains all objects after they have been loaded into the kernel.
@@ -219,18 +249,22 @@ func (o *linkbpfObjects) Close() error {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfMaps struct {
-	Counters   *ebpf.Map `ebpf:"counters"`
-	Flows      *ebpf.Map `ebpf:"flows"`
-	MasqConfig *ebpf.Map `ebpf:"masq_config"`
-	NatIn      *ebpf.Map `ebpf:"nat_in"`
-	NatOut     *ebpf.Map `ebpf:"nat_out"`
-	Rules      *ebpf.Map `ebpf:"rules"`
-	Sources    *ebpf.Map `ebpf:"sources"`
+	Counters    *ebpf.Map `ebpf:"counters"`
+	EventBudget *ebpf.Map `ebpf:"event_budget"`
+	Events      *ebpf.Map `ebpf:"events"`
+	Flows       *ebpf.Map `ebpf:"flows"`
+	MasqConfig  *ebpf.Map `ebpf:"masq_config"`
+	NatIn       *ebpf.Map `ebpf:"nat_in"`
+	NatOut      *ebpf.Map `ebpf:"nat_out"`
+	Rules       *ebpf.Map `ebpf:"rules"`
+	Sources     *ebpf.Map `ebpf:"sources"`
 }
 
 func (m *linkbpfMaps) Close() error {
 	return _LinkbpfClose(
 		m.Counters,
+		m.EventBudget,
+		m.Events,
 		m.Flows,
 		m.MasqConfig,
 		m.NatIn,
@@ -244,7 +278,8 @@ func (m *linkbpfMaps) Close() error {
 //
 // It can be passed to loadLinkbpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type linkbpfVariables struct {
-	Cfg *ebpf.Variable `ebpf:"cfg"`
+	Cfg             *ebpf.Variable `ebpf:"cfg"`
+	UnusedDropEvent *ebpf.Variable `ebpf:"unused_drop_event"`
 }
 
 // linkbpfPrograms contains all programs after they have been loaded into the kernel.

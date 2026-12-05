@@ -293,7 +293,7 @@ func TestGuestOut_icmpErrors(t *testing.T) {
 	now := monotonicNs(t)
 	peer := netip.MustParseAddr("8.8.8.8")
 
-	for _, flow := range []chaindrive.Flow{
+	for _, flow := range []chaindrive.TestFlow{
 		{Protocol: protoTCP, Guest: netip.MustParseAddr("10.1.0.5"), GuestPort: 7000, Peer: peer, PeerPort: 40000},
 		{Protocol: protoTCP, Guest: netip.MustParseAddr("10.244.1.7"), GuestPort: 7000, Peer: peer, PeerPort: 40000},
 		{Protocol: protoICMP, Guest: netip.MustParseAddr("10.1.0.5"), GuestPort: 7, Peer: peer, PeerPort: 7},
@@ -372,13 +372,13 @@ func TestGuestOut_replies(t *testing.T) {
 	guest, peer := netip.MustParseAddr("10.1.0.5"), netip.MustParseAddr("8.8.8.8")
 	now := monotonicNs(t)
 
-	tcpFlow := chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000, Peer: peer, PeerPort: 40000}
-	udpFlow := chaindrive.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53, Peer: peer, PeerPort: 40001}
-	echoFlow := chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 7, Peer: peer, PeerPort: 7}
-	metadataFlow := chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	tcpFlow := chaindrive.TestFlow{Protocol: protoTCP, Guest: guest, GuestPort: 7000, Peer: peer, PeerPort: 40000}
+	udpFlow := chaindrive.TestFlow{Protocol: protoUDP, Guest: guest, GuestPort: 53, Peer: peer, PeerPort: 40001}
+	echoFlow := chaindrive.TestFlow{Protocol: protoICMP, Guest: guest, GuestPort: 7, Peer: peer, PeerPort: 7}
+	metadataFlow := chaindrive.TestFlow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: netip.MustParseAddr("169.254.169.254"), PeerPort: 80}
 
-	for _, flow := range []chaindrive.Flow{tcpFlow, udpFlow, echoFlow, metadataFlow} {
+	for _, flow := range []chaindrive.TestFlow{tcpFlow, udpFlow, echoFlow, metadataFlow} {
 		gt.Expect(programs.SetFlow(flow, now)).To(g.Succeed())
 	}
 
@@ -427,7 +427,7 @@ func TestGuestIn(t *testing.T) {
 	gt.Expect(out[6:12]).To(g.BeEquivalentTo(chaindrive.GatewayMAC))
 
 	guest, peer := netip.MustParseAddr("10.1.0.5"), netip.MustParseAddr("8.8.8.8")
-	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	gt.Expect(programs.HasFlow(chaindrive.TestFlow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: peer, PeerPort: 40000})).To(g.BeTrue(), "a SYN opens a flow")
 
 	runCases(t, programs, chaindrive.GuestIn, []frameCase{
@@ -439,13 +439,13 @@ func TestGuestIn(t *testing.T) {
 		{"ARP", ethFrame(zeroMAC, zeroMAC, etherTypeARP, arpPacket(1, zeroMAC, "10.1.0.1", "10.1.0.5")), netkitDrop},
 	})
 
-	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
+	gt.Expect(programs.HasFlow(chaindrive.TestFlow{Protocol: protoTCP, Guest: guest, GuestPort: 7000,
 		Peer: peer, PeerPort: 40005})).To(g.BeFalse(), "an ACK does not open a flow")
-	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoUDP, Guest: guest, GuestPort: 53,
+	gt.Expect(programs.HasFlow(chaindrive.TestFlow{Protocol: protoUDP, Guest: guest, GuestPort: 53,
 		Peer: peer, PeerPort: 40001})).To(g.BeTrue(), "a datagram opens a flow")
-	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 9,
+	gt.Expect(programs.HasFlow(chaindrive.TestFlow{Protocol: protoICMP, Guest: guest, GuestPort: 9,
 		Peer: peer, PeerPort: 9})).To(g.BeTrue(), "an echo request opens a flow")
-	gt.Expect(programs.HasFlow(chaindrive.Flow{Protocol: protoICMP, Guest: guest, GuestPort: 11,
+	gt.Expect(programs.HasFlow(chaindrive.TestFlow{Protocol: protoICMP, Guest: guest, GuestPort: 11,
 		Peer: peer, PeerPort: 11})).To(g.BeFalse(), "an echo reply does not open a flow")
 }
 
