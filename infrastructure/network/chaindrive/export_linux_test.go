@@ -29,7 +29,7 @@ func LoadPrograms(spec Spec, tapIndex, peerIndex int) (*Programs, error) {
 	}
 
 	l := &Link{spec: spec, rules: rules, tapIndex: tapIndex, peerIndex: peerIndex}
-	if err := l.load(); err != nil {
+	if err := l.load(nil); err != nil {
 		return nil, err
 	}
 
@@ -236,6 +236,16 @@ func SetLayoutVersion(version uint64) func() {
 	layoutVersion = version
 
 	return func() { layoutVersion = old }
+}
+
+// LayoutVersion returns the layout version that links are pinned with.
+func LayoutVersion() uint64 {
+	return layoutVersion
+}
+
+// FlowsSince returns the first layout whose flows a replacement carries over.
+func FlowsSince() uint64 {
+	return flowsSince
 }
 
 // SetProgramVersion makes the programs of links that are created or adopted after it

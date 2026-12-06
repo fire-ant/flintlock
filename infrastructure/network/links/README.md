@@ -821,11 +821,17 @@ Pinning is split between the two packages:
 - **The NAT table is shared**: one LRU table of 65,536 connections for every
   guest of the masquerade, with no quota for each guest and no timeouts. A
   guest that opens many connections pushes out the oldest of the others.
-- **Upgrades are tested within chaindrive**, with programs of another version
-  made by a test seam, not with two real builds of flintlockd.
-- **A replacement loses the flows** of the old instance: replies to
-  connections that the guest opened before it may be dropped, under an egress
-  policy that passes only replies.
+- **Upgrades are tested with two real builds** in `TestE2EUpgrade`, from
+  layout 10 to 11 and back, for routed links only. Bridged links, the
+  masquerade and a crash during a replacement are tested within chaindrive,
+  with a test seam for another version; an upgrade of the uplink filter is not
+  tested.
+- **A replacement keeps the flows** of the old instance by sharing its flow
+  maps, when the instance has a layout from 6 to that of the build: a guest
+  that gets replies only keeps its connections. A build before this one, or a
+  replacement of a newer layout, starts with no flows, and the peer of a
+  connection on which the guest only waits cannot reach it until the guest
+  sends on it again.
 - **A link that is gone under a running microVM**, such as one an operator
   deleted, is built again in a new namespace, but the VMM stays on the tap of
   the old one until the microVM is created again.

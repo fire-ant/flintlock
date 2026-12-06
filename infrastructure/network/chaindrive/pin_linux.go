@@ -24,6 +24,15 @@ import (
 //nolint:gochecknoglobals // a variable so that tests can pin a link of another version
 var layoutVersion uint64 = 11
 
+// flowsSince is the first layout whose flow maps, flows and out_flows, have the keys, values
+// and meaning that this version gives them: a flow_key, and the time that the flow was last
+// seen, by bpf_ktime_get_ns. A replacement of a link pinned at a layout from flowsSince to
+// layoutVersion carries its flows over, so that a guest that takes replies only keeps its
+// connections. Raise it with any change of the flow maps.
+//
+//nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
+var flowsSince uint64 = 6
+
 // The names of the pins of a link in its pin directory (ADR 1439). bpffs refuses names
 // with a dot.
 const (
@@ -250,8 +259,9 @@ func (l *Link) unpin() error {
 //   - A link that is not completely pinned, or pinned at another layout, gets a new instance
 //     of the programs and maps, make before break: the new programs are attached in front
 //     of the old ones and pinned beside them, and then take the place of their pins, which
-//     releases the old ones. The state of the old maps, such as the flows of the guest, is
-//     lost.
+//     releases the old ones. The new instance shares the flow maps of the old one when their
+//     layout has them as this version does (flowsSince): the state of the other old maps,
+//     such as the limits, is lost.
 //   - A link whose devices, routes, frozen configuration or maps are not what spec describes
 //     is refused, and left as it is.
 //
@@ -447,7 +457,7 @@ func (l *Link) replace(netns *os.File) error {
 		return fmt.Errorf("%w: %w", errAdopt, err)
 	}
 
-	if err := l.load(); err != nil {
+	if err := l.loadWithFlows(); err != nil {
 		return err
 	}
 
@@ -471,6 +481,65 @@ func (l *Link) replace(netns *os.File) error {
 	}
 
 	return promote(l.spec.PinDir)
+}
+
+// carriesFlows reports whether a replacement carries over the flows of the instance pinned in
+// the pin directory: one that is completely pinned at a layout whose flow maps this version
+// reads. A newer layout may have changed them.
+func (l *Link) carriesFlows() (bool, error) {
+	version, err := readLayoutVersion(l.spec.PinDir)
+	if errors.Is(err, errPartial) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return version >= flowsSince && version <= layoutVersion, nil
+}
+
+// loadWithFlows loads a new instance that keeps the flow maps of the pinned one, when this
+// version reads them: the old and the new programs share the flows, so the connections of a
+// guest that takes replies only live through the replacement. Without them, the new instance
+// drops what the peer of a connection sends until the guest sends on it again, and a guest
+// that waits on the peer never does. Flow maps that do not match what their layout says
+// are left behind, with their flows.
+func (l *Link) loadWithFlows() error {
+	carry, err := l.carriesFlows()
+	if err != nil {
+		return err
+	}
+
+	shared := map[string]*ebpf.Map{}
+
+	defer func() {
+		for _, m := range shared {
+			m.Close()
+		}
+	}()
+
+	if carry {
+		for pin, name := range map[string]string{pinFlows: "flows", pinOutFlows: "out_flows"} {
+			m, err := ebpf.LoadPinnedMap(filepath.Join(l.spec.PinDir, pin), nil)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			if err != nil {
+				return fmt.Errorf("loading the pinned %s: %w", pin, err)
+			}
+
+			shared[name] = m
+		}
+	}
+
+	err = l.load(shared)
+	if errors.Is(err, ebpf.ErrMapIncompatible) && len(shared) > 0 {
+		err = l.load(nil)
+	}
+
+	return err
 }
 
 // staleWait is how long detachStale waits for the kernel to free released links.

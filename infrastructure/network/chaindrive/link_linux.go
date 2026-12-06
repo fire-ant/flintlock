@@ -222,7 +222,7 @@ func Create(spec Spec) (*Link, error) {
 
 	undo = append(undo, func() error { return l.deleteTap() })
 
-	if err := l.load(); err != nil {
+	if err := l.load(nil); err != nil {
 		return nil, err
 	}
 
@@ -620,13 +620,25 @@ func (l *Link) masqueradeMaps() map[string]*ebpf.Map {
 	return l.spec.Masquerade.sharedMaps()
 }
 
-func (l *Link) load() error {
+// load loads the programs and maps of the link. The programs use the maps of shared, by
+// their names in the programs, in place of new ones, as they use those of the masquerade.
+func (l *Link) load(shared map[string]*ebpf.Map) error {
 	spec, err := l.collectionSpec()
 	if err != nil {
 		return err
 	}
 
-	if err := spec.LoadAndAssign(&l.objs, &ebpf.CollectionOptions{MapReplacements: l.masqueradeMaps()}); err != nil {
+	replacements := l.masqueradeMaps()
+	if len(shared) > 0 {
+		replacements = maps.Clone(replacements)
+		if replacements == nil {
+			replacements = map[string]*ebpf.Map{}
+		}
+
+		maps.Copy(replacements, shared)
+	}
+
+	if err := spec.LoadAndAssign(&l.objs, &ebpf.CollectionOptions{MapReplacements: replacements}); err != nil {
 		return fmt.Errorf("loading programs: %w", err)
 	}
 

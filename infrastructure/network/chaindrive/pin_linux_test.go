@@ -2,11 +2,14 @@ package chaindrive_test
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -198,6 +201,106 @@ func TestLink_adoptReplacesAnotherLayout(t *testing.T) {
 	gt.Expect(again.Check()).To(g.Succeed())
 	gt.Expect(again.Delete()).To(g.Succeed())
 	expectNothingLeft(t, guest.netns, guest.spec)
+}
+
+// TestLink_replacementCarriesFlows replaces the link of a guest that takes replies only
+// while it has a connection open, and checks that the peer can send on it first: the new
+// instance shares the flow maps of the old one. A link pinned at a layout newer than this
+// version gets new flow maps, as this version may not read its own, and the peer cannot.
+func TestLink_replacementCarriesFlows(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	requireKernel(t)
+
+	older := chaindrive.LayoutVersion() - 1
+	g.NewWithT(t).Expect(older).To(g.BeNumerically(">=", chaindrive.FlowsSince()))
+
+	for _, tc := range []struct {
+		name    string
+		pinned  uint64
+		carried bool
+		// The cases share a network namespace, so each has its own VRF and guest.
+		vrf   string
+		table uint32
+		guest string
+	}{
+		{name: "older layout", pinned: older, carried: true, vrf: "vrf-a", table: 10, guest: "nkvm1"},
+		{name: "newer layout", pinned: chaindrive.LayoutVersion() + 1, vrf: "vrf-b", table: 11, guest: "nkvm2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gt := g.NewWithT(t)
+
+			addVRF(t, tc.vrf, tc.table, serviceIPv4)
+			listener := listenVRF(t, tc.vrf, "tcp", serviceIPv4+":7")
+
+			accepted := make(chan net.Conn, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err == nil {
+					accepted <- conn
+				}
+			}()
+
+			spec := guestSpec(tc.guest, tc.vrf, "10.1.0.5")
+			spec.PinDir = filepath.Join(pinRoot(t), tc.guest)
+			spec.IngressRepliesOnly = true
+
+			restore := chaindrive.SetLayoutVersion(tc.pinned)
+			guest := newVM(t, spec)
+			restore()
+
+			conn, err := guest.dial("tcp", "10.1.0.5", serviceIPv4+":7")
+			gt.Expect(err).NotTo(g.HaveOccurred())
+			defer conn.Close()
+
+			peer := <-accepted
+			defer peer.Close()
+
+			// The guest opens the connection and the peer answers, through the old instance.
+			gt.Expect(sendOver(conn, peer, "hello")).To(g.Succeed())
+			gt.Expect(sendOver(peer, conn, "hello back")).To(g.Succeed())
+
+			gt.Expect(guest.link.Close()).To(g.Succeed())
+			spec.Namespace = guest.spec.Namespace
+
+			replaced, err := chaindrive.Adopt(spec)
+			gt.Expect(err).NotTo(g.HaveOccurred())
+			defer replaced.Delete()
+
+			// The peer sends first, through the new instance.
+			err = sendOver(peer, conn, "after the replacement")
+			if tc.carried {
+				gt.Expect(err).NotTo(g.HaveOccurred(), "the peer reaches the guest on its connection")
+			} else {
+				gt.Expect(err).To(g.HaveOccurred(), "the new instance has no flows of a newer layout")
+			}
+		})
+	}
+}
+
+// sendOver writes a message on one end of a connection and reads it on the other, within a
+// second.
+func sendOver(from, to net.Conn, message string) error {
+	if _, err := from.Write([]byte(message)); err != nil {
+		return err
+	}
+
+	if err := to.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+
+	buf := make([]byte, len(message))
+	if _, err := io.ReadFull(to, buf); err != nil {
+		return err
+	}
+
+	if string(buf) != message {
+		return fmt.Errorf("read %q, want %q", buf, message)
+	}
+
+	return nil
 }
 
 // programsOn counts the programs on a hook of a device.
