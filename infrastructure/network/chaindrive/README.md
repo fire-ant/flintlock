@@ -287,7 +287,10 @@ sequenceDiagram
   and drops what is not a reply.
 - **State.** `nat_out` and `nat_in` are LRU hash maps of 65,536
   connections, shared by the links and the masquerade, and pinned with the
-  masquerade, so connections live through a restart of flintlockd. `Forget`,
+  masquerade, so connections live through a restart of flintlockd, and
+  through an upgrade that changes the layout of the masquerade: the new one
+  is attached in front of the old one and shares its NAT and port forward
+  maps, from the layouts that `masqueradeState` names. `Forget`,
   or `ForgetPinned` with the pins alone, drops the connections of a link
   before the link goes, so a late reply cannot reach a guest that gets the
   address later. The tag of a program leaves out its maps, so the adoption

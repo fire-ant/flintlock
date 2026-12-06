@@ -238,6 +238,20 @@ func SetLayoutVersion(version uint64) func() {
 	return func() { layoutVersion = old }
 }
 
+// SetMasqueradeLayoutVersion sets the layout version that masquerades are pinned with and
+// taken over at, and returns a function that sets it back.
+func SetMasqueradeLayoutVersion(version uint64) func() {
+	old := masqueradeLayoutVersion
+	masqueradeLayoutVersion = version
+
+	return func() { masqueradeLayoutVersion = old }
+}
+
+// MasqueradeLayoutVersion returns the layout version that masquerades are pinned with.
+func MasqueradeLayoutVersion() uint64 {
+	return masqueradeLayoutVersion
+}
+
 // LayoutVersion returns the layout version that links are pinned with.
 func LayoutVersion() uint64 {
 	return layoutVersion

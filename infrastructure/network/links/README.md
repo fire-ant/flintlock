@@ -817,7 +817,9 @@ Pinning is split between the two packages:
   built; if it changes, the network needs `masquerade=UPLINK@ADDRESS` or a
   restart of flintlockd, and connections through the old address are lost.
   A masquerade that is built again, as after its uplink was made again, has
-  new maps, and the guests that are adopted after it use them.
+  new maps, and the guests that are adopted after it use them. One built
+  again over a masquerade of an older layout, as an upgrade does, shares its
+  NAT and port forward maps, make before break, so its connections stay.
 - **The NAT table is shared**: one LRU table of 65,536 connections for every
   guest of the masquerade, with no quota for each guest and no timeouts. A
   guest that opens many connections pushes out the oldest of the others.
@@ -871,7 +873,7 @@ Pinning is split between the two packages:
 | ---- | ------------- |
 | `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; shared addresses and routed prefixes; the egress policy of the spec on attach, update and adoption; the state of a link and its drops, to two watchers that share one reader; in a network and mount namespace of their own, with a bpffs of their own; an IPv4 guest refused on a routed network without a gateway, an IPv6 one attached, and a recorded IPv4 link adopted |
 | `chaindrive/observe_integration_linux_test.go` | drop events with their reason and addresses, flows, bytes either way, the budget of events under a flood, and the connections of a guest through the masquerade with their idle times, all read from the pins |
-| `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, and destinations that the VRF routes staying in it |
+| `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, connections through a masquerade built again over an older layout and lost over a newer one, and destinations that the VRF routes staying in it |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |
 | `internal/command/run/sweep_test.go` | the sweep keeps microVMs marked deleted, and sweeps nothing when the list fails |
 | `learn_linux_test.go`, `learn_internal_linux_test.go` | the learner against a guest played on the tap of its link: it learns, refuses the infrastructure and the addresses of other guests, and learns for an adopted link; the addresses never bound, the probe window, the retry and the caps |

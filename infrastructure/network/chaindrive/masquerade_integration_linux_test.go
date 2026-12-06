@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -559,6 +560,98 @@ func TestLink_masqueradeLeavesTheVRF(t *testing.T) {
 	}
 
 	gt.Expect(guest.counters().NATOut).To(g.BeZero())
+}
+
+// TestMasquerade_rebuiltKeepsConnections builds the masquerade again over one pinned at an
+// older layout, as an upgrade that changes the masquerade does: it shares the maps of the
+// connections, so a connection of a guest through it, and the link that translates it, keep
+// working.
+func TestMasquerade_rebuiltKeepsConnections(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	shared, err := rebuildUnder(t, chaindrive.MasqueradeLayoutVersion()-1)
+	g.NewWithT(t).Expect(shared).To(g.BeTrue(), "the NAT maps are the ones before")
+	g.NewWithT(t).Expect(err).NotTo(g.HaveOccurred(), "the connection through the masquerade built again")
+}
+
+// TestMasquerade_rebuiltOverANewerLayout builds the masquerade again over one pinned at a
+// newer layout, whose maps this version may not read: it gets new maps, and the connection
+// of a guest through the old one is lost.
+func TestMasquerade_rebuiltOverANewerLayout(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	shared, err := rebuildUnder(t, chaindrive.MasqueradeLayoutVersion()+1)
+	g.NewWithT(t).Expect(shared).To(g.BeFalse(), "new NAT maps")
+	g.NewWithT(t).Expect(err).To(g.HaveOccurred(), "the connection through the masquerade built again")
+}
+
+// rebuildUnder pins a masquerade at a layout, opens a connection of a guest through it, and
+// builds the masquerade again at the layout of this version. It checks that the masquerade
+// was built again, with one program on the uplink, and returns whether the NAT maps are the
+// ones before, and the error of the connection after it.
+func rebuildUnder(t *testing.T, layout uint64) (bool, error) {
+	t.Helper()
+
+	requireKernel(t)
+	gt := g.NewWithT(t)
+
+	addVRF(t, "vrf-a", 10)
+	newInternet(t)
+
+	spec := chaindrive.MasqueradeSpec{
+		Uplink: "up0", Address: netip.MustParseAddr(uplinkHost), VRF: "vrf-a", PinDir: filepath.Join(pinRoot(t), "_masquerade"),
+	}
+
+	restore := chaindrive.SetMasqueradeLayoutVersion(layout)
+	m, err := chaindrive.NewMasquerade(spec)
+	restore()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	guest := newVM(t, masqueradeSpec("nkvm1", "10.1.0.5", m))
+
+	conn, err := guest.dial("tcp", "", internetServer+":7")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(exchange(conn, 1024)).To(g.Succeed())
+
+	config, natIn := pinnedMapID(t, spec.PinDir, "map_masq_config"), pinnedMapID(t, spec.PinDir, "map_nat_in")
+	gt.Expect(m.Close()).To(g.Succeed())
+
+	rebuilt, err := chaindrive.NewMasquerade(spec)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = rebuilt.Delete() })
+
+	gt.Expect(pinnedMapID(t, spec.PinDir, "map_masq_config")).NotTo(g.Equal(config), "the masquerade is built again")
+
+	up, err := netlink.LinkByName("up0")
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(programsOn(t, up.Attrs().Index, ebpf.AttachTCXIngress)).To(g.Equal(1), "the old program is gone")
+
+	shared := pinnedMapID(t, spec.PinDir, "map_nat_in") == natIn
+
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	return shared, exchange(conn, 1<<16)
+}
+
+// pinnedMapID returns the ID of the map pinned in a directory under a name.
+func pinnedMapID(t *testing.T, dir, name string) ebpf.MapID {
+	t.Helper()
+
+	m, err := ebpf.LoadPinnedMap(filepath.Join(dir, name), &ebpf.LoadPinOptions{ReadOnly: true})
+	g.NewWithT(t).Expect(err).NotTo(g.HaveOccurred())
+
+	defer m.Close()
+
+	info, err := m.Info()
+	g.NewWithT(t).Expect(err).NotTo(g.HaveOccurred())
+
+	id, _ := info.ID()
+
+	return id
 }
 
 // TestLink_masqueradeOutlivesALinkLayout takes the masquerade over after the layout of links

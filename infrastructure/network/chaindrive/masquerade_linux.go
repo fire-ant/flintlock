@@ -85,6 +85,22 @@ func (o *masqueradeObjects) close() error {
 //nolint:gochecknoglobals // a variable, as layoutVersion is, so that tests can change it
 var masqueradeLayoutVersion uint64 = 6
 
+// masqueradeState are the maps of the connections and port forwards of a masquerade, by their
+// names in the programs, with their pins and the first layout whose maps have the keys,
+// values and meaning that this version gives them. A masquerade built again over one pinned
+// at a layout from that one to masqueradeLayoutVersion shares them, so that its connections
+// and the links that translate through them live through it. Raise since with any change
+// of a map.
+//
+//nolint:gochecknoglobals // a table of constants
+var masqueradeState = map[string]struct {
+	pin   string
+	since uint64
+}{
+	"nat_out": {pinNatOut, 4}, "nat_in": {pinNatIn, 4},
+	"forwards_in": {pinFwdIn, 6}, "forwards_out": {pinFwdOut, 6},
+}
+
 // Masquerade is the masquerade of a network, with its program attached to the uplink.
 type Masquerade struct {
 	mu     sync.Mutex
@@ -96,7 +112,8 @@ type Masquerade struct {
 
 // NewMasquerade builds the masquerade of spec, or takes over the one pinned in spec.PinDir:
 // its connections stay, and the program of this version takes the place of the pinned one.
-// A pinned masquerade of another layout is replaced, which drops its connections.
+// A pinned masquerade of another layout is replaced, make before break: it keeps its
+// connections and port forwards when this version reads their maps (masqueradeState).
 func NewMasquerade(spec MasqueradeSpec) (*Masquerade, error) {
 	m := &Masquerade{spec: spec}
 
@@ -117,18 +134,60 @@ func NewMasquerade(spec MasqueradeSpec) (*Masquerade, error) {
 	}
 
 	// Nothing pinned, another layout, or a masquerade that cannot be taken over: build it
-	// again. Its connections are lost.
+	// again, with the connections and port forwards of the pinned one where this version
+	// reads its maps.
 	m.release()
 
-	if err := m.detachPinned(); err != nil {
+	shared, err := m.pinnedState()
+	if err != nil {
 		return nil, err
 	}
 
-	if err := m.create(); err != nil {
+	defer func() {
+		for _, pinned := range shared {
+			pinned.Close()
+		}
+	}()
+
+	if err := m.create(shared); err != nil {
 		return nil, err
 	}
 
 	return m, nil
+}
+
+// pinnedState opens the maps of masqueradeState of the pinned masquerade, for one completely
+// pinned at a layout whose maps this version reads. A newer layout may have changed them.
+func (m *Masquerade) pinnedState() (map[string]*ebpf.Map, error) {
+	version, err := readLayoutVersion(m.spec.PinDir)
+	if err != nil || version > masqueradeLayoutVersion {
+		return nil, nil //nolint:nilerr // nothing pinned completely: nothing to share
+	}
+
+	shared := map[string]*ebpf.Map{}
+
+	for name, state := range masqueradeState {
+		if version < state.since {
+			continue
+		}
+
+		pinned, err := ebpf.LoadPinnedMap(filepath.Join(m.spec.PinDir, state.pin), nil)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			for _, opened := range shared {
+				opened.Close()
+			}
+
+			return nil, fmt.Errorf("loading the pinned %s: %w", state.pin, err)
+		}
+
+		shared[name] = pinned
+	}
+
+	return shared, nil
 }
 
 // configure checks the spec and works out the configuration of the programs.
@@ -329,17 +388,21 @@ func natPorts(own bool) (uint16, uint16, error) {
 		errMasquerade, low, high, minNATPorts)
 }
 
-func (m *Masquerade) create() error {
-	if err := checkPinDir(m.spec.PinDir); err != nil {
-		return err
-	}
-
+// create builds the masquerade with the maps of shared in place of new ones, make before
+// break: its program is attached in front of the pinned one, if there is one, which then
+// goes with its pins. Shared maps that cilium/ebpf finds incompatible give way to new ones.
+func (m *Masquerade) create(shared map[string]*ebpf.Map) error {
 	spec, err := loadLinkbpf()
 	if err != nil {
 		return fmt.Errorf("loading program spec: %w", err)
 	}
 
-	if err := spec.LoadAndAssign(&m.objs, nil); err != nil {
+	err = spec.LoadAndAssign(&m.objs, &ebpf.CollectionOptions{MapReplacements: shared})
+	if errors.Is(err, ebpf.ErrMapIncompatible) && len(shared) > 0 {
+		err = spec.LoadAndAssign(&m.objs, nil)
+	}
+
+	if err != nil {
 		return fmt.Errorf("loading the masquerade: %w", err)
 	}
 
@@ -357,6 +420,19 @@ func (m *Masquerade) create() error {
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("attaching the masquerade to %s: %w", m.spec.Uplink, err), m.objs.close())
+	}
+
+	// The pinned masquerade, behind the new one, goes now. If it cannot, it stays, and the
+	// new one goes.
+	if err := m.detachPinned(); err != nil {
+		err = errors.Join(err, m.link.Detach())
+		m.release()
+
+		return err
+	}
+
+	if err := checkPinDir(m.spec.PinDir); err != nil {
+		return errors.Join(err, m.Delete())
 	}
 
 	if err := m.pin(); err != nil {
