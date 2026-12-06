@@ -468,6 +468,21 @@ capabilities in their bounding set, none inheritable and no new privileges,
 and check from `/proc` that flintlockd, a VMM and flintlock-metrics run with
 no other.
 
+`TestE2EUpgrade` runs the link of a microVM through two builds of flintlockd: an
+earlier build creates it, this build adopts it, the earlier build adopts it
+back, and this build adopts it again. Build the earlier flintlockd from another
+commit and give its path in `E2E_FLINTLOCKD_PREVIOUS`, and its commit in
+`E2E_FLINTLOCKD_PREVIOUS_COMMIT` for the log; without them the test is skipped.
+The two builds must pin different layouts of a link, such as `d9c851c`
+(layout 10) and a build with layout 11:
+
+```bash
+git worktree add /tmp/flintlock-previous d9c851c
+(cd /tmp/flintlock-previous && go build -o /tmp/flintlockd-d9c851c ./cmd/flintlockd)
+E2E_FLINTLOCKD_PREVIOUS=/tmp/flintlockd-d9c851c E2E_FLINTLOCKD_PREVIOUS_COMMIT=d9c851c \
+  ./test/e2e/test.sh -run '^TestE2EUpgrade$'
+```
+
 The `skip.delete` and `skip.teardown` flags leave the environment of a test
 running, so the tests which come after it are skipped. Use `-run` to choose the
 test to debug:

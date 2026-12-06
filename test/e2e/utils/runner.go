@@ -401,6 +401,22 @@ func (r *Runner) StartFlintlockd() v1alpha1.MicroVMClient {
 	return v1alpha1.NewMicroVMClient(r.flintlockdConn)
 }
 
+// StartFlintlockdBinary starts another build of flintlockd after StopFlintlockd, such as an
+// earlier one for a test of upgrades, with the same flags, and returns a client of it. Later
+// calls of StartFlintlockd start this build too, until StartFlintlockdBinary is called again.
+func (r *Runner) StartFlintlockdBinary(bin string) v1alpha1.MicroVMClient {
+	log.Printf("TEST INFO: starting the flintlockd at %s", bin)
+
+	r.flintlockdBin = bin
+
+	return r.StartFlintlockd()
+}
+
+// FlintlockdBinary returns the path of the build of flintlockd that StartFlintlockd starts.
+func (r *Runner) FlintlockdBinary() string {
+	return r.flintlockdBin
+}
+
 // FlintlockdOutput returns what the running flintlockd has written so far.
 func (r *Runner) FlintlockdOutput() string {
 	return string(r.flintlockdSession.Out.Contents()) + string(r.flintlockdSession.Err.Contents())
