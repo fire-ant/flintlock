@@ -164,7 +164,8 @@ func TestLinkDetach(t *testing.T) {
 }
 
 // TestLinkAttachKeepsTheAllocatedAddress attaches an interface without an address again:
-// it asks for the address that its network allocated first.
+// it asks for the address that its network allocated first, and keeps it recorded, though
+// the service, which takes it as the guest's address, reports no allocation.
 func TestLinkAttachKeepsTheAllocatedAddress(t *testing.T) {
 	g.RegisterTestingT(t)
 
@@ -177,7 +178,7 @@ func TestLinkAttachKeepsTheAllocatedAddress(t *testing.T) {
 
 	svc.EXPECT().Attach(ctx, ports.LinkAttachInput{
 		VMID: *vmid, Network: "infra", Address: "100.64.0.9/16", MAC: defaultMACAddress, Recorded: true,
-	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress, Address: "100.64.0.9/16"}, nil)
+	}).Return(&ports.LinkAttachment{HostDeviceName: "flnk00000001", MAC: defaultMACAddress}, nil)
 
 	_, err := network.NewLinkAttach(vmid, iface, status, false, svc).Do(ctx)
 	g.Expect(err).NotTo(g.HaveOccurred())

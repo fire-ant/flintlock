@@ -94,9 +94,12 @@ func (s *linkAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 		input.MAC = s.status.MACAddress
 	}
 
-	// An address that the network allocated stays for the life of the microVM.
+	// An address that the network allocated stays for the life of the microVM. The service
+	// takes it as the guest's address and allocates nothing, so it stays recorded here.
+	allocated := ""
 	if s.iface.StaticAddress == nil && s.status.Address != "" {
-		input.Address = models.IPAddressCIDR(s.status.Address)
+		allocated = s.status.Address
+		input.Address = models.IPAddressCIDR(allocated)
 	}
 
 	if s.iface.StaticAddress != nil {
@@ -125,6 +128,9 @@ func (s *linkAttach) Do(ctx context.Context) ([]planner.Procedure, error) {
 	s.status.Egress = attachment.Egress
 	s.status.Nameservers = attachment.Nameservers
 	s.status.Address = attachment.Address
+	if s.status.Address == "" {
+		s.status.Address = allocated
+	}
 	s.status.Masquerade = attachment.Masquerade
 	s.status.Address6 = attachment.Address6
 	s.status.RepliesOnly = attachment.RepliesOnly
