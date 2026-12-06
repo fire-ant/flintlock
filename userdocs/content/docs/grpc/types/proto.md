@@ -374,6 +374,8 @@ Mount represents a volume mount point.
 | host_device_name | [string](#string) |  | HostDeviceName is the name of the network interface used from the host. This will be a tuntap or macvtap interface. |
 | index | [int32](#int32) |  | Index is the index of the network interface on the host. |
 | mac_address | [string](#string) |  | MACAddress is the MAC address of the host interface. |
+| address | [string](#string) |  | Address is the IPv4 address that the network of the interface allocated to the guest, with the prefix of the network, such as 100.64.0.2/16. It is empty for an interface with an address in its spec, or on a network that does not allocate. |
+| address6 | [string](#string) |  | Address6 is the IPv6 address that the network of the interface allocated to the guest from its IPv6 prefix, as a /128, or empty. |
 
 
 

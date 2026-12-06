@@ -546,6 +546,11 @@ func convertModelToNetworkInterfaceStatus(netStatus *models.NetworkInterfaceStat
 		HostDeviceName: netStatus.HostDeviceName,
 		Index:          int32(netStatus.Index),
 		MacAddress:     netStatus.MACAddress,
+		Address:        netStatus.Address,
+	}
+
+	if netStatus.Address6 != "" {
+		converted.Address6 = netStatus.Address6 + "/128"
 	}
 
 	return converted

@@ -208,6 +208,9 @@ func runSandbox(
 	guest6 := strings.Split(first.addr6, "/")[0]
 	Expect(guest6).To(HavePrefix("2a01:4f8:ffff:1:ff::"), "an IPv6 address that the network allocated")
 
+	log.Println("TEST STEP: verifying that the status of the microVM shows the addresses that the network allocated")
+	expectAllocated(flintlockClient, uid, first.addr, guest6)
+
 	log.Println("TEST STEP: verifying that the server saw the address of the uplink over IPv4, and the guest's own over IPv6")
 	server.expectMasqueraded(guest6)
 
@@ -248,6 +251,10 @@ func runSandbox(
 	Expect(uplinkPrograms(t)).To(HaveLen(1), "the masquerade is taken over, not attached again")
 	server.expectMasqueraded(guest6)
 	Expect(fetchForward()).To(ContainSubstring(sandboxMarker), "the port forward after the restart")
+
+	// The reconcile that adopted the link has saved the status by now.
+	log.Println("TEST STEP: verifying that the status keeps the allocated addresses after the adoption")
+	expectAllocated(flintlockClient, uid, first.addr, guest6)
 
 	// The policy of the interface changes while the microVM runs, and stays through a restart
 	// of flintlockd.
@@ -428,6 +435,14 @@ func expectNetworkState(client v1alpha1.MicroVMClient, uid string) {
 		HaveField("Protocol", "tcp"),
 		HaveField("Peer", sandboxServer+":8080"),
 	)), "a connection of the guest through the masquerade")
+}
+
+// expectAllocated checks that the status of a microVM shows the addresses that its network
+// allocated: the IPv4 address with the prefix of the network, and the IPv6 address as a /128.
+func expectAllocated(client v1alpha1.MicroVMClient, uid, address, address6 string) {
+	status := u.GetMVM(client, uid).Microvm.Status.NetworkInterfaces["eth0"]
+	Expect(status.GetAddress()).To(Equal(address))
+	Expect(status.GetAddress6()).To(Equal(address6 + "/128"))
 }
 
 type dropWatch struct {

@@ -803,8 +803,9 @@ Pinning is split between the two packages:
 
 - **One routed interface** for each microVM, with no other interface.
 - **Addresses** are static or allocated by the host. Each host allocates on
-  its own, so two hosts need prefixes of their own, and the API does not show
-  an allocated address yet: it is in the status that flintlockd keeps.
+  its own, so two hosts need prefixes of their own. The status of a microVM
+  shows the addresses that its network allocated, in `address` and `address6`
+  of each network interface.
   Addresses from a CNI IPAM plugin are in ADR 1440, not in the spike.
 - **The masquerade drops fragments, ICMP errors and ICMP other than echo**,
   so path MTU discovery through it does not work: the MTU of the network must
@@ -876,6 +877,6 @@ Pinning is split between the two packages:
 | `core/plans/microvm_link_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
 | `config_test.go`, `infrastructure/grpc/server_test.go` | what `ServerInfo` shows of the networks of the host |
 | `infrastructure/microvm/*/link_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
-| `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link. `GetNetworkState` shows the bytes and the connection through the masquerade, flintlock-metrics serves the bytes also while flintlockd is stopped, and `WatchNetworkEvents` shows the drops of a guest that `UpdateNetworkPolicy` cut off |
+| `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, which the status of the microVM shows also after flintlockd adopts the link, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link. `GetNetworkState` shows the bytes and the connection through the masquerade, flintlock-metrics serves the bytes also while flintlockd is stopped, and `WatchNetworkEvents` shows the drops of a guest that `UpdateNetworkPolicy` cut off |
 | `test/e2e/bridged_test.go` | Cloud Hypervisor and Firecracker guests on a bridged network: static, configured by the DHCP server of the segment, and learning their addresses from DHCP and SLAAC, across a restart of flintlockd |
 | `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted; `ServerInfo` lists the network |

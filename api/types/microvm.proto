@@ -389,6 +389,13 @@ message NetworkInterfaceStatus {
   int32 index = 2;
   // MACAddress is the MAC address of the host interface.
   string mac_address = 3;
+  // Address is the IPv4 address that the network of the interface allocated to the guest,
+  // with the prefix of the network, such as 100.64.0.2/16. It is empty for an interface with
+  // an address in its spec, or on a network that does not allocate.
+  string address = 4;
+  // Address6 is the IPv6 address that the network of the interface allocated to the guest from
+  // its IPv6 prefix, as a /128, or empty.
+  string address6 = 5;
 }
 
 // NetworkOverrides represents override values for a network interface.

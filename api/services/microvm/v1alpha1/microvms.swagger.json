@@ -725,6 +725,14 @@
         "macAddress": {
           "type": "string",
           "description": "MACAddress is the MAC address of the host interface."
+        },
+        "address": {
+          "type": "string",
+          "description": "Address is the IPv4 address that the network of the interface allocated to the guest,\nwith the prefix of the network, such as 100.64.0.2/16. It is empty for an interface with\nan address in its spec, or on a network that does not allocate."
+        },
+        "address6": {
+          "type": "string",
+          "description": "Address6 is the IPv6 address that the network of the interface allocated to the guest from\nits IPv6 prefix, as a /128, or empty."
         }
       }
     },

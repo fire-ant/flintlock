@@ -323,3 +323,20 @@ func TestConvert_LearnPrefixesRoundTrip(t *testing.T) {
 	model.Network = "ci"
 	g.Expect(convertModelToNetworkInterface(model).LearnPrefixes).To(g.Equal(iface.LearnPrefixes))
 }
+
+func TestConvert_StatusAllocatedAddresses(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	mvm := &models.MicroVM{
+		Status: models.MicroVMStatus{NetworkInterfaces: models.NetworkInterfaceStatuses{
+			"eth0": {HostDeviceName: "flnk00000001", Address: "100.64.0.2/16", Address6: "2a01:4f8:ffff:1:ff::2"},
+			"eth1": {HostDeviceName: "flnk00000002"},
+		}},
+	}
+
+	status := convertModelToMicroVMStatus(mvm)
+	g.Expect(status.NetworkInterfaces["eth0"].Address).To(g.Equal("100.64.0.2/16"))
+	g.Expect(status.NetworkInterfaces["eth0"].Address6).To(g.Equal("2a01:4f8:ffff:1:ff::2/128"))
+	g.Expect(status.NetworkInterfaces["eth1"].Address).To(g.BeEmpty())
+	g.Expect(status.NetworkInterfaces["eth1"].Address6).To(g.BeEmpty(), "no /128 of an empty address")
+}
