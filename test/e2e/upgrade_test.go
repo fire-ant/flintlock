@@ -53,7 +53,8 @@ const (
 //
 // After each change of build, the test checks what the kernel holds, not what flintlockd
 // logs, which is the same for every outcome:
-//   - a link pinned at another layout is replaced: every pinned map is a new one;
+//   - a link pinned at another layout is replaced: every pinned map is a new one, but for the
+//     flow maps, which this build shares with an instance of an older layout;
 //   - a link pinned at the same layout is taken over: every pinned map is the one before;
 //   - the pin directory has the pins of the build that adopted it, and nothing else;
 //   - each hook of the link runs the program of its pin, and no other.
@@ -170,14 +171,14 @@ func runUpgrade(t *testing.T, r *u.Runner, stream *upgradeStream, provider u.Pro
 	built := snapshotLink(t, pins, primary, namespace)
 	log.Printf("TEST INFO: the earlier flintlockd pinned layout %d: %v", built.layout, built.pins)
 
-	upgraded, client := changeBuild(t, r, stream, uid, guestIP, current, "this flintlockd", primary, pins, namespace, built)
+	upgraded, client := changeBuild(t, r, stream, uid, guestIP, current, "this flintlockd", true, primary, pins, namespace, built)
 	Expect(upgraded.layout).NotTo(Equal(built.layout), "the builds pin different layouts, so the test replaces the link")
 	expectStatus(client, uid, primary)
 
-	downgraded, client := changeBuild(t, r, stream, uid, guestIP, previous, "the earlier flintlockd", primary, pins, namespace, upgraded)
+	downgraded, client := changeBuild(t, r, stream, uid, guestIP, previous, "the earlier flintlockd", false, primary, pins, namespace, upgraded)
 	Expect(downgraded.pins).To(Equal(built.pins), "the pins of the earlier flintlockd, and nothing else")
 
-	again, client := changeBuild(t, r, stream, uid, guestIP, current, "this flintlockd", primary, pins, namespace, downgraded)
+	again, client := changeBuild(t, r, stream, uid, guestIP, current, "this flintlockd", true, primary, pins, namespace, downgraded)
 	Expect(again.pins).To(Equal(upgraded.pins), "the pins of this flintlockd, and nothing else")
 	expectStatus(client, uid, primary)
 
@@ -206,7 +207,8 @@ func runUpgrade(t *testing.T, r *u.Runner, stream *upgradeStream, provider u.Pro
 // the build at bin and waits for it to adopt the link, and checks the link that the new
 // build holds against the one before.
 func changeBuild(
-	t *testing.T, r *u.Runner, stream *upgradeStream, uid, guest, bin, name, primary, pins, namespace string, before linkSnapshot,
+	t *testing.T, r *u.Runner, stream *upgradeStream, uid, guest, bin, name string, carriesFlows bool,
+	primary, pins, namespace string, before linkSnapshot,
 ) (linkSnapshot, v1alpha1.MicroVMClient) {
 	t.Helper()
 
@@ -226,9 +228,17 @@ func changeBuild(
 		log.Println("TEST STEP: verifying that the link was taken over: its maps are the ones before")
 		Expect(after.maps).To(Equal(before.maps))
 	} else {
-		log.Println("TEST STEP: verifying that the link was replaced: each of its maps is a new one")
+		log.Println("TEST STEP: verifying that the link was replaced: each of its maps is a new one, but for the " +
+			"flow maps that this build shares")
 		for pin, id := range after.maps {
-			if old, ok := before.maps[pin]; ok {
+			old, ok := before.maps[pin]
+			if !ok {
+				continue
+			}
+
+			if carriesFlows && (pin == "map_flows" || pin == "map_out_flows") {
+				Expect(id).To(Equal(old), "map %s is shared", pin)
+			} else {
 				Expect(id).NotTo(Equal(old), "map %s is new", pin)
 			}
 		}
@@ -237,9 +247,11 @@ func changeBuild(
 	Expect(after.pins).NotTo(ContainElement(HavePrefix("next")), "no replacement is left half done")
 	after.expectHooksRunPins()
 
-	// A replacement starts with no flows, so a network that takes replies only drops what the
-	// peer of a connection sends until the guest sends on it again (ADR 1439): a connection
-	// on which the guest only waits may stall for good, and the guest opens it again.
+	// A replacement by this build shares the flow maps of the instance that it replaces, so
+	// the guest keeps its connection. The earlier build starts with no flows, so a network
+	// that takes replies only drops what the peer of a connection sends until the guest
+	// sends on it again: a connection on which the guest only waits may stall for good, and
+	// the guest opens it again.
 	logDrops(client, uid)
 	watch := watchDrops(client, uid)
 	kept := stream.expectFlowing(guest, "the stream after "+name+" adopted the link")
@@ -248,6 +260,10 @@ func changeBuild(
 	logDropEvents(watch)
 	log.Printf("TEST INFO: after %s adopted the link, the guest kept its connection: %t; the longest the "+
 		"guest acknowledged nothing: %s (while flintlockd was stopped: %s)", name, kept, stream.resetGap(guest), gap)
+
+	if carriesFlows {
+		Expect(kept).To(BeTrue(), "the guest keeps its connection through a replacement by %s", name)
+	}
 
 	return after, client
 }
