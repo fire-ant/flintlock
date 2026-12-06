@@ -241,10 +241,13 @@ func changeBuild(
 	// peer of a connection sends until the guest sends on it again (ADR 1439): a connection
 	// on which the guest only waits may stall for good, and the guest opens it again.
 	logDrops(client, uid)
+	watch := watchDrops(client, uid)
 	kept := stream.expectFlowing(guest, "the stream after "+name+" adopted the link")
+	watch.stop()
 	logDrops(client, uid)
+	logDropEvents(watch)
 	log.Printf("TEST INFO: after %s adopted the link, the guest kept its connection: %t; the longest the "+
-		"stream stalled: %s (while flintlockd was stopped: %s)", name, kept, stream.resetGap(guest), gap)
+		"guest acknowledged nothing: %s (while flintlockd was stopped: %s)", name, kept, stream.resetGap(guest), gap)
 
 	return after, client
 }
@@ -269,6 +272,26 @@ func logDrops(client v1alpha1.MicroVMClient, uid string) {
 	}
 
 	log.Printf("TEST INFO: the link counts the drops %v", drops)
+}
+
+// logDropEvents logs the packets that a watch saw dropped, counted by what they were.
+func logDropEvents(watch dropWatch) {
+	seen := map[string]int{}
+
+	for {
+		select {
+		case event := <-watch.events:
+			seen[fmt.Sprintf("%s %s %s %s>%s", event.GetReason(), event.GetDirection(), event.GetProtocol(),
+				event.GetSource(), event.GetDestination())]++
+
+			continue
+		default:
+		}
+
+		break
+	}
+
+	log.Printf("TEST INFO: the link dropped %v", seen)
 }
 
 // expectStatus checks that the running flintlockd serves the microVM and the network.
@@ -413,14 +436,22 @@ type upgradeStream struct {
 	guests map[string]*guestStream
 }
 
-// guestStream is the stream of one guest: how many times it opened it, what it was sent,
-// and the longest stall since the last reset.
+// guestStream is the stream of one guest: how many times it opened it, how many bytes of it
+// the guest acknowledged over all its connections, and the longest that it acknowledged
+// nothing since the last reset. What the server wrote is no measure: the writes succeed
+// while the socket buffer has room, whether the guest gets them or not.
 type guestStream struct {
-	opened int
-	sent   int64
-	last   time.Time
-	gap    time.Duration
+	opened  int
+	acked   int64
+	lastAck time.Time
+	gap     time.Duration
 }
+
+// connKey is the key of the connection of a request in its context.
+type connKey struct{}
+
+// ackSample is how often the server reads what a guest acknowledged.
+const ackSample = 50 * time.Millisecond
 
 func newUpgradeStream(t *testing.T) *upgradeStream {
 	t.Helper()
@@ -450,8 +481,28 @@ func newUpgradeStream(t *testing.T) *upgradeStream {
 		stream.mu.Lock()
 		g := stream.of(guest)
 		g.opened++
-		g.last = time.Now()
+		base := g.acked
+		g.lastAck = time.Now()
 		stream.mu.Unlock()
+
+		conn, ok := req.Context().Value(connKey{}).(*net.TCPConn)
+		if !ok {
+			http.Error(w, "not a TCP connection", http.StatusInternalServerError)
+
+			return
+		}
+
+		raw, err := conn.SyscallConn()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+
+			return
+		}
+
+		done := make(chan struct{})
+		defer close(done)
+
+		go stream.sampleAcks(guest, base, raw, done)
 
 		flusher, _ := w.(http.Flusher)
 		ticker := time.NewTicker(upgradeTick)
@@ -471,12 +522,15 @@ func newUpgradeStream(t *testing.T) *upgradeStream {
 			if flusher != nil {
 				flusher.Flush()
 			}
-
-			stream.wrote(guest, len(chunk))
 		}
 	})
 
-	stream.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	stream.server = &http.Server{
+		Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, conn)
+		},
+	}
 	go func() { _ = stream.server.Serve(listener) }()
 
 	return stream
@@ -491,18 +545,50 @@ func (s *upgradeStream) of(guest string) *guestStream {
 	return s.guests[guest]
 }
 
-func (s *upgradeStream) wrote(guest string, n int) {
+// sampleAcks reads what the guest acknowledged of a connection, on top of base from its
+// connections before, until done.
+func (s *upgradeStream) sampleAcks(guest string, base int64, raw syscall.RawConn, done <-chan struct{}) {
+	ticker := time.NewTicker(ackSample)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+
+		var (
+			info    *unix.TCPInfo
+			infoErr error
+		)
+
+		if err := raw.Control(func(fd uintptr) {
+			info, infoErr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		}); err != nil || infoErr != nil {
+			return
+		}
+
+		s.ackedTo(guest, base+int64(info.Bytes_acked))
+	}
+}
+
+func (s *upgradeStream) ackedTo(guest string, total int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	g := s.of(guest)
+	if total <= g.acked {
+		return
+	}
+
 	now := time.Now()
-	if gap := now.Sub(g.last); gap > g.gap {
+	if gap := now.Sub(g.lastAck); gap > g.gap {
 		g.gap = gap
 	}
 
-	g.sent += int64(n)
-	g.last = now
+	g.acked = total
+	g.lastAck = now
 }
 
 func (s *upgradeStream) connections(guest string) func() int {
@@ -514,16 +600,17 @@ func (s *upgradeStream) connections(guest string) func() int {
 	}
 }
 
-func (s *upgradeStream) bytes(guest string) func() int64 {
+func (s *upgradeStream) acked(guest string) func() int64 {
 	return func() int64 {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
-		return s.of(guest).sent
+		return s.of(guest).acked
 	}
 }
 
-// resetGap returns the longest stall of the stream of a guest since the last reset.
+// resetGap returns the longest that a guest acknowledged nothing of its stream since the
+// last reset.
 func (s *upgradeStream) resetGap(guest string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -535,13 +622,14 @@ func (s *upgradeStream) resetGap(guest string) time.Duration {
 	return gap
 }
 
-// expectFlowing checks that the stream of a guest sends 20 more chunks, on the connection it
-// had or on one that it opened again, and reports whether it kept its connection.
+// expectFlowing checks that the guest acknowledges 20 more chunks of its stream, on the
+// connection it had or on one that it opened again, and reports whether it kept its
+// connection.
 func (s *upgradeStream) expectFlowing(guest, what string) bool {
 	log.Printf("TEST STEP: verifying %s", what)
 
-	opened, before := s.connections(guest)(), s.bytes(guest)()
-	Eventually(s.bytes(guest), "60s", "500ms").Should(BeNumerically(">=", before+20*upgradeChunk), what)
+	opened, before := s.connections(guest)(), s.acked(guest)()
+	Eventually(s.acked(guest), "60s", "500ms").Should(BeNumerically(">=", before+20*upgradeChunk), what)
 
 	return s.connections(guest)() == opened
 }
