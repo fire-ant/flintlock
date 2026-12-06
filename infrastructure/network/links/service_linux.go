@@ -40,6 +40,7 @@ var (
 	errNoAddress       = errors.New("an interface on a network needs a static address")
 	errNotOurs         = errors.New("not a netkit primary of flintlock")
 	errNeedsDHCP       = errors.New("a guest that flintlockd does not configure needs DHCP")
+	errNeedsGateway    = errors.New("an IPv4 guest of a routed network needs the gateway of its network")
 	errNotTheNetwork   = errors.New("the interface does not match its network")
 	errNoFreeAddress   = errors.New("no free address in the prefix of the network")
 	errNoMasquerade    = errors.New("the network has no masquerade")

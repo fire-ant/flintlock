@@ -6,6 +6,9 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 )
 
+// ErrNeedsGateway is the error of an IPv4 guest of a routed network without a gateway.
+var ErrNeedsGateway = errNeedsGateway
+
 // ResolveAs resolves a query with the DNS proxy of a network, as the guest at from would.
 func ResolveAs(svc ports.LinkService, network string, from netip.Addr, query []byte) ([]byte, error) {
 	s := svc.(*service)

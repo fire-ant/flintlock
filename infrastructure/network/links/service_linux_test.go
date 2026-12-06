@@ -88,6 +88,7 @@ func (h host) service() ports.LinkService {
 		PinRoot:      h.pinRoot,
 		Networks: []links.Network{{
 			Name: "infra", VRF: vrfName, RouteMTU: 1450, Mark: chaindrive.Mark{Value: 0x10000, Mask: 0xff0000},
+			Gateway: netip.MustParsePrefix("10.100.1.1/24"),
 		}},
 	})
 }
@@ -836,6 +837,39 @@ func TestDetachDoesNotBuildAMasquerade(t *testing.T) {
 	g.Expect(filepath.Join(h.pinRoot, "_masquerade-sandbox")).NotTo(g.BeAnExistingFile())
 }
 
+// TestAttachNeedsAGatewayForIPv4 attaches guests to a routed network without a gateway: an
+// IPv4 guest is refused, since it would need an on-link route that not every network tool
+// of a guest configures (ADR 1437); an IPv6 guest, whose gateway is fe80::1, is attached; and
+// an IPv4 link recorded before is attached again with what it had.
+func TestAttachNeedsAGatewayForIPv4(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	g.RegisterTestingT(t)
+
+	ctx := context.Background()
+	_, h := newService(t)
+
+	network := links.Network{Name: "v6", VRF: vrfName, Mark: chaindrive.Mark{Mask: 0xff0000}}
+	svc := links.New(&links.Config{NamespaceDir: h.namespaceDir, PinRoot: h.pinRoot, Networks: []links.Network{network}})
+
+	_, err := svc.Attach(ctx, ports.LinkAttachInput{VMID: vmidN(t, 1), Network: "v6", Address: "10.100.1.2/32"})
+	g.Expect(err).To(g.MatchError(links.ErrNeedsGateway))
+
+	got, err := svc.Attach(ctx, ports.LinkAttachInput{VMID: vmidN(t, 2), Network: "v6", Address: "fd00::2/128"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(got.Gateway).To(g.BeEmpty())
+	g.Expect(svc.Detach(ctx, detachInputOf(vmidN(t, 2), got))).To(g.Succeed())
+
+	recorded, err := svc.Attach(ctx, ports.LinkAttachInput{
+		VMID: vmidN(t, 3), Network: "v6", Address: "10.100.1.3/32", Recorded: true, MTU: 1450,
+	})
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(recorded.Gateway).To(g.BeEmpty())
+	g.Expect(svc.Detach(ctx, detachInputOf(vmidN(t, 3), recorded))).To(g.Succeed())
+}
+
 // TestDetachForgetsWithoutTheUplink detaches a guest of a masquerade after a restart, with
 // the uplink gone: the detach forgets its connections through the pins of the masquerade, and
 // succeeds.
@@ -984,7 +1018,7 @@ func TestUpdateEgress(t *testing.T) {
 	// did not put in place before it stopped.
 	again, err := restarted.Attach(ctx, ports.LinkAttachInput{
 		VMID: vmid(t), Network: "infra", Address: "10.100.1.2/24", MAC: got.MAC,
-		Recorded: true, MTU: got.RouteMTU, Egress: "allow;allow=10.0.0.0/8:tcp:443",
+		Recorded: true, Gateway: got.Gateway, MTU: got.RouteMTU, Egress: "allow;allow=10.0.0.0/8:tcp:443",
 		Policy: &models.EgressPolicy{Mode: models.EgressNone},
 	})
 	g.Expect(err).NotTo(g.HaveOccurred())

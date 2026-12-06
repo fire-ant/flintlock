@@ -79,10 +79,10 @@ type Network struct {
 	IngressRepliesOnly bool
 	// Gateway is the IPv4 gateway of the guests, with the prefix of the network, such as
 	// 10.100.1.1/24. The guests then have an ordinary address, prefix and default route,
-	// which every distribution can configure, and the link answers their DHCP. Zero means
-	// the link-local gateway, which only guests that render on-link routes reach. On a
-	// bridged network it is the router of the segment, which the guests get as their default
-	// route; zero leaves them without one.
+	// which every distribution can configure, and the link answers their DHCP. A routed
+	// network needs it for IPv4 guests (ADR 1437); without it, the network takes IPv6 guests
+	// only. On a bridged network it is the router of the segment, which the guests get as
+	// their default route; zero leaves them without one.
 	Gateway netip.Prefix
 }
 

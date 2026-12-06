@@ -143,7 +143,8 @@ func configureStaticEthernet(iface *models.NetworkInterface, eth *network.Ethern
 // network on its interface. The link answers ARP for the prefix and DHCP, so the guest sends
 // all its traffic to the host.
 //
-// Without one, an IPv4 guest gets a single address and an on-link default route through the
+// Without one, which only a link recorded before routed networks needed a gateway for IPv4
+// has, an IPv4 guest gets a single address and an on-link default route through the
 // link-local gateway, with the MTU on the route. Of the renderers of cloud-init 26.2, only
 // netplan keeps the on-link flag and the MTU of a route: networkd and NetworkManager drop the
 // flag, and networkd and sysconfig the MTU.

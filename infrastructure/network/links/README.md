@@ -57,7 +57,7 @@ flintlockd run \
 | ------ | ------- |
 | `NAME=VRF` | the name that interfaces give, and the VRF device of the network on the host, which must exist |
 | `mtu=` | the MTU of the guests, such as the MTU of the overlay between hosts; none means the MTU of the link |
-| `gateway=ADDRESS/PREFIX` | the IPv4 gateway of the guests, in the prefix of their addresses; see [The network of the guest](#the-network-of-the-guest). Without it, guests reach a link-local gateway, which not every distribution configures |
+| `gateway=ADDRESS/PREFIX` | the IPv4 gateway of the guests, in the prefix of their addresses; see [The network of the guest](#the-network-of-the-guest). IPv4 guests need it: a network without it takes IPv6 guests only, whose gateway is fe80::1 |
 | `mark=VALUE[/MASK]` | the tenant mark of the network (ADR 1437); the mask defaults to `0xff0000` |
 | `egress=none\|internet\|allow` | the egress policy of the guests: nothing at all, public addresses only, or only what `allow=` gives. Without it there is no policy, and everything but the metadata services passes |
 | `allow=PREFIX[:PROTO:FIRST[-LAST][+...]]` | a destination of the policy, such as `allow=203.0.113.10/32:tcp:443`, repeated; with `internet`, an exception to the ranges it denies |
@@ -88,10 +88,10 @@ static address, unless the network allocates one:
 }
 ```
 
-On a network with a gateway, the prefix of the address must be the one of the
-network, and a gateway in the address, if it has one, must be the gateway of
-the network. The link routes the single address to the guest either way. An
-interface on a network has no bridge name in its overrides.
+The prefix of an IPv4 address must be the one of the network, and a gateway
+in the address, if it has one, must be the gateway of the network. The link
+routes the single address to the guest. An interface on a network has no
+bridge name in its overrides.
 
 ### Groups, shared addresses and routed prefixes
 
@@ -614,8 +614,8 @@ The create plan refuses a microVM before anything is attached when:
 - the provider does not report the routed network capability.
 
 With `add_network_config` off, the guest must configure itself with DHCP,
-which the link answers: the routed service refuses it, before it attaches
-anything, on a network without a gateway.
+which the link answers for IPv4 with a gateway: the routed service refuses
+it, before it attaches anything, for an IPv6 guest.
 
 The routed service names the primary from a hash of the UID of the microVM,
 `flnk` and 11 hex digits, so that an attach finds what an earlier attach of
@@ -692,12 +692,14 @@ applies it with their tools, and reads the result from the kernel:
 | Rocky Linux 9 | NetworkManager, from sysconfig files | pass | no MTU on the route |
 | Alpine 3.22 | ifupdown-ng | pass | no default route |
 
-On a network without a gateway, an IPv4 guest gets a single address and an
-on-link default route through the link-local gateway, 169.254.1.1, with the
-MTU on the route, which only some tools configure, as the table shows. An
-IPv6 guest gets a single address and a default route through fe80::1, which
-is on its link as any link-local address is, with the MTU on its interface;
-IPv6 has no DHCP from the link.
+The Link-local column is a guest with a single address and an on-link
+default route through the link-local gateway, 169.254.1.1, with the MTU on
+the route, which only some tools configure, as the table shows. A routed
+network therefore refuses an IPv4 guest without a gateway (ADR 1437); a link
+recorded before that keeps the link-local gateway that it has. An IPv6 guest
+gets a single address and a default route through fe80::1, which is on its
+link as any link-local address is, with the MTU on its interface; IPv6 has
+no DHCP from the link.
 
 Cloud Hypervisor puts the network-config on its cloud-init disk, and
 Firecracker on the kernel command line, as for other interfaces.
@@ -853,7 +855,7 @@ Pinning is split between the two packages:
 
 | Test | What it shows |
 | ---- | ------------- |
-| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; shared addresses and routed prefixes; the egress policy of the spec on attach, update and adoption; the state of a link and its drops, to two watchers that share one reader; in a network and mount namespace of their own, with a bpffs of their own |
+| `service_linux_test.go` | attach, detach, adoption after a restart, a refused adoption, a link built again after its primary went, detach after a restart, and the sweep; allocation, also concurrent and after a lost status; the masquerade built with the first attach, kept by the sweep and a detach, taken over after a restart, not built by a detach, forgotten through its pins with the uplink gone, refused and swept once the network has none; shared addresses and routed prefixes; the egress policy of the spec on attach, update and adoption; the state of a link and its drops, to two watchers that share one reader; in a network and mount namespace of their own, with a bpffs of their own; an IPv4 guest refused on a routed network without a gateway, an IPv6 one attached, and a recorded IPv4 link adopted |
 | `chaindrive/observe_integration_linux_test.go` | drop events with their reason and addresses, flows, bytes either way, the budget of events under a flood, and the connections of a guest through the masquerade with their idle times, all read from the pins |
 | `chaindrive/masquerade_integration_linux_test.go` | TCP, UDP and ping through the masquerade, isolation, two guests with one source port, forgetting a link through the masquerade and through its pins, connections through an adoption, a link that takes the maps of a masquerade built again, and destinations that the VRF routes staying in it |
 | `chaindrive/pin_linux_test.go` | a released link keeps enforcing; adoption that keeps, upgrades, replaces or refuses; a replacement stopped part way, in which the new programs in front decide, and that the next adoption ends |

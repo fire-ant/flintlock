@@ -106,11 +106,13 @@ type NetworkInterfaceStatus struct {
 	// TapName is the name of the tap of an interface on a network, in Namespace.
 	TapName string `json:"tap_name,omitempty"`
 	// RouteMTU is the MTU of the guest of an interface on a network: of its interface, with a
-	// Gateway, or of its default route through the link-local gateway without one. 0 means
-	// the MTU of the link.
+	// Gateway, or of its default route through the link-local gateway without one, as a link
+	// recorded before routed networks needed a gateway for IPv4 has. 0 means the MTU of the
+	// link.
 	RouteMTU int `json:"route_mtu,omitempty"`
 	// Gateway is the IPv4 gateway of the guest of an interface on a network, with the prefix of the
-	// link, such as 10.100.1.1/24, or empty for the link-local gateway. With a gateway, the
+	// link, such as 10.100.1.1/24, or empty for the link-local gateway of an IPv6 guest or of
+	// a link recorded before routed networks needed a gateway for IPv4. With a gateway, the
 	// link answers DHCP of the guest.
 	Gateway string `json:"gateway,omitempty"`
 	// Egress is the egress policy of the guest of an interface on a network, as its network gave it,

@@ -17,6 +17,12 @@ func (routedProvider) guest(network Network, input ports.LinkAttachInput, addr n
 		return guest{}, fmt.Errorf("%w: network %s is routed", errLearnBridge, network.Name)
 	}
 
+	// An IPv4 guest gets the gateway of its network in its prefix (ADR 1437), which every
+	// network tool of a guest configures. A link recorded before keeps what it had.
+	if addr.Is4() && !network.Gateway.IsValid() && !input.Recorded {
+		return guest{}, fmt.Errorf("%w: network %s", errNeedsGateway, network.Name)
+	}
+
 	return guestNetwork(network, input, addr)
 }
 
