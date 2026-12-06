@@ -599,6 +599,7 @@ func TestServer_ServerInfo(t *testing.T) {
 			mockCtrl := gomock.NewController(t)
 			cm := mock.NewMockMicroVMCommandUseCases(mockCtrl)
 			qm := mock.NewMockMicroVMQueryUseCases(mockCtrl)
+			qm.EXPECT().HostNetworks(gomock.Any()).Return(nil)
 
 			svr := grpc.NewServer(cm, qm, tc.info)
 
@@ -681,4 +682,41 @@ func (mls *MockListStream) Send(resp *mvm1.ListMessage) error {
 	mls.serverSend <- resp
 
 	return nil
+}
+
+// TestServer_ServerInfoNetworks checks that ServerInfo lists the networks of the host, which a
+// client checks for before it relies on the policy of one.
+func TestServer_ServerInfoNetworks(t *testing.T) {
+	RegisterTestingT(t)
+
+	mockCtrl := gomock.NewController(t)
+	cm := mock.NewMockMicroVMCommandUseCases(mockCtrl)
+	qm := mock.NewMockMicroVMQueryUseCases(mockCtrl)
+	qm.EXPECT().HostNetworks(gomock.Any()).Return([]models.HostNetwork{
+		{
+			Name: "sandbox", Gateway: "100.64.0.1/16", Allocate: true, Prefix6: "2001:db8:1:1:ff::/80",
+			Masquerade: true, DNSProxy: true, Egress: "internet", IngressRepliesOnly: true,
+		},
+		{Name: "segment", Bridged: true, Gateway: "10.3.0.1/24"},
+	})
+
+	resp, err := grpc.NewServer(cm, qm, grpc.InfoConfig{}).ServerInfo(context.Background(), &emptypb.Empty{})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(resp.GetNetworks()).To(HaveLen(2))
+
+	sandbox, segment := resp.GetNetworks()[0], resp.GetNetworks()[1]
+	Expect(sandbox.GetName()).To(Equal("sandbox"))
+	Expect(sandbox.GetMode()).To(Equal(mvm1.HostNetwork_ROUTED))
+	Expect(sandbox.GetGateway()).To(Equal("100.64.0.1/16"))
+	Expect(sandbox.GetAllocate()).To(BeTrue())
+	Expect(sandbox.GetPrefix6()).To(Equal("2001:db8:1:1:ff::/80"))
+	Expect(sandbox.GetMasquerade()).To(BeTrue())
+	Expect(sandbox.GetDnsProxy()).To(BeTrue())
+	Expect(sandbox.GetEgress()).To(Equal("internet"))
+	Expect(sandbox.GetIngressRepliesOnly()).To(BeTrue())
+
+	Expect(segment.GetName()).To(Equal("segment"))
+	Expect(segment.GetMode()).To(Equal(mvm1.HostNetwork_BRIDGED))
+	Expect(segment.GetGateway()).To(Equal("10.3.0.1/24"))
+	Expect(segment.GetMasquerade()).To(BeFalse())
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
 
@@ -84,6 +85,33 @@ type Network struct {
 	// only. On a bridged network it is the router of the segment, which the guests get as
 	// their default route; zero leaves them without one.
 	Gateway netip.Prefix
+}
+
+// Describe returns what callers of the API see of networks, in the order of their names.
+func Describe(networks []Network) []models.HostNetwork {
+	described := make([]models.HostNetwork, 0, len(networks))
+
+	for _, network := range networks {
+		host := models.HostNetwork{
+			Name: network.Name, Bridged: network.bridged(), Allocate: network.Allocate,
+			Masquerade: network.Masquerade != nil, DNSProxy: network.DNSProxy.IsValid(),
+			Egress: network.Egress.String(), IngressRepliesOnly: network.IngressRepliesOnly,
+		}
+
+		if network.Gateway.IsValid() {
+			host.Gateway = network.Gateway.String()
+		}
+
+		if network.Prefix6.IsValid() {
+			host.Prefix6 = network.Prefix6.String()
+		}
+
+		described = append(described, host)
+	}
+
+	slices.SortFunc(described, func(a, b models.HostNetwork) int { return strings.Compare(a.Name, b.Name) })
+
+	return described
 }
 
 // bridged reports whether the guests of the network are ports of a bridge.

@@ -650,6 +650,20 @@ func (mr *MockLinkServiceMockRecorder) Holds(arg0, arg1 interface{}) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Holds", reflect.TypeOf((*MockLinkService)(nil).Holds), arg0, arg1)
 }
 
+// Networks mocks base method.
+func (m *MockLinkService) Networks() []models.HostNetwork {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Networks")
+	ret0, _ := ret[0].([]models.HostNetwork)
+	return ret0
+}
+
+// Networks indicates an expected call of Networks.
+func (mr *MockLinkServiceMockRecorder) Networks() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Networks", reflect.TypeOf((*MockLinkService)(nil).Networks))
+}
+
 // State mocks base method.
 func (m *MockLinkService) State(arg0 context.Context, arg1 ports.LinkInput) (*ports.LinkState, error) {
 	m.ctrl.T.Helper()
@@ -855,6 +869,20 @@ func (m *MockMicroVMQueryUseCases) GetNetworkState(arg0 context.Context, arg1 st
 func (mr *MockMicroVMQueryUseCasesMockRecorder) GetNetworkState(arg0, arg1 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkState", reflect.TypeOf((*MockMicroVMQueryUseCases)(nil).GetNetworkState), arg0, arg1)
+}
+
+// HostNetworks mocks base method.
+func (m *MockMicroVMQueryUseCases) HostNetworks(arg0 context.Context) []models.HostNetwork {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HostNetworks", arg0)
+	ret0, _ := ret[0].([]models.HostNetwork)
+	return ret0
+}
+
+// HostNetworks indicates an expected call of HostNetworks.
+func (mr *MockMicroVMQueryUseCasesMockRecorder) HostNetworks(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HostNetworks", reflect.TypeOf((*MockMicroVMQueryUseCases)(nil).HostNetworks), arg0)
 }
 
 // WatchNetworkEvents mocks base method.

@@ -167,6 +167,8 @@ type LinkService interface {
 	// send fails. The watchers of a link share one reader of its events, and a watcher that
 	// does not keep up misses events.
 	WatchEvents(ctx context.Context, input LinkInput, send func(LinkEvent) error) error
+	// Networks returns the networks of the host, which interfaces may name.
+	Networks() []models.HostNetwork
 }
 
 // LinkLimitsInput is the rate limit of an interface on a network.

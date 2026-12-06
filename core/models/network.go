@@ -259,3 +259,31 @@ const (
 	// IfaceTypeUnsupported is a type that represents an unsupported network interface type.
 	IfaceTypeUnsupported IfaceType = "unsupported"
 )
+
+// HostNetwork is what a caller of the API sees of a network that the host defines (ADR 1440),
+// so that it can check that a host has a network, and what the network offers, before it names
+// it.
+type HostNetwork struct {
+	// Name is the name that interfaces give in their network.
+	Name string
+	// Bridged is true for a bridged network, false for a routed one.
+	Bridged bool
+	// Gateway is the IPv4 gateway of the guests with their prefix, such as 10.100.1.1/24,
+	// or empty without one.
+	Gateway string
+	// Allocate is true when the network gives an interface without an address one.
+	Allocate bool
+	// Prefix6 is the IPv6 prefix that the network gives allocated guests a /128 of, or empty.
+	Prefix6 string
+	// Masquerade is true when the guests reach beyond the network through a masquerade.
+	Masquerade bool
+	// DNSProxy is true when the network serves DNS to its guests, which egress rules by name
+	// need.
+	DNSProxy bool
+	// Egress is the egress policy of the guests that give none of their own, as the status of
+	// an interface records it, or empty for every destination but the metadata services.
+	Egress string
+	// IngressRepliesOnly is true when the guests get only replies to the connections that
+	// they opened.
+	IngressRepliesOnly bool
+}

@@ -93,6 +93,13 @@ in the address, if it has one, must be the gateway of the network. The link
 routes the single address to the guest. An interface on a network has no
 bridge name in its overrides.
 
+`ServerInfo` lists the networks of the host, with their mode, gateway, and
+what they offer: allocation, IPv6, a masquerade, a DNS proxy, their egress
+policy and replies only. A flintlockd from before networks ignores the
+`network` of an interface and gives it a plain tap without a policy, and it
+lists no networks, so a client checks that the network is listed before it
+relies on its policy.
+
 ### Groups, shared addresses and routed prefixes
 
 The nodes of a cluster share virtual IPs, such as the endpoint of the control
@@ -867,7 +874,8 @@ Pinning is split between the two packages:
 | `chaindrive/gateway_*_test.go` | the ARP and DHCP answers of the adapter, frame by frame; two guests of one prefix on one host; udhcpc and dhcpcd in guests without addresses |
 | `hack/demo/routed-renderers` | the network-config of a guest, rendered and applied with the tools of six distributions |
 | `core/plans/microvm_link_test.go` | the steps of the plans, and the microVMs that the create plan refuses |
+| `config_test.go`, `infrastructure/grpc/server_test.go` | what `ServerInfo` shows of the networks of the host |
 | `infrastructure/microvm/*/link_test.go`, `create_test.go` | each VMM starts in the namespace and opens the tap of the link with its MAC |
 | `test/e2e/routed_sandbox_test.go` | Cloud Hypervisor and Firecracker guests on a sandbox network get an allocated address, and download and upload 8 MiB through the masquerade to a server behind the uplink, which sees the address of the uplink only; while flintlockd is stopped and after it adopts the link. `GetNetworkState` shows the bytes and the connection through the masquerade, flintlock-metrics serves the bytes also while flintlockd is stopped, and `WatchNetworkEvents` shows the drops of a guest that `UpdateNetworkPolicy` cut off |
 | `test/e2e/bridged_test.go` | Cloud Hypervisor and Firecracker guests on a bridged network: static, configured by the DHCP server of the segment, and learning their addresses from DHCP and SLAAC, across a restart of flintlockd |
-| `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted |
+| `test/e2e/routed_test.go` | Cloud Hypervisor and Firecracker microVMs boot on a routed network with a gateway, with the network-config of flintlockd and with DHCP, answer a ping from the VRF, keep answering while flintlockd is stopped, are adopted by the next flintlockd, and leave nothing behind when deleted; `ServerInfo` lists the network |

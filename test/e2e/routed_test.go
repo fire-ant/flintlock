@@ -16,6 +16,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
@@ -79,6 +80,14 @@ func TestE2ERoutedNetwork(t *testing.T) {
 	}()
 	log.Println("TEST STEP: performing setup, starting flintlockd server with a routed network")
 	flintlockClient := r.Setup()
+
+	log.Println("TEST STEP: verifying that ServerInfo lists the routed network")
+	info, err := flintlockClient.ServerInfo(context.Background(), &emptypb.Empty{})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(info.GetNetworks()).To(HaveLen(1))
+	Expect(info.GetNetworks()[0].GetName()).To(Equal(routedNetwork))
+	Expect(info.GetNetworks()[0].GetMode()).To(Equal(v1alpha1.HostNetwork_ROUTED))
+	Expect(info.GetNetworks()[0].GetGateway()).To(Equal(routedGateway + "/16"))
 
 	for _, provider := range params.Providers {
 		for _, dhcp := range []bool{false, true} {

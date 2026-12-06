@@ -6,6 +6,7 @@ import (
 
 	g "github.com/onsi/gomega"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/links"
 )
@@ -282,4 +283,27 @@ func TestParseBridgedNetwork(t *testing.T) {
 
 	_, err = links.ParseNetworks([]string{"ci=vrf-ci"}, []string{"ci=br-ci"})
 	g.Expect(err).To(g.MatchError(g.ContainSubstring("network ci is given twice")), "names across kinds")
+}
+
+// TestDescribe checks what callers of the API see of the networks of the host, in the order of
+// their names.
+func TestDescribe(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	networks, err := links.ParseNetworks([]string{
+		"sandbox=vrf-sandbox,gateway=100.64.0.1/16,allocate,prefix6=2001:db8:1:1:ff::/80,egress=none," +
+			"ingress=replies,masquerade=eth0,dnsproxy=100.64.0.53",
+		"v6=vrf-v6",
+	}, []string{"ci=br-ci,gateway=10.2.0.1/24"})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	g.Expect(links.Describe(networks)).To(g.Equal([]models.HostNetwork{
+		{Name: "ci", Bridged: true, Gateway: "10.2.0.1/24"},
+		{
+			Name: "sandbox", Gateway: "100.64.0.1/16", Allocate: true, Prefix6: "2001:db8:1:1:ff::/80",
+			Masquerade: true, DNSProxy: true, Egress: links.EgressText(networks[0]), IngressRepliesOnly: true,
+		},
+		{Name: "v6"},
+	}))
+	g.Expect(links.EgressText(networks[0])).To(g.HavePrefix("none"))
 }

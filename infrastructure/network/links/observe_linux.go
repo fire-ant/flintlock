@@ -7,9 +7,20 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network/chaindrive"
 )
+
+// Networks returns the networks of the host, which interfaces may name.
+func (s *service) Networks() []models.HostNetwork {
+	networks := make([]Network, 0, len(s.networks))
+	for _, network := range s.networks {
+		networks = append(networks, network)
+	}
+
+	return Describe(networks)
+}
 
 // State reads what the link of an interface keeps of its traffic, and what the masquerade
 // of its network keeps of its connections, from their pins.

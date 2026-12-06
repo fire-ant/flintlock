@@ -31,6 +31,9 @@ type MicroVMQueryUseCases interface {
 	// WatchNetworkEvents is a use case for following the drops of the links of the
 	// interfaces of a microvm on networks, until ctx is done or send fails.
 	WatchNetworkEvents(ctx context.Context, uid string, send func(InterfaceNetworkEvent) error) error
+	// HostNetworks is a use case for listing the networks of the host, which interfaces may
+	// name.
+	HostNetworks(ctx context.Context) []models.HostNetwork
 }
 
 // InterfaceNetworkState is what the link of an interface on a network keeps of its traffic.

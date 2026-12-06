@@ -260,17 +260,6 @@
       "default": "INBOUND",
       "description": " - INBOUND: INBOUND is a connection that a peer opened to the guest.\n - MASQUERADE: MASQUERADE is a connection of the guest through the masquerade of its network."
     },
-    "EgressPolicyMode": {
-      "type": "string",
-      "enum": [
-        "NETWORK",
-        "NONE",
-        "INTERNET",
-        "ALLOW"
-      ],
-      "default": "NETWORK",
-      "description": " - NETWORK: NETWORK is the policy of the network of the interface.\n - NONE: NONE drops everything that the guest sends.\n - INTERNET: INTERNET passes public destinations and drops ranges that are not globally\nreachable, but those of allow.\n - ALLOW: ALLOW passes the destinations of allow only."
-    },
     "MicroVMStatusMicroVMState": {
       "type": "string",
       "enum": [
@@ -385,7 +374,7 @@
       "type": "object",
       "properties": {
         "mode": {
-          "$ref": "#/definitions/EgressPolicyMode"
+          "$ref": "#/definitions/typesEgressPolicyMode"
         },
         "allow": {
           "type": "array",
@@ -404,6 +393,17 @@
         }
       },
       "description": "EgressPolicy is what a guest may send to (ADR 1433). The DNS servers of the guest stay\nreachable on UDP and TCP port 53 with any mode but NONE, and the metadata services of\ncloud providers are always blocked."
+    },
+    "typesEgressPolicyMode": {
+      "type": "string",
+      "enum": [
+        "NETWORK",
+        "NONE",
+        "INTERNET",
+        "ALLOW"
+      ],
+      "default": "NETWORK",
+      "description": " - NETWORK: NETWORK is the policy of the network of the interface.\n - NONE: NONE drops everything that the guest sends.\n - INTERNET: INTERNET passes public destinations and drops ranges that are not globally\nreachable, but those of allow.\n - ALLOW: ALLOW passes the destinations of allow only."
     },
     "typesEgressRule": {
       "type": "object",
@@ -969,6 +969,56 @@
       },
       "description": "GuestAgentServiceInfo describes an optional gRPC service that shares the\nmain API listener. address is only populated when enabled is true."
     },
+    "v1alpha1HostNetwork": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name is the name that the network of an interface gives."
+        },
+        "mode": {
+          "$ref": "#/definitions/v1alpha1HostNetworkMode"
+        },
+        "gateway": {
+          "type": "string",
+          "description": "Gateway is the IPv4 gateway of the guests with their prefix, such as 10.100.1.1/24: of\na routed network, which IPv4 guests need, or the router of the segment of a bridged\none. Empty without one; a routed network without one takes IPv6 guests only."
+        },
+        "allocate": {
+          "type": "boolean",
+          "description": "Allocate is true when the network gives an interface without an address one of the\nprefix of its gateway."
+        },
+        "prefix6": {
+          "type": "string",
+          "description": "Prefix6 is the IPv6 prefix that the network gives allocated guests a /128 of. Empty\nwithout one."
+        },
+        "masquerade": {
+          "type": "boolean",
+          "description": "Masquerade is true when the guests reach beyond the network through a masquerade,\nwhose ports the port_forwards of an interface forward."
+        },
+        "dnsProxy": {
+          "type": "boolean",
+          "description": "DnsProxy is true when the network serves DNS to its guests, which the rules of an\negress policy by name (fqdn) need."
+        },
+        "egress": {
+          "type": "string",
+          "description": "Egress is the egress policy of the guests whose interface gives none of their own\n(mode NETWORK), such as internet;allow=10.100.0.53/32:udp:53. Empty passes every\ndestination but the metadata services of cloud providers."
+        },
+        "ingressRepliesOnly": {
+          "type": "boolean",
+          "description": "IngressRepliesOnly is true when the guests get only replies to the connections that\nthey opened."
+        }
+      },
+      "description": "HostNetwork is a network that the host defines, which interfaces may name."
+    },
+    "v1alpha1HostNetworkMode": {
+      "type": "string",
+      "enum": [
+        "ROUTED",
+        "BRIDGED"
+      ],
+      "default": "ROUTED",
+      "description": " - ROUTED: ROUTED: the host routes the addresses of the guests to them in a VRF.\n - BRIDGED: BRIDGED: the guests are ports of a bridge of the host, on its segment."
+    },
     "v1alpha1InterfaceNetworkState": {
       "type": "object",
       "properties": {
@@ -1087,6 +1137,14 @@
         },
         "sshProxy": {
           "$ref": "#/definitions/v1alpha1GuestAgentServiceInfo"
+        },
+        "networks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1alpha1HostNetwork"
+          },
+          "description": "Networks are the networks of the host, which the network of an interface may name. A\nflintlockd from before networks ignores the network fields of an interface and returns\nnone here, so a client checks that the network is here before it relies on its policy."
         }
       }
     },

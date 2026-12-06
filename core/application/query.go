@@ -99,6 +99,15 @@ func (a *app) linkedInterfaces(
 	return states, links, nil
 }
 
+// HostNetworks returns the networks of the host, or none without a link service.
+func (a *app) HostNetworks(_ context.Context) []models.HostNetwork {
+	if a.ports.LinkService == nil {
+		return nil
+	}
+
+	return a.ports.LinkService.Networks()
+}
+
 // GetNetworkState reads what the links of the interfaces of a microvm on networks keep of
 // their traffic.
 func (a *app) GetNetworkState(ctx context.Context, uid string) ([]ports.InterfaceNetworkState, error) {

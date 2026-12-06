@@ -3,6 +3,7 @@ package grpc
 import (
 	"fmt"
 
+	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/client/cloudinit/instance"
 	"github.com/liquidmetal-dev/flintlock/core/models"
@@ -545,6 +546,25 @@ func convertModelToNetworkInterfaceStatus(netStatus *models.NetworkInterfaceStat
 		HostDeviceName: netStatus.HostDeviceName,
 		Index:          int32(netStatus.Index),
 		MacAddress:     netStatus.MACAddress,
+	}
+
+	return converted
+}
+
+func convertHostNetworks(networks []models.HostNetwork) []*mvmv1.HostNetwork {
+	converted := make([]*mvmv1.HostNetwork, 0, len(networks))
+
+	for _, network := range networks {
+		mode := mvmv1.HostNetwork_ROUTED
+		if network.Bridged {
+			mode = mvmv1.HostNetwork_BRIDGED
+		}
+
+		converted = append(converted, &mvmv1.HostNetwork{
+			Name: network.Name, Mode: mode, Gateway: network.Gateway, Allocate: network.Allocate,
+			Prefix6: network.Prefix6, Masquerade: network.Masquerade, DnsProxy: network.DNSProxy,
+			Egress: network.Egress, IngressRepliesOnly: network.IngressRepliesOnly,
+		})
 	}
 
 	return converted

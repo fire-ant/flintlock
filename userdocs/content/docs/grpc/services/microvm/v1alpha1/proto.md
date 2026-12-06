@@ -17,6 +17,7 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
     - [GetNetworkStateRequest](#microvm-services-api-v1alpha1-GetNetworkStateRequest)
     - [GetNetworkStateResponse](#microvm-services-api-v1alpha1-GetNetworkStateResponse)
     - [GuestAgentServiceInfo](#microvm-services-api-v1alpha1-GuestAgentServiceInfo)
+    - [HostNetwork](#microvm-services-api-v1alpha1-HostNetwork)
     - [InterfaceNetworkState](#microvm-services-api-v1alpha1-InterfaceNetworkState)
     - [InterfaceNetworkState.CountersEntry](#microvm-services-api-v1alpha1-InterfaceNetworkState-CountersEntry)
     - [ListMessage](#microvm-services-api-v1alpha1-ListMessage)
@@ -30,6 +31,7 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
     - [WatchNetworkEventsRequest](#microvm-services-api-v1alpha1-WatchNetworkEventsRequest)
   
     - [Connection.Kind](#microvm-services-api-v1alpha1-Connection-Kind)
+    - [HostNetwork.Mode](#microvm-services-api-v1alpha1-HostNetwork-Mode)
   
     - [MicroVM](#microvm-services-api-v1alpha1-MicroVM)
   
@@ -203,6 +205,29 @@ main API listener. address is only populated when enabled is true.
 
 
 
+<a name="microvm-services-api-v1alpha1-HostNetwork"></a>
+
+### HostNetwork
+HostNetwork is a network that the host defines, which interfaces may name.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| name | [string](#string) |  | Name is the name that the network of an interface gives. |
+| mode | [HostNetwork.Mode](#microvm-services-api-v1alpha1-HostNetwork-Mode) |  |  |
+| gateway | [string](#string) |  | Gateway is the IPv4 gateway of the guests with their prefix, such as 10.100.1.1/24: of a routed network, which IPv4 guests need, or the router of the segment of a bridged one. Empty without one; a routed network without one takes IPv6 guests only. |
+| allocate | [bool](#bool) |  | Allocate is true when the network gives an interface without an address one of the prefix of its gateway. |
+| prefix6 | [string](#string) |  | Prefix6 is the IPv6 prefix that the network gives allocated guests a /128 of. Empty without one. |
+| masquerade | [bool](#bool) |  | Masquerade is true when the guests reach beyond the network through a masquerade, whose ports the port_forwards of an interface forward. |
+| dns_proxy | [bool](#bool) |  | DnsProxy is true when the network serves DNS to its guests, which the rules of an egress policy by name (fqdn) need. |
+| egress | [string](#string) |  | Egress is the egress policy of the guests whose interface gives none of their own (mode NETWORK), such as internet;allow=10.100.0.53/32:udp:53. Empty passes every destination but the metadata services of cloud providers. |
+| ingress_replies_only | [bool](#bool) |  | IngressRepliesOnly is true when the guests get only replies to the connections that they opened. |
+
+
+
+
+
+
 <a name="microvm-services-api-v1alpha1-InterfaceNetworkState"></a>
 
 ### InterfaceNetworkState
@@ -320,6 +345,7 @@ NetworkEvent is a packet that the link of an interface dropped.
 | uptime | [google.protobuf.Duration](#google-protobuf-Duration) |  |  |
 | exec | [GuestAgentServiceInfo](#microvm-services-api-v1alpha1-GuestAgentServiceInfo) |  |  |
 | ssh_proxy | [GuestAgentServiceInfo](#microvm-services-api-v1alpha1-GuestAgentServiceInfo) |  |  |
+| networks | [HostNetwork](#microvm-services-api-v1alpha1-HostNetwork) | repeated | Networks are the networks of the host, which the network of an interface may name. A flintlockd from before networks ignores the network fields of an interface and returns none here, so a client checks that the network is here before it relies on its policy. |
 
 
 
@@ -402,6 +428,18 @@ NetworkEvent is a packet that the link of an interface dropped.
 | ---- | ------ | ----------- |
 | INBOUND | 0 | INBOUND is a connection that a peer opened to the guest. |
 | MASQUERADE | 1 | MASQUERADE is a connection of the guest through the masquerade of its network. |
+
+
+
+<a name="microvm-services-api-v1alpha1-HostNetwork-Mode"></a>
+
+### HostNetwork.Mode
+
+
+| Name | Number | Description |
+| ---- | ------ | ----------- |
+| ROUTED | 0 | ROUTED: the host routes the addresses of the guests to them in a VRF. |
+| BRIDGED | 1 | BRIDGED: the guests are ports of a bridge of the host, on its segment. |
 
 
  <!-- end enums -->

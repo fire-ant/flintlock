@@ -203,6 +203,46 @@ message ServerInfoResponse {
   google.protobuf.Duration uptime = 2;
   GuestAgentServiceInfo exec = 3;
   GuestAgentServiceInfo ssh_proxy = 4;
+  // Networks are the networks of the host, which the network of an interface may name. A
+  // flintlockd from before networks ignores the network fields of an interface and returns
+  // none here, so a client checks that the network is here before it relies on its policy.
+  repeated HostNetwork networks = 5;
+}
+
+// HostNetwork is a network that the host defines, which interfaces may name.
+message HostNetwork {
+  enum Mode {
+    // ROUTED: the host routes the addresses of the guests to them in a VRF.
+    ROUTED = 0;
+    // BRIDGED: the guests are ports of a bridge of the host, on its segment.
+    BRIDGED = 1;
+  }
+  // Name is the name that the network of an interface gives.
+  string name = 1;
+  Mode mode = 2;
+  // Gateway is the IPv4 gateway of the guests with their prefix, such as 10.100.1.1/24: of
+  // a routed network, which IPv4 guests need, or the router of the segment of a bridged
+  // one. Empty without one; a routed network without one takes IPv6 guests only.
+  string gateway = 3;
+  // Allocate is true when the network gives an interface without an address one of the
+  // prefix of its gateway.
+  bool allocate = 4;
+  // Prefix6 is the IPv6 prefix that the network gives allocated guests a /128 of. Empty
+  // without one.
+  string prefix6 = 5;
+  // Masquerade is true when the guests reach beyond the network through a masquerade,
+  // whose ports the port_forwards of an interface forward.
+  bool masquerade = 6;
+  // DnsProxy is true when the network serves DNS to its guests, which the rules of an
+  // egress policy by name (fqdn) need.
+  bool dns_proxy = 7;
+  // Egress is the egress policy of the guests whose interface gives none of their own
+  // (mode NETWORK), such as internet;allow=10.100.0.53/32:udp:53. Empty passes every
+  // destination but the metadata services of cloud providers.
+  string egress = 8;
+  // IngressRepliesOnly is true when the guests get only replies to the connections that
+  // they opened.
+  bool ingress_replies_only = 9;
 }
 
 message VersionInfo {

@@ -237,7 +237,7 @@ func (s *server) ListMicroVMsStream(
 	return nil
 }
 
-func (s *server) ServerInfo(_ context.Context, _ *emptypb.Empty) (*mvmv1.ServerInfoResponse, error) {
+func (s *server) ServerInfo(ctx context.Context, _ *emptypb.Empty) (*mvmv1.ServerInfoResponse, error) {
 	// StartTime may be unset (e.g. a server constructed directly rather than
 	// via the usual wiring) or, in principle, in the future; guard against
 	// both so we never report a bogus multi-decade or negative uptime.
@@ -257,6 +257,7 @@ func (s *server) ServerInfo(_ context.Context, _ *emptypb.Empty) (*mvmv1.ServerI
 		Uptime:   durationpb.New(uptime),
 		Exec:     &mvmv1.GuestAgentServiceInfo{Enabled: s.info.ExecEnabled},
 		SshProxy: &mvmv1.GuestAgentServiceInfo{Enabled: s.info.SSHProxyEnabled},
+		Networks: convertHostNetworks(s.queryUC.HostNetworks(ctx)),
 	}
 
 	if s.info.ExecEnabled {
